@@ -552,7 +552,7 @@ class SlaBreachAlertMonitoringTest extends TestCase
         $this->assertSame([305], json_decode($escalations[0]->details, true)['manager_ids']);
 
         $managers = app(\App\Services\EscalationParticipants::class)->managersFor($ticketId);
-        $this->assertSame([['id' => 305, 'name' => 'Marta Lim', 'department' => 'Biomedical', 'automatic' => true]], $managers);
+        $this->assertSame([['id' => 305, 'name' => 'Marta Lim', 'department' => 'Biomedical', 'automatic' => true, 'level' => null]], $managers);
     }
 
     public function test_reassignment_of_breached_ticket_alerts_new_employee(): void

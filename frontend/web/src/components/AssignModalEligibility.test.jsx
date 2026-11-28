@@ -125,8 +125,17 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     expect(screen.queryByText(/Ineligible/i)).not.toBeInTheDocument();
   });
 
-  it('displays Escalation Managers with contact information when employees are selected', async () => {
+  it('displays the escalation chain (team leads, then branch admin) when employees are selected', async () => {
     vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    const previewSpy = vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
+      branch_admin_is_superadmin: false,
+    });
 
     render(
       <AssignModal
@@ -146,9 +155,11 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     // Select Juan Dela Cruz (Service) so Service escalation manager is displayed
     fireEvent.click(screen.getAllByRole('checkbox')[0]);
 
-    fireEvent.click(screen.getByText(/Escalation Managers/i));
+    fireEvent.click(screen.getByText(/Escalation Chain/i));
 
-    expect(screen.getAllByText('Reymie Gonzaga').length).toBeGreaterThan(0);
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    expect(screen.getByText('branchadmin@example.com')).toBeInTheDocument();
+    expect(previewSpy).toHaveBeenCalled();
   });
 
   it('distinguishes empty state with escalation guidance when no eligible candidates exist', async () => {

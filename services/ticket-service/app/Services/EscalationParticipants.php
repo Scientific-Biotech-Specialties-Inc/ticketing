@@ -17,8 +17,9 @@ class EscalationParticipants
 
     /**
      * @param  int[]  $managerIds
+     * @param  string|null  $level  EscalationChain level (team_lead or branch_admin); null for SLA breach alerts
      */
-    public function record(int $ticketId, array $managerIds, int $actorId, string $actorType, ?string $reason): void
+    public function record(int $ticketId, array $managerIds, int $actorId, string $actorType, ?string $reason, ?string $level = null): void
     {
         $managerIds = array_values(array_unique(array_filter(array_map('intval', $managerIds))));
         if (empty($managerIds)) {
@@ -43,6 +44,7 @@ class EscalationParticipants
                 'manager_ids' => $managerIds,
                 'managers' => $managers,
                 'reason' => $reason,
+                'level' => $level,
             ]),
             'is_system' => 0,
             'is_internal' => 1,
@@ -132,7 +134,7 @@ class EscalationParticipants
      * Every manager the ticket was escalated to, oldest first, each listed once, with whether any
      * escalation reaching them came automatically from an SLA breach.
      *
-     * @return array<int, array{id: int, name: string, department: ?string, automatic: bool}>
+     * @return array<int, array{id: int, name: string, department: ?string, automatic: bool, level: ?string}>
      */
     public function managersFor(int $ticketId): array
     {
@@ -156,11 +158,59 @@ class EscalationParticipants
                         'name' => $name !== '' ? $name : 'Manager #' . $id,
                         'department' => $m['department'] ?? null,
                         'automatic' => ($byId[$id]['automatic'] ?? false) || $automatic,
+                        'level' => $details['level'] ?? ($byId[$id]['level'] ?? null),
                     ];
                 }
             });
 
         return array_values($byId);
+    }
+
+    /**
+     * Tickets (among those given) with at least one escalation recorded at this level.
+     *
+     * @param  int[]  $ticketIds
+     * @return int[]
+     */
+    public function ticketIdsAtLevel(array $ticketIds, string $level): array
+    {
+        $ticketIds = array_values(array_unique(array_filter(array_map('intval', $ticketIds))));
+        if (empty($ticketIds)) {
+            return [];
+        }
+
+        return DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $ticketIds)
+            ->where('action_type', self::EVENT)
+            ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(details, '$.level')) = ?", [$level])
+            ->distinct()
+            ->pluck('ticket_ID')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * Managers the ticket was escalated to below branch admin level: team lead records, plus older
+     * records written before levels existed (those always went to department managers).
+     *
+     * @return int[]
+     */
+    public function teamLeadIdsFor(int $ticketId): array
+    {
+        $ids = [];
+        DB::table('ticket_audit_logs')
+            ->where('ticket_ID', $ticketId)
+            ->where('action_type', self::EVENT)
+            ->get(['details'])
+            ->each(function ($row) use (&$ids) {
+                $details = json_decode((string) $row->details, true) ?: [];
+                if (($details['level'] ?? null) === 'branch_admin') {
+                    return;
+                }
+                $ids = array_merge($ids, array_map('intval', (array) ($details['manager_ids'] ?? [])));
+            });
+
+        return array_values(array_unique(array_filter($ids)));
     }
 
     /** @return int[] */

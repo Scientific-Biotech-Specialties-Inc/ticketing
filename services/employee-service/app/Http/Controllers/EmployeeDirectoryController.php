@@ -24,7 +24,9 @@ class EmployeeDirectoryController extends Controller
             $resp = \Illuminate\Support\Facades\Http::timeout(3)
                 ->withHeaders(['X-Internal-Secret' => $secret])
                 ->get("{$authUrl}/api/internal/users-by-roles", [
-                    'roles' => 'Engineer,Manager,Employee,Supervisor',
+                    // Branch admins are synced too: escalations and branch alerts need their local row
+                    // (role admin, scoped to their branch). They are never assignable to tickets.
+                    'roles' => 'Engineer,Manager,Employee,Supervisor,Branch Admin',
                 ]);
 
             if (!$resp->successful()) {
@@ -144,6 +146,13 @@ class EmployeeDirectoryController extends Controller
             DB::table('employees')->whereNotIn('email', $authEmails)->update(['is_active' => 0]);
         } catch (\Throwable $e) {
             // Silently fallback so normal operation is never disrupted
+        }
+
+        // Deactivations and department moves can leave a routed ticket with no manager to act on it.
+        try {
+            app(\App\Services\DepartmentRoutingService::class)->returnOrphanedRoutes();
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Returning orphaned department routes failed', ['error' => $e->getMessage()]);
         }
     }
 
@@ -644,13 +653,12 @@ class EmployeeDirectoryController extends Controller
         $rows = DB::table('departments')
             ->when(!$request->boolean('include_inactive'), fn ($q) => $q->where('is_active', true))
             ->orderBy('name')
-            ->get(['id', 'name', 'code', 'is_active', 'accepts_tickets'])
+            ->get(['id', 'name', 'code', 'is_active'])
             ->map(fn ($d) => [
                 'id' => (int) $d->id,
                 'name' => $d->name,
                 'code' => $d->code,
                 'is_active' => (bool) $d->is_active,
-                'accepts_tickets' => (bool) $d->accepts_tickets,
             ])
             ->values();
 

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Ticketing\Auth\Access\TicketingAccess;
 
 /**
  * Spec 0051: the one rule for "who manages a department", shared by department routing and
@@ -96,7 +97,7 @@ class DepartmentManagerResolver
 
     /**
      * The departments row the employee manages, when they are an active manager of a department.
-     * With $routableOnly, the department must also be active and accept routed tickets.
+     * With $routableOnly, the department must also be active and switched on in Ticketing Access.
      */
     public function managedDepartment(?object $employee, bool $routableOnly = false): ?object
     {
@@ -109,9 +110,13 @@ class DepartmentManagerResolver
             return null;
         }
 
+        if ($routableOnly && !TicketingAccess::isDepartmentEnabled($name)) {
+            return null;
+        }
+
         return DB::table('departments')
             ->whereRaw('LOWER(TRIM(name)) = ?', [$name])
-            ->when($routableOnly, fn ($q) => $q->where('is_active', true)->where('accepts_tickets', true))
+            ->when($routableOnly, fn ($q) => $q->where('is_active', true))
             ->first();
     }
 

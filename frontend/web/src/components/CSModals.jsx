@@ -95,7 +95,7 @@ import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import EscalateTicketModal from './cs/EscalateTicketModal';
-import { getEscalationManagers } from '@/utils/escalationManagers';
+import EscalationChainPreview, { useEscalationPreview } from '@/components/cs/EscalationChainPreview';
 
 /* Helper functions for robust file attachment handling */
 const isQuarantinedFile = (file) => {
@@ -855,7 +855,11 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const escalatedTo = Array.isArray(ticket?.escalated_to) ? ticket.escalated_to : [];
   const isAlreadyEscalated = isBreached || escalatedTo.length > 0 || currentStatus === 'Escalated';
   const escalatedToText = escalatedTo.length > 0
-    ? escalatedTo.map((m) => (m.department ? `${m.name} (${m.department} Manager)` : m.name)).join(', ')
+    ? escalatedTo.map((m) => {
+      if (m.level === 'branch_admin') return `${m.name} (Branch Admin)`;
+      if (m.level === 'team_lead') return m.department ? `${m.name} (${m.department} Team Lead)` : `${m.name} (Team Lead)`;
+      return m.department ? `${m.name} (${m.department} Manager)` : m.name;
+    }).join(', ')
     : 'the department manager';
   const escalationIsAutomatic = escalatedTo.length > 0 ? escalatedTo.some((m) => m.automatic) : isBreached;
 
@@ -2624,19 +2628,14 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     return [];
   }, [eligibilityData, excludedIds, lockedDept]);
 
-  const departmentManagers = useMemo(() => {
-    return eligibilityData?.department_managers || null;
-  }, [eligibilityData]);
-
-  // Escalation managers for the employees currently selected in this modal (one per department).
-  const selectedEscalationManagers = useMemo(() => {
-    const directory = [
-      ...(eligibilityData?.eligible_employees || []),
-      ...(eligibilityData?.ineligible_employees || []),
-      ...(Array.isArray(employees) ? employees : []),
-    ];
-    return getEscalationManagers(selectedEmployees, departmentManagers, directory);
-  }, [selectedEmployees, departmentManagers, eligibilityData, employees]);
+  // Who an escalation would reach if the selected employees were assigned (team leads, then branch admin).
+  const assignTicketId = Number(ticket?.ticket_ID) || Number(String(ticket?.id || '').replace(/\D/g, '')) || null;
+  const {
+    preview: escalationPreview,
+    loading: escalationPreviewLoading,
+    error: escalationPreviewError,
+  } = useEscalationPreview(assignTicketId, selectedEmployees, selectedEmployees.length > 0);
+  const escalationTeamLeadCount = (escalationPreview?.departments || []).reduce((n, d) => n + (d.team_leads || []).length, 0);
 
   // CS assigns tickets to the IT and Service departments only (eligible staff come from those two).
   const filteredDepartments = useMemo(() => {
@@ -3022,7 +3021,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                     }`}
                   >
                     <Users className="w-3.5 h-3.5" />
-                    Escalation Managers{selectedEscalationManagers.length > 0 ? ` (${selectedEscalationManagers.length})` : ''}
+                    Escalation Chain{selectedEmployees.length > 0 && escalationTeamLeadCount > 0 ? ` (${escalationTeamLeadCount})` : ''}
                   </button>
                 </div>
 
@@ -3238,44 +3237,21 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
               {!loadingEligibility && !eligibilityError && activeTab === 'managers' && (
                 <div className="space-y-3">
                   <div className="text-xs text-slate-muted bg-primary/5 border border-primary/20 p-2.5 rounded-lg">
-                    Escalations and SLA breach alerts go to the manager of each selected employee&apos;s department.
-                    Employees from different departments notify each of their managers.
+                    Escalations go to the team lead of each selected employee&apos;s department, then to the branch admin.
+                    A department with no team lead escalates straight to the branch admin.
                   </div>
 
-                  {selectedEscalationManagers.length === 0 ? (
+                  {selectedEmployees.length === 0 ? (
                     <div className="text-xs text-slate-muted border border-dashed border-border rounded-xl p-4 text-center">
                       Select one or more employees to see who an escalation will reach.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="assign-escalation-managers">
-                      {selectedEscalationManagers.map(({ department, manager }) => (
-                        <div key={department} className="bg-card border border-border rounded-xl p-3 shadow-xs">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-primary mb-1">
-                            <Shield className="w-3.5 h-3.5 text-primary shrink-0" />
-                            {department} Department
-                          </div>
-                          <p className="text-xs font-bold text-slate-dark">
-                            {manager?.name || 'No manager on file'}
-                          </p>
-                          <p className="text-[11px] text-slate-muted">Manager</p>
-                          {manager && (manager.email || manager.phone) && (
-                            <div className="mt-2 pt-2 border-t border-border/60 text-[10px] space-y-1 text-slate-600">
-                              {manager.email && (
-                                <div className="flex items-center gap-1.5 truncate">
-                                  <Mail className="w-3 h-3 text-slate-muted shrink-0" />
-                                  <span>{manager.email}</span>
-                                </div>
-                              )}
-                              {manager.phone && (
-                                <div className="flex items-center gap-1.5">
-                                  <Phone className="w-3 h-3 text-slate-muted shrink-0" />
-                                  <span>{manager.phone}</span>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                    <div data-testid="assign-escalation-managers">
+                      <EscalationChainPreview
+                        preview={escalationPreview}
+                        loading={escalationPreviewLoading}
+                        error={escalationPreviewError}
+                      />
                     </div>
                   )}
                 </div>

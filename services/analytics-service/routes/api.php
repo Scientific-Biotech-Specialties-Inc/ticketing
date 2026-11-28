@@ -36,6 +36,7 @@ Route::middleware('auth.subsystem')->group(function () {
     // Reporting moved from ticket-service. Registered once each (no alias forms).
     Route::get('/insights/predictive', [PredictiveInsightsController::class, 'show'])->middleware('no-cache');
     Route::post('/etl/sync', [EtlSyncController::class, 'sync'])->middleware('no-cache');
+    Route::get('/etl/status', [EtlSyncController::class, 'status'])->middleware('no-cache');
 
     // Prefix routes matching direct service /api/analytics requests
     Route::prefix('analytics')->group(function () {

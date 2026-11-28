@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -11,23 +12,20 @@ import {
   Legend,
   Filler,
 } from 'chart.js';
-import { Bar, Line } from 'react-chartjs-2';
+import { Bar } from 'react-chartjs-2';
 import {
-  Users,
   Inbox,
-  AlertTriangle,
-  ShieldAlert,
-  Clock,
+  Layers,
   ShieldCheck,
+  Clock,
   Smile,
   Activity,
   ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
   Search,
-  ExternalLink,
   RefreshCw,
   Building2,
-  Calendar,
-  AlertCircle,
   TrendingUp,
   FileText,
   Printer,
@@ -35,13 +33,13 @@ import {
   ChevronDown,
   FileSpreadsheet,
   FileCode,
-  Cpu,
-  ChevronRight,
   SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 
 import { PageHeader } from '@/components/ui/page-header';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
+import useEtlSyncStatus from '@/hooks/useEtlSyncStatus';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Button } from '@/components/ui/button';
 import {
@@ -53,20 +51,31 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Badge } from '@/components/ui/badge';
 import { InfoTooltip } from '@/components/ui/tooltip';
+import DataSyncStatus from '@/components/superadmin/DataSyncStatus';
+import BranchScopeSelect from '@/components/superadmin/BranchScopeSelect';
+import DateRangeSegmented from '@/components/superadmin/DateRangeSegmented';
+import { useAuth } from '@/context/AuthContext';
 import { triggerPdfPrint, downloadPdfFromElement, exportAnalyticsToCsv, exportAnalyticsToExcel } from '@/utils/reportExportUtils';
 import {
   adaptSystemDashboard,
   METRIC_DEFINITIONS,
 } from '@/services/dashboardAnalyticsService';
-import { getSystemDashboard, triggerEtlSync } from '@/services/ticketService';
+import { getSystemDashboard, getBranches } from '@/services/ticketService';
+import { formatRelativeTime, formatDisplayDate } from '@/utils/dateUtils';
 import {
-  formatRelativeTime,
-  formatDisplayDate,
-  DATE_RANGE_ERROR_MESSAGE,
-  isDateRangeValid,
-  resolveStartDateUpdate,
-  resolveEndDateUpdate,
-} from '@/utils/dateUtils';
+  readDashboardParams,
+  writeDashboardParams,
+  toDashboardApiParams,
+  describeRange,
+  previousPeriodLabel,
+} from '@/utils/dashboardRange';
+import {
+  compareBranchesByHealth,
+  branchHealthBadgeVariant,
+  branchHealthTextClass,
+  HEALTH_RULE_DESCRIPTION,
+  SLA_TARGET_PERCENT,
+} from '@/utils/branchHealth';
 import { cn } from '@/lib/utils';
 
 ChartJS.register(
@@ -81,66 +90,142 @@ ChartJS.register(
   Filler
 );
 
-const FILTER_OPTIONS = ['Today', 'This Week', 'This Month', 'Last 7 Days', 'Last 30 Days', 'Last 90 Days', 'Custom Range'];
 const REFRESH_INTERVAL_MS = 60000;
 const UNAVAILABLE_MESSAGE = 'Data unavailable. This section could not be loaded.';
 
+const DEFAULT_SORT = Object.freeze({ field: 'health', direction: 'asc' });
+
+const BRANCH_COLUMNS = [
+  { field: 'name', label: 'Branch Name' },
+  { field: 'region', label: 'Region' },
+  { field: 'totalTickets', label: 'Total Tickets' },
+  { field: 'activeTickets', label: 'Open' },
+  { field: 'resolvedTickets', label: 'Resolved' },
+  { field: 'slaCompliance', label: 'SLA Compliance' },
+  { field: 'avgResolutionTime', label: 'Avg Resolution' },
+  { field: 'avgCsat', label: 'Avg CSAT' },
+  { field: 'health', label: 'Health Status', info: HEALTH_RULE_DESCRIPTION },
+];
+
+const SUPERADMIN_ROLES = ['superadmin', 'systemadmin', 'systemadministrator', 'itadmin'];
+const isSuperAdminRole = (role) => SUPERADMIN_ROLES.includes(String(role || '').toLowerCase().replace(/[\s_-]/g, ''));
+
+const plural = (count, singular, pluralForm = `${singular}s`) => `${count} ${count === 1 ? singular : pluralForm}`;
+
+/** Sorts branch rows; empty values (no tickets, no ratings) always sort last whatever the direction. */
+function sortBranches(list, { field, direction }) {
+  const dir = direction === 'asc' ? 1 : -1;
+  return [...list].sort((a, b) => {
+    if (field === 'health') return compareBranchesByHealth(a, b) * dir;
+    const valA = field === 'slaCompliance' && !a.totalTickets ? null : a[field];
+    const valB = field === 'slaCompliance' && !b.totalTickets ? null : b[field];
+    const emptyA = valA == null || valA === '';
+    const emptyB = valB == null || valB === '';
+    if (emptyA || emptyB) return Number(emptyA) - Number(emptyB);
+    if (typeof valA === 'string') return valA.localeCompare(valB) * dir;
+    return (valA - valB) * dir;
+  });
+}
+
+function TotalTicketsSubtitle({ data, range }) {
+  const parts = [];
+  if (range.rangeId !== 'today') {
+    parts.push(<span key="today">+{data.ticketsCreatedToday} today</span>);
+  }
+  const prev = data.previousTotalTickets;
+  const label = previousPeriodLabel(range);
+  if (prev != null && prev > 0) {
+    const pct = Math.round(((data.totalTickets - prev) / prev) * 100);
+    const direction = pct > 0 ? 'up' : pct < 0 ? 'down' : 'no change';
+    parts.push(
+      <span key="delta">
+        <span aria-hidden="true">{pct > 0 ? '▲' : pct < 0 ? '▼' : '–'}</span>
+        <span className="sr-only">{direction} </span>
+        {Math.abs(pct)}% vs {label}
+      </span>
+    );
+  } else if (prev === 0) {
+    parts.push(<span key="delta">0 in {label}</span>);
+  }
+  if (parts.length === 0) return null;
+  return parts.reduce((acc, part, i) => (i === 0 ? [part] : [...acc, <span key={`sep-${i}`} aria-hidden="true"> · </span>, part]), []);
+}
+
 export default function SuperAdminDashboard() {
-  const [selectedPeriod, setSelectedPeriod] = useState('Last 7 Days');
-  const [customStart, setCustomStart] = useState('');
-  const [customEnd, setCustomEnd] = useState('');
-  const [dateRangeError, setDateRangeError] = useState('');
+  const { user } = useAuth() || {};
+  const canChangeScope = isSuperAdminRole(user?.role);
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const range = useMemo(() => readDashboardParams(searchParams), [searchParams]);
+  const { rangeId, from, to } = range;
+  const selectedBranches = useMemo(() => (canChangeScope ? range.branches : []), [canChangeScope, range.branches]);
+  const branchKey = selectedBranches.join(',');
+
+  const [branchOptions, setBranchOptions] = useState([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
-  const [sortField, setSortField] = useState('totalTickets');
-  const [sortDirection, setSortDirection] = useState('desc');
+  const [sort, setSort] = useState(DEFAULT_SORT);
   const [selectedTicket, setSelectedTicket] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [syncStatusMsg, setSyncStatusMsg] = useState('');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  const { status: syncStatus, error: syncError, reload: reloadSyncStatus } = useEtlSyncStatus({ refreshMs: REFRESH_INTERVAL_MS });
 
   useLockBodyScroll(Boolean(selectedTicket));
 
-  const handleRunEtl = async (fullSync = false) => {
-    setIsSyncing(true);
-    setSyncStatusMsg(fullSync ? 'Executing Full ETL Sync...' : 'Running Incremental ETL...');
-    try {
-      const data = await triggerEtlSync({ full_sync: fullSync, branch_id: 'all' });
-      if (data?.status === 'success') {
-        setSyncStatusMsg(`ETL Complete! Processed ${data.records_processed ?? 'all'} records (${data.duration_ms ?? 0}ms).`);
-        // The sync runs in analytics-service and clears only its own caches, so reload fresh (spec 0050 AC-5).
-        loadData({ forceRefresh: true });
-      } else {
-        setSyncStatusMsg(`ETL: ${data?.message || data?.error || 'Triggered'}`);
-      }
-    } catch (err) {
-      setSyncStatusMsg(`ETL: ${err?.response?.data?.message || err?.message || 'Trigger request sent'}`);
-    } finally {
-      setIsSyncing(false);
-      setTimeout(() => setSyncStatusMsg(''), 5000);
+  // Write the resolved defaults into the URL once, so the address bar always shows a shareable view.
+  useEffect(() => {
+    if (!searchParams.get('range') || !searchParams.get('branch')) {
+      setSearchParams(writeDashboardParams(searchParams, range), { replace: true });
     }
-  };
+  }, [searchParams, range, setSearchParams]);
+
+  const updateView = useCallback((patch) => {
+    setSearchParams((current) => writeDashboardParams(current, { ...readDashboardParams(current), ...patch }));
+  }, [setSearchParams]);
+
+  useEffect(() => {
+    if (!canChangeScope) return;
+    let cancelled = false;
+    getBranches()
+      .then((list) => {
+        if (!cancelled) setBranchOptions(Array.isArray(list) ? list : []);
+      })
+      .catch((err) => console.error('Failed to load branches', err))
+      .finally(() => {
+        if (!cancelled) setBranchesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canChangeScope]);
+
+  const selectedBranchName = useMemo(() => {
+    if (selectedBranches.length === 0) return 'All Branches';
+    const match = branchOptions.find((b) => String(b.id) === selectedBranches[0]);
+    return match?.name || selectedBranches[0];
+  }, [selectedBranches, branchOptions]);
+
+  const exportLabel = `${describeRange(range)} · ${selectedBranchName}`;
 
   const handleExportPdf = async () => {
     setIsGeneratingPdf(true);
     try {
-      await downloadPdfFromElement('superadmin-system-dashboard', 'SuperAdmin_System_Dashboard.pdf');
+      await downloadPdfFromElement('superadmin-system-dashboard', 'Organization_Overview.pdf');
     } finally {
       setIsGeneratingPdf(false);
     }
   };
 
   const handleExportExcel = () => {
-    exportAnalyticsToExcel(dashboardData, selectedPeriod);
+    exportAnalyticsToExcel(dashboardData, exportLabel);
   };
 
   const handleExportCsv = () => {
-    exportAnalyticsToCsv(dashboardData, selectedPeriod);
+    exportAnalyticsToCsv(dashboardData, exportLabel);
   };
 
-  const [lastUpdated, setLastUpdated] = useState(new Date());
-
-  // Section-level failure simulation / state
+  // Section-level failure state
   const [sectionErrors, setSectionErrors] = useState({
     kpis: null,
     branchComparison: null,
@@ -148,36 +233,24 @@ export default function SuperAdminDashboard() {
     charts: null,
   });
 
-  const [dashboardData, setDashboardData] = useState(() => adaptSystemDashboard(null, 'Last 7 Days'));
+  const [dashboardData, setDashboardData] = useState(() => adaptSystemDashboard(null, describeRange(range)));
   const [isLoaded, setIsLoaded] = useState(false);
 
-  // Loads real figures from the ticket service. A failed request marks every section unavailable
-  // but keeps the last good data on screen.
+  // Loads real figures from the ticket service for the selected range and branch. A failed request marks
+  // every section unavailable but keeps the last good data on screen.
   // Pass { forceRefresh: true } to bypass the server cache. Also used as a click handler, so the argument
   // may be a click event; only an explicit forceRefresh: true counts.
   const loadData = useCallback(async (options) => {
     const forceRefresh = options?.forceRefresh === true;
-    if (selectedPeriod === 'Custom Range') {
-      if (!customStart || !customEnd) return;
-      if (!isDateRangeValid(customStart, customEnd)) {
-        setDateRangeError(DATE_RANGE_ERROR_MESSAGE);
-        return;
-      }
-    }
+    const view = { rangeId, from, to, branches: branchKey ? branchKey.split(',') : [] };
     setIsRefreshing(true);
     try {
-      const params = { preset: selectedPeriod };
-      if (selectedPeriod === 'Custom Range') {
-        params.preset = 'custom';
-        params.date_from = customStart;
-        params.date_to = customEnd;
-      }
+      const params = toDashboardApiParams(view);
       // force_refresh is the only spelling SuperAdminDashboardController reads.
       if (forceRefresh) params.force_refresh = true;
       const api = await getSystemDashboard(params);
-      setDashboardData(adaptSystemDashboard(api, selectedPeriod));
+      setDashboardData(adaptSystemDashboard(api, describeRange(view)));
       setSectionErrors({ kpis: null, branchComparison: null, activity: null, charts: null });
-      setLastUpdated(new Date());
       setIsLoaded(true);
     } catch (err) {
       console.error('Failed to load system dashboard data', err);
@@ -190,7 +263,7 @@ export default function SuperAdminDashboard() {
     } finally {
       setIsRefreshing(false);
     }
-  }, [selectedPeriod, customStart, customEnd]);
+  }, [rangeId, from, to, branchKey]);
 
   useEffect(() => {
     loadData();
@@ -202,20 +275,25 @@ export default function SuperAdminDashboard() {
     return () => clearInterval(timer);
   }, [loadData]);
 
-  // Handle column sorting for Branch Comparison Table
-  const handleSort = (field) => {
-    if (sortField === field) {
-      setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortField(field);
-      setSortDirection('desc');
-    }
+  const handleRefresh = () => {
+    loadData();
+    reloadSyncStatus();
   };
 
-  const sortedBranches = useMemo(() => {
-    if (!dashboardData?.branchComparison) return [];
-    let list = [...dashboardData.branchComparison];
+  const handleSort = (field) => {
+    setSort((prev) =>
+      prev.field === field
+        ? { field, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
+        : { field, direction: field === 'name' || field === 'region' || field === 'health' ? 'asc' : 'desc' }
+    );
+  };
 
+  const isDefaultSort = sort.field === DEFAULT_SORT.field && sort.direction === DEFAULT_SORT.direction;
+  const activeSortLabel = BRANCH_COLUMNS.find((c) => c.field === sort.field)?.label ?? sort.field;
+  const branchRows = dashboardData?.branchComparison || [];
+
+  const sortedBranches = useMemo(() => {
+    let list = branchRows;
     if (branchSearch.trim()) {
       const query = branchSearch.toLowerCase();
       list = list.filter(
@@ -225,20 +303,10 @@ export default function SuperAdminDashboard() {
           (b.region || '').toLowerCase().includes(query)
       );
     }
+    return sortBranches(list, sort);
+  }, [branchRows, branchSearch, sort]);
 
-    list.sort((a, b) => {
-      let valA = a[sortField] ?? -1;
-      let valB = b[sortField] ?? -1;
-      if (typeof valA === 'string') {
-        return sortDirection === 'asc'
-          ? valA.localeCompare(valB)
-          : valB.localeCompare(valA);
-      }
-      return sortDirection === 'asc' ? valA - valB : valB - valA;
-    });
-
-    return list;
-  }, [dashboardData, branchSearch, sortField, sortDirection]);
+  const isHighlighted = (b) => selectedBranches.length > 0 && selectedBranches.includes(String(b.slug));
 
   // Branch tickets & SLA comparison chart data
   const branchChartData = useMemo(() => {
@@ -277,312 +345,193 @@ export default function SuperAdminDashboard() {
     };
   }, [dashboardData]);
 
+  const kpis = dashboardData.systemKpis;
+  const csatValue = !kpis.csatAvailable
+    ? 'Unavailable'
+    : kpis.overallAvgCsat != null
+    ? `${kpis.overallAvgCsat} / 5.0`
+    : 'No ratings';
+  const csatSubtitle = !kpis.csatAvailable
+    ? 'Customer feedback service unavailable'
+    : kpis.csatResponses
+    ? `from ${plural(kpis.csatResponses, 'survey')}${kpis.csatResponseRate != null ? ` (${Math.round(kpis.csatResponseRate)}%)` : ''}`
+    : 'No surveys returned in this period';
+
+  const backlogParts = [plural(dashboardData.escalatedTickets, 'escalated', 'escalated')];
+  if (dashboardData.unassignedTickets != null) backlogParts.push(`${dashboardData.unassignedTickets} unassigned`);
+
   return (
     <div id="superadmin-system-dashboard" className="space-y-6">
-      {/* Page Header (Pattern A) */}
-      <PageHeader
-        pattern="A"
-        title="System-wide Support Ecosystem Dashboard"
-        subtitle="Organization-wide monitoring across all branches"
-        actions={
-          <div className="flex flex-wrap items-center gap-2 print:hidden">
-            {syncStatusMsg && (
-              <span className="text-xs px-3 py-1.5 bg-blue-50 text-accent font-medium rounded-lg animate-pulse border border-blue-200">
-                {syncStatusMsg}
-              </span>
-            )}
+      <div className="space-y-4">
+        <PageHeader
+          title="Organization Overview"
+          subtitle="Organization-wide monitoring across all branches"
+          showClock={false}
+          className="mb-0"
+          actions={
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <DataSyncStatus status={syncStatus} error={syncError} className="mr-2" />
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={loadData}
-              disabled={isRefreshing}
-              className="text-xs"
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5 mr-1.5 text-accent', isRefreshing && 'animate-spin')} />
-              Refresh
-            </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleRefresh}
+                disabled={isRefreshing}
+                className="text-xs"
+              >
+                <RefreshCw className={cn('w-3.5 h-3.5 mr-1.5 text-accent', isRefreshing && 'animate-spin')} />
+                Refresh
+              </Button>
 
-            {/* Export Dropdown Button (PDF, Excel, CSV, Print) */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={isGeneratingPdf}
-                  className="text-xs gap-1.5 font-medium cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-accent" />
-                  <span>{isGeneratingPdf ? 'Exporting...' : 'Export'}</span>
-                  <ChevronDown className="w-3 h-3 text-muted-foreground ml-0.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56 p-1">
-                <DropdownMenuItem onClick={handleExportPdf} className="cursor-pointer gap-2 py-2">
-                  <FileText className="w-4 h-4 text-rose-600 shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-xs text-foreground">Export as PDF</span>
-                    <span className="text-[10px] text-muted-foreground">Download visual PDF report</span>
-                  </div>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleExportExcel} className="cursor-pointer gap-2 py-2">
-                  <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-xs text-foreground">Export as Excel (.xlsx)</span>
-                    <span className="text-[10px] text-muted-foreground">Download workbook format</span>
-                  </div>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleExportCsv} className="cursor-pointer gap-2 py-2">
-                  <FileCode className="w-4 h-4 text-sky-600 shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-xs text-foreground">Export as CSV</span>
-                    <span className="text-[10px] text-muted-foreground">Download raw table data</span>
-                  </div>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={triggerPdfPrint} className="cursor-pointer gap-2 py-2">
-                  <Printer className="w-4 h-4 text-slate-500 shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-xs text-foreground">Print View</span>
-                    <span className="text-[10px] text-muted-foreground">Direct printer / system print dialog</span>
-                  </div>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            {/* ETL Sync Dropdown Button (Incremental vs Full ETL) */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={isSyncing}
-                  className="text-xs gap-1.5 font-medium cursor-pointer"
-                >
-                  <RefreshCw className={cn("w-3.5 h-3.5 text-accent", isSyncing && "animate-spin")} />
-                  <span>{isSyncing ? 'Syncing ETL...' : 'ETL Pipeline'}</span>
-                  <ChevronDown className="w-3 h-3 text-muted-foreground ml-0.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64 p-1">
-                <DropdownMenuItem
-                  onClick={() => handleRunEtl(false)}
-                  disabled={isSyncing}
-                  className="cursor-pointer gap-2 py-2"
-                >
-                  <RefreshCw className="w-4 h-4 text-accent shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-xs text-foreground">Run Incremental ETL</span>
-                    <span className="text-[10px] text-muted-foreground">Quick delta synchronization of recent tickets</span>
-                  </div>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => handleRunEtl(true)}
-                  disabled={isSyncing}
-                  className="cursor-pointer gap-2 py-2"
-                >
-                  <Cpu className="w-4 h-4 text-primary shrink-0" />
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-xs text-foreground">Full ETL Sync</span>
-                    <span className="text-[10px] text-muted-foreground">Rebuild entire data warehouse from base records</span>
-                  </div>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        }
-      />
-
-      {/* Global Toolbar: Date Period Selector & Active Scope Notice */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-card rounded-xl shadow-xs border border-border p-3 print:hidden">
-        <div className="flex items-center gap-2">
-          <Badge variant="medium-info" className="gap-1.5 text-xs py-1">
-            <Building2 className="w-3.5 h-3.5 text-accent" />
-            <span>Scope: Entire Organization (All 4 Regional Hubs)</span>
-          </Badge>
-        </div>
-
-        {/* Date Period Selector */}
-        <div className="flex items-center gap-1.5 flex-wrap w-full lg:w-auto justify-start lg:justify-end">
-          {FILTER_OPTIONS.map((opt) => (
-            <Button
-              key={opt}
-              variant={selectedPeriod === opt ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => {
-                setSelectedPeriod(opt);
-                setDateRangeError('');
-              }}
-              className="text-xs h-7 px-2.5 font-medium shrink-0 whitespace-nowrap"
-            >
-              {opt}
-            </Button>
-          ))}
-
-          {selectedPeriod === 'Custom Range' && (
-            <div className="flex flex-col gap-1 max-w-full">
-              <div className="flex items-center gap-2 bg-page border border-border rounded-lg px-2.5 py-1 text-xs max-w-full overflow-x-auto flex-wrap">
-                <Calendar className="w-3.5 h-3.5 text-slate-muted shrink-0" />
-                <input
-                  type="date"
-                  aria-label="Start date"
-                  value={customStart}
-                  onChange={(e) => {
-                    const next = resolveStartDateUpdate(e.target.value, customEnd);
-                    setCustomStart(next.startDate);
-                    setCustomEnd(next.endDate);
-                    setDateRangeError(next.error);
-                  }}
-                  className="bg-card border border-border rounded px-2 py-0.5 text-xs text-slate-dark focus:outline-none"
-                />
-                <span className="text-slate-muted font-medium">to</span>
-                <input
-                  type="date"
-                  aria-label="End date"
-                  min={customStart || undefined}
-                  value={customEnd}
-                  onChange={(e) => {
-                    const next = resolveEndDateUpdate(customStart, e.target.value);
-                    if (!next.valid) {
-                      setDateRangeError(next.error);
-                      return;
-                    }
-                    setCustomEnd(next.endDate);
-                    setDateRangeError('');
-                  }}
-                  className="bg-card border border-border rounded px-2 py-0.5 text-xs text-slate-dark focus:outline-none"
-                />
-              </div>
-              {dateRangeError && (
-                <p role="alert" className="text-[11px] text-destructive font-medium">
-                  {dateRangeError}
-                </p>
-              )}
+              {/* Export Dropdown Button (PDF, Excel, CSV, Print) */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={isGeneratingPdf}
+                    className="text-xs gap-1.5 font-medium cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-accent" />
+                    <span>{isGeneratingPdf ? 'Exporting...' : 'Export'}</span>
+                    <ChevronDown className="w-3 h-3 text-muted-foreground ml-0.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56 p-1">
+                  <DropdownMenuItem onClick={handleExportPdf} className="cursor-pointer gap-2 py-2">
+                    <FileText className="w-4 h-4 text-rose-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold text-xs text-foreground">Export as PDF</span>
+                      <span className="text-[10px] text-muted-foreground">Download visual PDF report</span>
+                    </div>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleExportExcel} className="cursor-pointer gap-2 py-2">
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold text-xs text-foreground">Export as Excel (.xlsx)</span>
+                      <span className="text-[10px] text-muted-foreground">Download workbook format</span>
+                    </div>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleExportCsv} className="cursor-pointer gap-2 py-2">
+                    <FileCode className="w-4 h-4 text-sky-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold text-xs text-foreground">Export as CSV</span>
+                      <span className="text-[10px] text-muted-foreground">Download raw table data</span>
+                    </div>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={triggerPdfPrint} className="cursor-pointer gap-2 py-2">
+                    <Printer className="w-4 h-4 text-slate-500 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold text-xs text-foreground">Print View</span>
+                      <span className="text-[10px] text-muted-foreground">Direct printer / system print dialog</span>
+                    </div>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-          )}
+          }
+        />
+
+        {/* Filter bar: branch scope (left) and date range (right) */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 bg-card rounded-xl shadow-xs border border-border p-2 print:hidden">
+          <div className="flex items-center gap-2 min-w-0">
+            {canChangeScope && (
+              <BranchScopeSelect
+                branches={branchOptions}
+                value={selectedBranches}
+                loading={branchesLoading}
+                onChange={(branches) => updateView({ branches })}
+              />
+            )}
+          </div>
+          <div className="flex justify-start sm:justify-end overflow-x-auto">
+            <DateRangeSegmented
+              rangeId={rangeId}
+              from={from}
+              to={to}
+              onChange={(next) => updateView(next)}
+            />
+          </div>
         </div>
       </div>
 
-      {/* Section 1: KPI Summary Cards (TS054 Core KPIs) */}
+      {/* KPI Summary Cards */}
       {sectionErrors.kpis ? (
         <div className="bg-card rounded-xl border border-destructive/30 p-4 text-center">
           <p className="text-xs font-semibold text-destructive mb-2">Data unavailable. System KPIs could not be loaded.</p>
           <Button size="sm" variant="outline" onClick={loadData}>Retry</Button>
         </div>
-      ) : !isLoaded ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4" aria-busy="true" aria-label="Loading system KPIs">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-[120px] rounded-[14px] bg-slate-100 animate-pulse" />
-          ))}
-        </div>
       ) : (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-            {/* Total Users (broken down by role) */}
-            <div className="p-3.5 sm:p-5 rounded-[14px] bg-surface shadow-sm border border-slate-100/50 font-sans flex flex-col justify-between min-w-0">
-              <div className="min-w-0">
-                <div className="flex items-center justify-between gap-1 mb-1.5">
-                  <p className="text-xs font-semibold text-eyebrow uppercase tracking-wider truncate">
-                    Total Users
-                  </p>
-                </div>
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <p className="text-2xl sm:text-3xl font-bold text-dark-slate font-sans tracking-tight min-w-0 flex-1 truncate">
-                    {dashboardData.totalUsers.total}
-                  </p>
-                  <div className="h-8 w-8 sm:h-10 sm:w-10 rounded-lg sm:rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                    <Users className="w-4 h-4 sm:w-5 sm:h-5" />
-                  </div>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-1 mt-3 pt-2 border-t border-slate-100 text-[10px] text-slate-muted font-medium">
-                <span className="truncate">Customer: <strong className="text-slate-dark">{dashboardData.totalUsers.customer}</strong></span>
-                <span className="truncate">Employee: <strong className="text-slate-dark">{dashboardData.totalUsers.employee}</strong></span>
-                <span className="truncate">CS Agent: <strong className="text-slate-dark">{dashboardData.totalUsers.cs}</strong></span>
-                <span className="truncate">Admin/SA: <strong className="text-slate-dark">{dashboardData.totalUsers.admin + dashboardData.totalUsers.superAdmin}</strong></span>
-              </div>
-            </div>
+        <div
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4"
+          aria-busy={!isLoaded}
+          aria-label={isLoaded ? undefined : 'Loading system KPIs'}
+        >
+          <MetricCard
+            loading={!isLoaded}
+            title="Total Tickets"
+            value={dashboardData.totalTickets}
+            subtitle={<TotalTicketsSubtitle data={dashboardData} range={range} />}
+            wrapSubtitle
+            icon={<Inbox className="w-5 h-5 text-accent" />}
+            iconBg="bg-blue-50 text-accent"
+            showTooltip={false}
+          />
 
-            {/* Total Tickets (system-wide for selected period) */}
-            <MetricCard
-              title="System Tickets"
-              value={dashboardData.totalTickets}
-              subtitle={`Logged in ${selectedPeriod}`}
-              icon={<Inbox className="w-5 h-5 text-accent" />}
-              iconBg="bg-blue-50 text-accent"
-              showTooltip={false}
-            />
+          <MetricCard
+            loading={!isLoaded}
+            title="Open Backlog"
+            value={dashboardData.activeEscalated}
+            subtitle={backlogParts.join(' · ')}
+            wrapSubtitle
+            icon={<Layers className="w-5 h-5 text-amber-600" />}
+            iconBg="bg-amber-50 text-amber-600"
+            showTooltip={false}
+          />
 
-            {/* Active & Escalated Tickets */}
-            <MetricCard
-              title="Active / Escalated"
-              value={`${dashboardData.activeEscalated} / ${dashboardData.escalatedTickets}`}
-              subtitle="Requiring urgent action"
-              icon={<AlertTriangle className="w-5 h-5 text-amber-600" />}
-              iconBg="bg-amber-50 text-amber-600"
-              variant="warning"
-              showTooltip={false}
-            />
+          <MetricCard
+            loading={!isLoaded}
+            title="SLA Compliance"
+            value={kpis.overallSlaCompliance != null ? `${kpis.overallSlaCompliance}%` : 'Unavailable'}
+            subtitle={`${plural(dashboardData.slaBreaches, 'breach', 'breaches')} · target ≥ ${SLA_TARGET_PERCENT}%`}
+            wrapSubtitle
+            icon={<ShieldCheck className="w-5 h-5 text-emerald-600" />}
+            iconBg="bg-emerald-50 text-emerald-600"
+            showTooltip={false}
+          />
 
-            {/* SLA Breaches */}
-            <MetricCard
-              title="SLA Breaches"
-              value={dashboardData.slaBreaches}
-              subtitle="Exceeded target SLA"
-              icon={<ShieldAlert className="w-5 h-5 text-rose-600" />}
-              iconBg="bg-rose-50 text-rose-600"
-              variant="destructive"
-              showTooltip={false}
-            />
+          <MetricCard
+            loading={!isLoaded}
+            title="Avg Resolution Time"
+            value={kpis.overallResolutionTime != null ? `${kpis.overallResolutionTime} hrs` : 'Unavailable'}
+            subtitle={
+              kpis.avgFirstResponseTime != null
+                ? `First response avg ${kpis.avgFirstResponseTime} hrs`
+                : 'No first responses in this period'
+            }
+            wrapSubtitle
+            icon={<Clock className="w-5 h-5 text-accent" />}
+            iconBg="bg-blue-50 text-accent"
+            showTooltip={false}
+          />
 
-            {/* Tickets Created Today (strictly excluded from date range filter) */}
-            <MetricCard
-              title="Created Today"
-              value={dashboardData.ticketsCreatedToday}
-              subtitle="Today only (unfiltered)"
-              icon={<Activity className="w-5 h-5 text-emerald-600" />}
-              iconBg="bg-emerald-50 text-emerald-600"
-              variant="success"
-              showTooltip={false}
-            />
-          </div>
-
-          {/* Secondary System KPI Strip (Overall SLA, CSAT, Resolution Time) */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
-            <MetricCard
-              title="Overall SLA Compliance"
-              value={dashboardData.systemKpis.overallSlaCompliance != null ? `${dashboardData.systemKpis.overallSlaCompliance}%` : 'Unavailable'}
-              subtitle="Organization-wide target: ≥ 90%"
-              icon={<ShieldCheck className="w-5 h-5 text-emerald-600" />}
-              iconBg="bg-emerald-50 text-emerald-600"
-              showTooltip={false}
-            />
-
-            <MetricCard
-              title="Overall Average CSAT"
-              value={dashboardData.systemKpis.overallAvgCsat != null ? `${dashboardData.systemKpis.overallAvgCsat} / 5.0` : 'Unavailable'}
-              subtitle="Based on post-service surveys"
-              icon={<Smile className="w-5 h-5 text-amber-600" />}
-              iconBg="bg-amber-50 text-amber-600"
-              variant="amber"
-              showTooltip={false}
-            />
-
-            <MetricCard
-              title="Overall Avg Resolution Time"
-              value={dashboardData.systemKpis.overallResolutionTime != null ? `${dashboardData.systemKpis.overallResolutionTime} hrs` : 'Unavailable'}
-              subtitle="Average time from creation to resolution"
-              icon={<Clock className="w-5 h-5 text-accent" />}
-              iconBg="bg-blue-50 text-accent"
-              showTooltip={false}
-            />
-          </div>
+          <MetricCard
+            loading={!isLoaded}
+            title="Avg CSAT"
+            value={csatValue}
+            subtitle={csatSubtitle}
+            wrapSubtitle
+            icon={<Smile className="w-5 h-5 text-amber-600" />}
+            iconBg="bg-amber-50 text-amber-600"
+            showTooltip={false}
+          />
         </div>
       )}
 
-      {/* Section 2: Sortable Branch Comparison View (TS054) */}
+      {/* Branch Comparison & Performance Ranking */}
       <div className="bg-card rounded-xl shadow-xs border border-border p-4 transition-all">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
               <Building2 className="w-4 h-4" />
@@ -592,23 +541,32 @@ export default function SuperAdminDashboard() {
                 <h3 className="text-sm font-bold text-slate-dark">Branch Comparison &amp; Performance Ranking</h3>
                 <InfoTooltip content={METRIC_DEFINITIONS.branchComparison} />
               </div>
-              <p className="text-[11px] text-slate-muted">
-                Sortable across volume, SLA compliance, resolution speed, and customer ratings.
+              <p className="text-[11px] text-slate-muted" aria-live="polite">
+                {isDefaultSort
+                  ? 'Sorted by Health (worst first)'
+                  : `Sorted by ${activeSortLabel} (${sort.direction === 'asc' ? 'ascending' : 'descending'})`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+            {!isDefaultSort && (
+              <Button variant="ghost" size="sm" className="text-xs h-8 gap-1.5 text-accent" onClick={() => setSort(DEFAULT_SORT)}>
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset to Health (worst first)
+              </Button>
+            )}
             <div className="relative w-full sm:w-80">
-              <Search className="w-3.5 h-3.5 text-slate-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search branches..."
-                value={branchSearch}
-                onChange={(e) => setBranchSearch(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-page border border-border rounded-lg text-slate-dark placeholder:text-slate-muted focus:outline-none focus:ring-1 focus:ring-accent"
-              />
-            </div>
+                <Search className="w-3.5 h-3.5 text-slate-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search branches..."
+                  aria-label="Search branches"
+                  value={branchSearch}
+                  onChange={(e) => setBranchSearch(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-page border border-border rounded-lg text-slate-dark placeholder:text-slate-muted focus:outline-none focus:ring-1 focus:ring-accent"
+                />
+              </div>
           </div>
         </div>
 
@@ -617,119 +575,92 @@ export default function SuperAdminDashboard() {
           <table className="w-full text-left text-xs font-sans">
             <thead className="bg-page border-b border-border text-slate-muted font-semibold">
               <tr>
-                <th
-                  onClick={() => handleSort('name')}
-                  className="py-3 px-3 cursor-pointer hover:text-slate-dark transition-colors"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>Branch Name</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-muted" />
-                  </div>
-                </th>
-                <th className="py-3 px-3">Region</th>
-                <th
-                  onClick={() => handleSort('totalTickets')}
-                  className="py-3 px-3 cursor-pointer hover:text-slate-dark transition-colors"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>Total Tickets</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-muted" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('resolvedTickets')}
-                  className="py-3 px-3 cursor-pointer hover:text-slate-dark transition-colors"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>Resolved</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-muted" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('slaCompliance')}
-                  className="py-3 px-3 cursor-pointer hover:text-slate-dark transition-colors"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>SLA Compliance</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-muted" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('avgResolutionTime')}
-                  className="py-3 px-3 cursor-pointer hover:text-slate-dark transition-colors"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>Avg Resolution</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-muted" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('avgCsat')}
-                  className="py-3 px-3 cursor-pointer hover:text-slate-dark transition-colors"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span>Avg CSAT</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-muted" />
-                  </div>
-                </th>
-                <th className="py-3 px-3">Health Status</th>
+                {BRANCH_COLUMNS.map((col) => {
+                  const active = sort.field === col.field;
+                  const SortIcon = !active ? ArrowUpDown : sort.direction === 'asc' ? ArrowUp : ArrowDown;
+                  return (
+                    <th
+                      key={col.field}
+                      scope="col"
+                      aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="py-3 px-3"
+                    >
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleSort(col.field)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded hover:text-slate-dark transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent whitespace-nowrap',
+                            active && 'text-slate-dark'
+                          )}
+                        >
+                          <span>{col.label}</span>
+                          <SortIcon className={cn('w-3 h-3', active ? 'text-accent' : 'text-slate-muted')} aria-hidden="true" />
+                        </button>
+                        {col.info && <InfoTooltip content={col.info} />}
+                      </div>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {sectionErrors.branchComparison ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center">
+                  <td colSpan={BRANCH_COLUMNS.length} className="py-8 text-center">
                     <p className="text-xs font-semibold text-destructive mb-2">{sectionErrors.branchComparison}</p>
                     <Button size="sm" variant="outline" onClick={loadData}>Retry</Button>
                   </td>
                 </tr>
               ) : sortedBranches.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-muted">
-                    No branches matching search criteria.
+                  <td colSpan={BRANCH_COLUMNS.length} className="py-8 text-center text-slate-muted">
+                    {branchSearch.trim() ? 'No branches matching search criteria.' : 'No branches to compare.'}
                   </td>
                 </tr>
               ) : (
-                sortedBranches.map((b) => (
-                  <tr key={b.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3 px-3 font-semibold text-slate-dark">
-                      <div>
-                        <span>{b.name}</span>
-                        <span className="ml-2 text-[10px] text-accent font-mono bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
-                          {b.code}
+                sortedBranches.map((b) => {
+                  const highlighted = isHighlighted(b);
+                  return (
+                    <tr
+                      key={b.id}
+                      aria-current={highlighted ? 'true' : undefined}
+                      data-highlighted={highlighted ? 'true' : undefined}
+                      className={cn(
+                        'transition-colors',
+                        highlighted ? 'bg-blue-50 ring-1 ring-inset ring-accent' : 'hover:bg-slate-50/80'
+                      )}
+                    >
+                      <td className="py-3 px-3 font-semibold text-slate-dark">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span>{b.name}</span>
+                          <span className="text-[10px] text-accent font-mono bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                            {b.code}
+                          </span>
+                          {highlighted && (
+                            <Badge variant="medium-info" size="sm">Selected</Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-slate-muted">{b.region || '—'}</td>
+                      <td className="py-3 px-3 font-medium text-slate-dark">{b.totalTickets}</td>
+                      <td className="py-3 px-3 font-medium text-slate-dark">{b.activeTickets}</td>
+                      <td className="py-3 px-3 text-emerald-600 font-medium">{b.resolvedTickets}</td>
+                      <td className="py-3 px-3 font-semibold">
+                        <span className={branchHealthTextClass(b.healthStatus)}>
+                          {b.totalTickets === 0 || b.slaCompliance == null ? '—' : `${b.slaCompliance}%`}
                         </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-slate-muted">{b.region}</td>
-                    <td className="py-3 px-3 font-medium text-slate-dark">{b.totalTickets}</td>
-                    <td className="py-3 px-3 text-emerald-600 font-medium">{b.resolvedTickets}</td>
-                    <td className="py-3 px-3 font-semibold">
-                      <span className={cn(
-                        b.totalTickets === 0 ? 'text-slate-muted' : b.slaCompliance >= 92 ? 'text-emerald-600' : b.slaCompliance >= 88 ? 'text-amber-600' : 'text-rose-600'
-                      )}>
-                        {b.totalTickets === 0 ? '—' : `${b.slaCompliance}%`}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 text-slate-dark">{b.avgResolutionTime != null ? `${b.avgResolutionTime} hrs` : '—'}</td>
-                    <td className="py-3 px-3 text-amber-700 font-medium">{b.avgCsat != null ? `★ ${b.avgCsat}` : '—'}</td>
-                    <td className="py-3 px-3">
-                      <Badge
-                        variant={
-                          b.healthStatus === 'Healthy'
-                            ? 'medium-success'
-                            : b.healthStatus === 'Attention'
-                            ? 'medium-warning'
-                            : b.healthStatus === 'No Data'
-                            ? 'outline'
-                            : 'medium-destructive'
-                        }
-                        size="sm"
-                      >
-                        {b.healthStatus}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="py-3 px-3 text-slate-dark">{b.avgResolutionTime != null ? `${b.avgResolutionTime} hrs` : '—'}</td>
+                      <td className="py-3 px-3 text-amber-700 font-medium">{b.avgCsat != null ? `★ ${b.avgCsat}` : '—'}</td>
+                      <td className="py-3 px-3">
+                        <Badge variant={branchHealthBadgeVariant(b.healthStatus)} size="sm">
+                          {b.healthStatus}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -929,4 +860,3 @@ export default function SuperAdminDashboard() {
     </div>
   );
 }
-

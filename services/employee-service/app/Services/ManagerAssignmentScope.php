@@ -11,15 +11,15 @@ use Illuminate\Support\Facades\DB;
  * Assignees from other departments on the same ticket must be kept as they are.
  * CS, admins and non managers are not limited here (their rules live elsewhere).
  *
- * Spec 0051 (AC-11): the scope applies to managers of any department a superadmin set to
- * accept routed tickets (departments.accepts_tickets), instead of a hardcoded Service and IT list.
+ * The scope applies to managers of any department a superadmin switched on in Ticketing Access
+ * (ticketing_handler_departments), instead of a hardcoded Service and IT list.
  */
 class ManagerAssignmentScope
 {
     public function __construct(protected DepartmentManagerResolver $resolver) {}
 
     /**
-     * The caller's employees row when the caller manages a department that accepts routed tickets, else null.
+     * The caller's employees row when the caller manages a department switched on in Ticketing Access, else null.
      */
     public function scopedManager($user): ?object
     {

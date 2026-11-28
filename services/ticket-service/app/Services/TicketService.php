@@ -733,7 +733,7 @@ class TicketService
      * with none recorded (breached before breach escalations were recorded), the department managers
      * the breach alert goes to.
      *
-     * @return array<int, array{id: int, name: string, department: ?string, automatic: bool}>
+     * @return array<int, array{id: int, name: string, department: ?string, automatic: bool, level: ?string}>
      */
     protected function escalatedTo(object $ticket): array
     {
@@ -757,6 +757,7 @@ class TicketService
                 'name' => trim(($m->first_name ?? '') . ' ' . ($m->last_name ?? '')) ?: 'Manager #' . $m->emp_id,
                 'department' => $m->department ?? null,
                 'automatic' => true,
+                'level' => null,
             ])
             ->values()
             ->all();
@@ -2042,17 +2043,17 @@ class TicketService
             $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
             $ticketTitle = $ticket->title ?? "Ticket #{$ticketId}";
 
-            // Escalation goes to the manager of each assigned employee's department (for example
-            // the IT manager and the Service manager when one IT and one Service employee are
-            // assigned), not to a category based target. An explicit assigned_to still counts.
+            // Escalation goes to the team lead of each assigned employee's department (for example
+            // the IT and the Service team leads when one IT and one Service employee are assigned).
+            // A department with no team lead escalates straight to the branch admin of the ticket's
+            // branch. An explicit assigned_to still counts.
             $escalationManagerIds = [];
+            $escalationLevel = EscalationChain::LEVEL_TEAM_LEAD;
             try {
                 $freshTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first() ?? $ticket;
-                foreach ($this->slaService->resolveDepartmentManagersForTicket($freshTicket) as $mgr) {
-                    if ($mgr && !empty($mgr->emp_id)) {
-                        $escalationManagerIds[] = (int) $mgr->emp_id;
-                    }
-                }
+                $step = app(EscalationChain::class)->firstStep($freshTicket);
+                $escalationLevel = $step['level'];
+                $escalationManagerIds = $step['ids'];
             } catch (\Throwable $e) {
                 Log::warning("Failed to resolve escalation managers for ticket #{$ticketId}: " . $e->getMessage());
             }
@@ -2064,7 +2065,7 @@ class TicketService
 
             // The escalation managers may join the ticket conversation (messaging-service checks this).
             try {
-                app(EscalationParticipants::class)->record($ticketId, $escalationManagerIds, (int) $assignedBy, (string) $actorType, $escReason);
+                app(EscalationParticipants::class)->record($ticketId, $escalationManagerIds, (int) $assignedBy, (string) $actorType, $escReason, $escalationLevel);
             } catch (\Throwable $e) {
                 Log::warning("Failed to record escalation managers for ticket #{$ticketId}: " . $e->getMessage());
             }
@@ -2087,6 +2088,7 @@ class TicketService
                             'ticket_ref' => $ticketRef,
                             'type' => 'ticket_escalated',
                             'escalation_reason' => $escReason,
+                            'escalation_level' => $escalationLevel,
                             'is_manager_alert' => true,
                         ],
                         'ticket_escalated'

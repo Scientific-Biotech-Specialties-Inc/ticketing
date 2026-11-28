@@ -160,6 +160,9 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/tickets/escalate-handoff/{conversationId}', [TicketController::class, 'escalateHandoff']);
     Route::get('/tickets/{id}/timeline', [TicketTimelineController::class, 'timeline'])->middleware('no-cache');
     Route::post('/tickets/{ticketId}/manager-reassignment/acknowledge', [\App\Http\Controllers\ManagerReassignmentController::class, 'acknowledge'])->whereNumber('ticketId');
+    Route::get('/tickets/{ticketId}/escalation-preview', [\App\Http\Controllers\EscalationController::class, 'preview'])->whereNumber('ticketId')->middleware('no-cache');
+    // The team lead a ticket was escalated to passes it on to the branch admin.
+    Route::post('/tickets/{ticketId}/escalate-to-branch-admin', [\App\Http\Controllers\EscalationController::class, 'toBranchAdmin'])->whereNumber('ticketId')->middleware('ticketing.employee');
 
     // ─── Staff-Only Internal Notes (TS028) ────────────────────────────────────
     Route::get('/tickets/{ticketId}/internal-notes', [TicketController::class, 'getInternalNotes']);

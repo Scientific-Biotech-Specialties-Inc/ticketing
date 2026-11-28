@@ -1,6 +1,8 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, Search, ShieldCheck, UserPlus, Users, AlertTriangle, Inbox, ListChecks, CheckCircle2 } from 'lucide-react';
+import { Building2, Check, Loader2, Pencil, Search, ShieldCheck, X, UserPlus, Users, AlertTriangle, Inbox, ListChecks, CheckCircle2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { PersistentBanner } from '@/components/ui/alert-banner';
+import { InfoTooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -16,6 +18,7 @@ import {
   getTicketingEmployees,
   setTicketingEmployee,
   bulkDesignateTicketingEmployees,
+  updateDepartment,
 } from '@/services/ticketService';
 
 /**
@@ -271,15 +274,105 @@ export function DisableDepartmentsModal({ open, departments = [], saving, onCanc
 
 // ─── Section 1: Departments ──────────────────────────────────────────────────
 
-function DepartmentsSection({ canEdit, departments, loading, onSaved, onBlocked }) {
+const DEPARTMENT_CODE_PATTERN = /^[A-Z0-9_-]{2,16}$/;
+const CODE_RULE_MESSAGE = 'Code must be 2 to 16 characters: letters, digits, hyphens, or underscores.';
+
+const HEADER_TIPS = {
+  code: 'Short code used in ticket numbers for this department, for example SVC in SVC-2026-0001. Editing it only affects tickets created afterwards. A department switched on without a code gets a suggested one when you save.',
+  staff: 'Active staff synced from the auth module, and how many of them are designated ticketing employees (set in Ticketing Employees below).',
+  teamLead: "Active team leads (the department's managers). A ticket routed to the department goes to its team lead, who accepts it or passes it to someone on the team. Escalations go to the team lead first, then the branch admin.",
+  status: 'Ready: works fully. Needs attention: switched on but has no team lead, so Customer Service can still assign its staff but cannot route to the department, and escalations go straight to the branch admin. Off: does not work tickets.',
+  handles: 'Turn on for departments that work tickets. Customer Service can then assign its designated staff (Members tab) or route a ticket to the whole department (Department tab). Turning it off removes ticketing employee status from everyone in it.',
+};
+
+function HeaderWithTip({ label, tip }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {label}
+      <InfoTooltip content={tip} />
+    </span>
+  );
+}
+
+/** Ready, Needs attention or Off, from the (draft) switch and the team lead count. */
+export function departmentStatus(enabled, department) {
+  if (!enabled) return 'off';
+  return (department.manager_count || 0) > 0 ? 'ready' : 'attention';
+}
+
+const NO_TEAM_LEAD_TIP = 'No team lead. Customer Service can still assign its staff, but cannot route tickets to the department, and escalations go straight to the branch admin. Mark someone in this department as a manager in the auth module to fix this.';
+
+function DepartmentStatus({ status }) {
+  if (status === 'ready') {
+    return (
+      <Badge variant="medium-success" className="inline-flex items-center gap-1">
+        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+        Ready
+      </Badge>
+    );
+  }
+  if (status === 'attention') {
+    return (
+      <span className="inline-flex items-center gap-1">
+        <Badge variant="medium-warning" className="inline-flex items-center gap-1">
+          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+          Needs Attention
+        </Badge>
+        <InfoTooltip content={NO_TEAM_LEAD_TIP} />
+      </span>
+    );
+  }
+  return <Badge variant="medium-muted">Off</Badge>;
+}
+
+function DepartmentsSection({ canEdit, departments, loading, onSaved, onBlocked, onCodeSaved }) {
   const toast = useToast();
   const [draft, setDraft] = useState({});
   const [saving, setSaving] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState([]);
+  const [editingName, setEditingName] = useState(null);
+  const [editCode, setEditCode] = useState('');
+  const [savingCode, setSavingCode] = useState(false);
+  const [codeError, setCodeError] = useState('');
+
+  const startEditCode = (d) => {
+    setEditingName(d.department_name);
+    setEditCode(String(d.code || '').toUpperCase());
+    setCodeError('');
+  };
+
+  const handleSaveCode = async (d) => {
+    const code = editCode.trim().toUpperCase();
+    setCodeError('');
+    if (!DEPARTMENT_CODE_PATTERN.test(code)) {
+      setCodeError(CODE_RULE_MESSAGE);
+      return;
+    }
+    const owner = departments.find((o) => o.department_id && o.department_id !== d.department_id && String(o.code || '').toUpperCase() === code);
+    if (owner) {
+      setCodeError(`Code ${code} is already used by ${owner.department_name}.`);
+      return;
+    }
+    setSavingCode(true);
+    try {
+      await updateDepartment(d.department_id, { code });
+      setEditingName(null);
+      toast.success(`${d.department_name} code saved.`, 'Saved');
+      onCodeSaved();
+    } catch (err) {
+      setCodeError(errorMessage(err, 'Could not save the code.'));
+    } finally {
+      setSavingCode(false);
+    }
+  };
 
   useEffect(() => {
     setDraft(Object.fromEntries(departments.map((d) => [d.department_name, d.is_enabled])));
   }, [departments]);
+
+  const needsAttention = departments
+    .filter((d) => departmentStatus(Boolean(draft[d.department_name]), d) === 'attention')
+    .map((d) => d.department_name);
 
   const dirty = departments.some((d) => draft[d.department_name] !== undefined && draft[d.department_name] !== d.is_enabled);
 
@@ -326,11 +419,12 @@ function DepartmentsSection({ canEdit, departments, loading, onSaved, onBlocked 
         <div>
           <h3 id="ta-departments-title" className="flex items-center gap-2 text-base font-semibold text-dark-slate">
             <Building2 className="h-5 w-5 text-primary" aria-hidden="true" />
-            Handler Departments
+            Departments
+            <InfoTooltip content="One switch per department decides whether it works tickets. A department that handles tickets can be assigned through its designated staff, or receive a whole ticket through its team lead." />
           </h3>
           <p className="mt-2 text-sm text-muted-slate">
             {canEdit
-              ? 'Turn on the departments whose staff may work tickets. Staff in other departments can still raise their own tickets.'
+              ? 'Turn on the departments that work tickets. Staff in other departments can still raise their own tickets.'
               : 'Departments whose staff may work tickets. Only a superadmin can change this list.'}
           </p>
         </div>
@@ -351,41 +445,102 @@ function DepartmentsSection({ canEdit, departments, loading, onSaved, onBlocked 
       </div>
 
       {loading ? (
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
+        <div className="flex flex-col gap-2" aria-busy="true">
           {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full rounded-lg" />
+            <Skeleton key={i} className="h-10 w-full rounded-lg" />
           ))}
         </div>
       ) : departments.length === 0 ? (
         <p className="text-sm text-muted-slate">No departments found yet. They appear once staff sync from the auth module.</p>
       ) : (
-        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {departments.map((d) => {
-            const on = Boolean(draft[d.department_name]);
-            return (
-              <li
-                key={d.department_name}
-                className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-page px-4 py-2"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-dark-slate">{d.department_name}</p>
-                  <p className="text-xs text-muted-slate">
-                    {d.active_staff_count} active staff · {d.designated_count} designated
-                  </p>
-                </div>
-                {canEdit ? (
-                  <Switch
-                    checked={on}
-                    label={`Allow ${d.department_name} to handle tickets`}
-                    onCheckedChange={(next) => setDraft((prev) => ({ ...prev, [d.department_name]: next }))}
-                  />
-                ) : (
-                  <Badge variant={on ? 'medium-success' : 'medium-muted'}>{on ? 'Enabled' : 'Disabled'}</Badge>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <div className="flex flex-col gap-4">
+        {needsAttention.length > 0 && (
+          <PersistentBanner
+            variant="warning"
+            title={needsAttention.length === 1 ? '1 department is switched on but has no team lead' : `${needsAttention.length} departments are switched on but have no team lead`}
+            message={`${needsAttention.join(', ')}: Customer Service can assign their staff, but cannot route tickets to the department, and escalations go straight to the branch admin.`}
+          />
+        )}
+        <div className="overflow-hidden rounded-lg border border-slate-200">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Department</TableHead>
+                <TableHead><HeaderWithTip label="Code" tip={HEADER_TIPS.code} /></TableHead>
+                <TableHead><HeaderWithTip label="Staff" tip={HEADER_TIPS.staff} /></TableHead>
+                <TableHead><HeaderWithTip label="Team Lead" tip={HEADER_TIPS.teamLead} /></TableHead>
+                <TableHead><HeaderWithTip label="Status" tip={HEADER_TIPS.status} /></TableHead>
+                <TableHead className="text-right"><HeaderWithTip label="Handles Tickets" tip={HEADER_TIPS.handles} /></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {departments.map((d) => {
+                const on = Boolean(draft[d.department_name]);
+                const isEditing = editingName === d.department_name;
+                return (
+                  <TableRow key={d.department_name} data-testid={`department-row-${d.department_name}`}>
+                    <TableCell className="font-semibold text-dark-slate">{d.department_name}</TableCell>
+                    <TableCell>
+                      {isEditing ? (
+                        <span className="inline-flex items-center gap-2">
+                          <Input
+                            aria-label={`${d.department_name} code`}
+                            value={editCode}
+                            maxLength={16}
+                            disabled={savingCode}
+                            onChange={(e) => setEditCode(e.target.value.toUpperCase())}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveCode(d);
+                              if (e.key === 'Escape') setEditingName(null);
+                            }}
+                            className="h-8 w-24 font-mono"
+                          />
+                          <button type="button" onClick={() => handleSaveCode(d)} disabled={savingCode} aria-label="Save code" className="rounded p-1 hover:bg-page">
+                            {savingCode ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                          </button>
+                          <button type="button" onClick={() => setEditingName(null)} disabled={savingCode} aria-label="Cancel" className="rounded p-1 hover:bg-page">
+                            <X className="h-4 w-4" />
+                          </button>
+                        </span>
+                      ) : d.code ? (
+                        <span className="inline-flex items-center gap-2">
+                          <span className="font-mono text-sm text-dark-slate">{d.code}</span>
+                          {canEdit && d.department_id && (
+                            <button type="button" onClick={() => startEditCode(d)} aria-label={`Edit ${d.department_name} code`} className="rounded p-1 text-muted-slate hover:bg-page hover:text-dark-slate">
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-sm text-muted-slate">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-sm text-muted-slate">
+                      {d.active_staff_count} active · {d.designated_count} designated
+                    </TableCell>
+                    <TableCell className="text-sm text-dark-slate">{d.manager_count || 0}</TableCell>
+                    <TableCell><DepartmentStatus status={departmentStatus(on, d)} /></TableCell>
+                    <TableCell className="text-right">
+                      {canEdit ? (
+                        <Switch
+                          checked={on}
+                          label={`Allow ${d.department_name} to handle tickets`}
+                          onCheckedChange={(next) => setDraft((prev) => ({ ...prev, [d.department_name]: next }))}
+                        />
+                      ) : (
+                        <Badge variant={on ? 'medium-success' : 'medium-muted'}>{on ? 'Enabled' : 'Disabled'}</Badge>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+        </div>
+      )}
+      {codeError && (
+        <p role="alert" className="mt-2 text-xs font-semibold text-destructive">{codeError}</p>
       )}
     </section>
   );
@@ -676,6 +831,7 @@ export default function TicketingAccessPanel({ isSuperAdmin = false, onPendingCo
           if (fresh.length > 0) setNewDepartments(fresh);
         }}
         onBlocked={setBlocked}
+        onCodeSaved={loadDepartments}
       />
 
       <EmployeesSection

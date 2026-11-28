@@ -433,7 +433,7 @@ class EscalationParticipantsAndInternalDepartmentTest extends TestCase
             ->getJson("/api/tickets/{$this->ticketId}")
             ->assertOk()
             ->assertJsonPath('escalated_to', [[
-                'id' => (int) $this->manager->emp_id, 'name' => 'Mona Reyes', 'department' => 'Service', 'automatic' => true,
+                'id' => (int) $this->manager->emp_id, 'name' => 'Mona Reyes', 'department' => 'Service', 'automatic' => true, 'level' => null,
             ]]);
     }
 

@@ -97,6 +97,73 @@ class EtlSyncTest extends TestCase
         $this->assertSame([], $this->syncedBranches(), 'a refused sync calculates nothing');
     }
 
+    private function logRun(string $status, \Carbon\Carbon $completedAt, ?string $error = null): void
+    {
+        ForecastJobRun::create([
+            'job_name' => 'tickets:calculate-forecasts',
+            'branch_id' => 1,
+            'status' => $status,
+            'records_processed' => 10,
+            'duration_ms' => 5,
+            'error_message' => $error,
+            'completed_at' => $completedAt,
+        ]);
+    }
+
+    public function test_status_is_healthy_after_a_recent_good_run(): void
+    {
+        ForecastJobRun::query()->delete();
+        $this->logRun('success', now()->subHours(3));
+
+        $this->actingAs($this->parityActor('superadmin'))
+            ->getJson('/api/etl/status')
+            ->assertOk()
+            ->assertJson(['state' => 'healthy', 'last_error' => null, 'expected_interval_hours' => 24])
+            ->assertJsonPath('last_synced_at', fn ($v) => is_string($v) && $v !== '');
+    }
+
+    public function test_status_is_stale_when_the_last_good_run_is_older_than_the_interval_or_missing(): void
+    {
+        ForecastJobRun::query()->delete();
+        $this->actingAs($this->parityActor('superadmin'))
+            ->getJson('/api/etl/status')
+            ->assertOk()
+            ->assertJson(['state' => 'stale', 'last_synced_at' => null]);
+
+        $this->logRun('success', now()->subHours(30));
+        $this->actingAs($this->parityActor('superadmin'))
+            ->getJson('/api/etl/status')
+            ->assertJson(['state' => 'stale']);
+    }
+
+    public function test_status_is_failed_when_the_newest_run_failed_and_keeps_the_last_good_time(): void
+    {
+        ForecastJobRun::query()->delete();
+        $this->logRun('success', now()->subHours(5));
+        $this->logRun('failed', now()->subHour(), 'Connection refused');
+
+        $response = $this->actingAs($this->parityActor('superadmin'))
+            ->getJson('/api/etl/status')
+            ->assertOk()
+            ->assertJson(['state' => 'failed', 'last_error' => 'Connection refused']);
+        $this->assertNotNull($response->json('last_synced_at'));
+
+        // A good run after the failure clears it.
+        $this->logRun('success', now());
+        $this->actingAs($this->parityActor('superadmin'))
+            ->getJson('/api/etl/status')
+            ->assertJson(['state' => 'healthy', 'last_error' => null]);
+    }
+
+    public function test_status_access_rules_match_the_sync(): void
+    {
+        $this->getJson('/api/etl/status')->assertStatus(401);
+
+        $this->actingAs($this->staff('employee'))
+            ->getJson('/api/etl/status')
+            ->assertStatus(403);
+    }
+
     public function test_sync_clears_the_analytics_report_caches(): void
     {
         $this->mock(ReportCacheService::class)->shouldReceive('clearReportCaches')->once();

@@ -6,6 +6,7 @@
  */
 
 import { DEFAULT_BRANCHES } from '@/data/branchConfig';
+import { getBranchHealth, healthFromSlaCompliance } from '@/utils/branchHealth';
 
 export const METRIC_DEFINITIONS = {
   totalTickets: 'Total number of tickets logged within the selected reporting period for this scope.',
@@ -254,7 +255,7 @@ export function getSystemDashboardData(period = 'Last 7 Days') {
       avgResolutionTime: branchData.kpis.avgResolutionTime,
       avgCsat: branchData.kpis.avgCsat,
       activeTickets: branchData.kpis.statusDistribution.open + branchData.kpis.statusDistribution.inProgress + branchData.kpis.statusDistribution.onHold,
-      healthStatus: branchData.kpis.slaCompliance >= 92 ? 'Healthy' : branchData.kpis.slaCompliance >= 88 ? 'Attention' : 'Critical',
+      healthStatus: healthFromSlaCompliance(branchData.kpis.slaCompliance),
     };
   });
 
@@ -471,8 +472,9 @@ export function adaptSystemDashboard(api, period = 'Last 7 Days') {
   const branchComparison = (api?.branch_comparisons || []).map((b) => {
     const sla = b.sla_compliance_rate ?? null;
     const total = b.total_tickets ?? 0;
-    return {
+    const row = {
       id: b.branch_id,
+      slug: b.branch_slug != null ? String(b.branch_slug) : String(b.branch_id ?? ''),
       name: b.branch_name || 'Unknown branch',
       code: b.branch_code || '',
       region: b.region || '',
@@ -483,8 +485,9 @@ export function adaptSystemDashboard(api, period = 'Last 7 Days') {
       avgCsat: b.csat_score ?? null,
       activeTickets: b.active_tickets ?? 0,
       escalatedTickets: b.escalated_tickets ?? 0,
-      healthStatus: total === 0 ? 'No Data' : sla >= 92 ? 'Healthy' : sla >= 88 ? 'Attention' : 'Critical',
+      slaBreaches: b.sla_breaches ?? 0,
     };
+    return { ...row, healthStatus: getBranchHealth(row) };
   });
 
   const recentActivity = (api?.recent_activity || []).map((a) => ({
@@ -514,12 +517,20 @@ export function adaptSystemDashboard(api, period = 'Last 7 Days') {
     totalTickets: summary.total_tickets ?? 0,
     activeEscalated: summary.active_tickets ?? 0,
     escalatedTickets: summary.escalated_tickets ?? 0,
+    unassignedTickets: summary.unassigned_tickets ?? null,
+    resolvedTickets: summary.resolved_tickets ?? null,
+    previousTotalTickets: summary.previous_total_tickets ?? null,
     slaBreaches: summary.sla_breaches ?? 0,
     ticketsCreatedToday: summary.tickets_created_today ?? 0,
     systemKpis: {
       overallSlaCompliance: kpis.sla_compliance_rate ?? null,
       overallAvgCsat: kpis.csat_score ?? null,
       overallResolutionTime: kpis.avg_resolution_hours ?? null,
+      avgFirstResponseTime: kpis.avg_first_response_hours ?? null,
+      // Older payloads have no flag: a missing score then reads as unavailable, as before.
+      csatAvailable: kpis.csat_available ?? kpis.csat_score != null,
+      csatResponses: kpis.csat_responses ?? null,
+      csatResponseRate: kpis.csat_response_rate ?? null,
     },
     branchComparison,
     recentActivity,

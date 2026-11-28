@@ -1,12 +1,19 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import SuperAdminDashboard from './SuperAdminDashboard';
 import * as ticketService from '@/services/ticketService';
 
 vi.mock('@/services/ticketService', () => ({
   getSystemDashboard: vi.fn(),
-  triggerEtlSync: vi.fn(),
+  getBranches: vi.fn(),
+  getEtlSyncStatus: vi.fn(),
+}));
+
+const authState = { user: { role: 'superadmin' } };
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => authState,
 }));
 
 vi.mock('@/components/ui/dropdown-menu', () => ({
@@ -22,134 +29,315 @@ vi.mock('react-chartjs-2', () => ({
   Line: () => <div data-testid="line-chart" />,
 }));
 
+const branch = (overrides) => ({
+  resolved_tickets: 0,
+  active_tickets: 0,
+  escalated_tickets: 0,
+  sla_breaches: 0,
+  avg_resolution_hours: null,
+  csat_score: null,
+  ...overrides,
+});
+
 const apiPayload = {
   summary: {
     total_tickets: 16,
     active_tickets: 10,
     escalated_tickets: 1,
+    unassigned_tickets: 4,
+    resolved_tickets: 44,
+    previous_total_tickets: 8,
     sla_breaches: 6,
     tickets_created_today: 3,
     users_by_role: { customer: 46, employee: 37, cs: 4, admin: 1, superadmin: 2, total: 90 },
   },
-  kpis: { sla_compliance_rate: 62.5, avg_resolution_hours: 3.3, csat_score: null },
+  kpis: {
+    sla_compliance_rate: 62.5,
+    avg_resolution_hours: 3.3,
+    avg_first_response_hours: 1.5,
+    csat_score: 4.4,
+    csat_available: true,
+    csat_responses: 14,
+    csat_response_rate: 31.8,
+  },
   branch_comparisons: [
-    { branch_id: 1, branch_name: 'Main Branch', branch_code: 'MAIN', region: 'NCR', total_tickets: 12, resolved_tickets: 3, active_tickets: 7, escalated_tickets: 0, sla_breaches: 6, sla_compliance_rate: 50, avg_resolution_hours: 3.3, csat_score: null },
-    { branch_id: 5, branch_name: 'Cebu City Office', branch_code: 'CEBU', region: 'Visayas', total_tickets: 0, resolved_tickets: 0, active_tickets: 0, escalated_tickets: 0, sla_breaches: 0, sla_compliance_rate: 100, avg_resolution_hours: 0, csat_score: null },
+    branch({ branch_id: 3, branch_slug: 'davao', branch_name: 'Davao Hub', branch_code: 'DVO', region: 'Mindanao', total_tickets: 4, active_tickets: 1, sla_compliance_rate: 95 }),
+    branch({ branch_id: 1, branch_slug: 'main', branch_name: 'Main Branch', branch_code: 'MAIN', region: 'NCR', total_tickets: 12, resolved_tickets: 3, active_tickets: 7, sla_breaches: 6, sla_compliance_rate: 50, avg_resolution_hours: 3.3 }),
+    branch({ branch_id: 5, branch_slug: 'cebu', branch_name: 'Cebu City Office', branch_code: 'CEBU', region: 'Visayas', total_tickets: 0, sla_compliance_rate: null }),
+    branch({ branch_id: 4, branch_slug: 'iloilo', branch_name: 'Iloilo Office', branch_code: 'ILO', region: 'Visayas', total_tickets: 10, active_tickets: 2, sla_compliance_rate: 90 }),
   ],
   recent_activity: [
     { log_id: 9, ticket_id: 4, ticket_number: 'TKTS-00015', ticket_title: 'Analyzer fault', branch_name: 'Main Branch', event_type: 'sla_breached', actor_name: 'Ava Santos', is_system: false, created_at: new Date().toISOString() },
   ],
 };
 
-describe('SuperAdminDashboard (spec 0028 AC-8 to AC-11)', () => {
+const branchList = [
+  { id: 'main', name: 'Main Branch', code: 'MAIN', region: 'NCR' },
+  { id: 'cebu', name: 'Cebu City Office', code: 'CEBU', region: 'Visayas' },
+  { id: 'davao', name: 'Davao Hub', code: 'DVO', region: 'Mindanao' },
+  { id: 'iloilo', name: 'Iloilo Office', code: 'ILO', region: 'Visayas' },
+];
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-search">{location.search}</div>;
+}
+
+function renderPage(url = '/superadmin/dashboard') {
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <SuperAdminDashboard />
+      <LocationProbe />
+    </MemoryRouter>
+  );
+}
+
+const currentSearch = () => new URLSearchParams(screen.getByTestId('location-search').textContent);
+const branchRowNames = () =>
+  screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0].textContent);
+
+describe('SuperAdminDashboard (Organization Overview)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    authState.user = { role: 'superadmin' };
+    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
+    ticketService.getBranches.mockResolvedValue(branchList);
+    ticketService.getEtlSyncStatus.mockResolvedValue({
+      state: 'healthy',
+      last_synced_at: new Date().toISOString(),
+      last_failed_at: null,
+      last_error: null,
+      expected_interval_hours: 24,
+    });
   });
 
-  it('shows figures from the real endpoint, not simulated numbers', async () => {
-    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
-    render(<SuperAdminDashboard />);
+  it('shows the new title without the subtitle, live clock or ETL button', async () => {
+    renderPage();
 
-    await waitFor(() => expect(screen.getByText('90')).toBeInTheDocument());
-    expect(screen.getByText('16')).toBeInTheDocument();
-    expect(screen.getByText('10 / 1')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Organization Overview' })).toBeInTheDocument();
+    expect(screen.queryByText('System-wide Support Ecosystem Dashboard')).not.toBeInTheDocument();
+    expect(screen.getByText('Organization-wide monitoring across all branches')).toBeInTheDocument();
+    expect(screen.queryByText(/ETL Pipeline/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('16')).toBeInTheDocument());
+    expect(screen.queryByText(/\d{1,2}:\d{2}:\d{2}\s?(AM|PM)/i)).not.toBeInTheDocument();
+  });
+
+  it('renders the five KPI cards with their combined subtexts from the API', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText('16')).toBeInTheDocument());
+
+    for (const title of ['Total Tickets', 'Open Backlog', 'SLA Compliance', 'Avg Resolution Time', 'Avg CSAT']) {
+      expect(screen.getAllByText(title).length).toBeGreaterThanOrEqual(1);
+    }
+    for (const removed of ['Total Users', 'Created Today', 'Active / Escalated', 'SLA Breaches']) {
+      expect(screen.queryByText(removed)).not.toBeInTheDocument();
+    }
+
+    expect(screen.getByText(/\+3 today/)).toBeInTheDocument();
+    expect(screen.getByText(/100% vs previous 7 days/)).toBeInTheDocument();
+    expect(screen.getByText('10', { selector: 'p' })).toBeInTheDocument();
+    expect(screen.getByText('1 escalated · 4 unassigned')).toBeInTheDocument();
     expect(screen.getByText('62.5%')).toBeInTheDocument();
-    expect(screen.getByText('TKTS-00015:')).toBeInTheDocument();
-    expect(screen.queryByText('412')).not.toBeInTheDocument();
-    expect(ticketService.getSystemDashboard).toHaveBeenCalledWith({ preset: 'Last 7 Days' });
+    expect(screen.getByText('6 breaches · target ≥ 90%')).toBeInTheDocument();
+    expect(screen.getByText('3.3 hrs', { selector: 'p' })).toBeInTheDocument();
+    expect(screen.getByText('First response avg 1.5 hrs')).toBeInTheDocument();
+    expect(screen.getByText('4.4 / 5.0')).toBeInTheDocument();
+    expect(screen.getByText('from 14 surveys (32%)')).toBeInTheDocument();
   });
 
-  it('labels missing CSAT as unavailable instead of inventing a score', async () => {
-    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
-    render(<SuperAdminDashboard />);
+  it('labels CSAT as unavailable when the feedback service did not answer', async () => {
+    ticketService.getSystemDashboard.mockResolvedValue({
+      ...apiPayload,
+      kpis: { ...apiPayload.kpis, csat_score: null, csat_available: false, csat_responses: 0, csat_response_rate: null },
+    });
+    renderPage();
 
-    await waitFor(() => expect(screen.getAllByText('Unavailable').length).toBeGreaterThanOrEqual(1));
-    expect(screen.queryByText(/4\.8 \/ 5\.0/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Customer feedback service unavailable')).toBeInTheDocument());
+    expect(screen.getByText('Unavailable')).toBeInTheDocument();
+  });
+
+  it('writes the default view into the URL and requests 7 days for all branches', async () => {
+    renderPage();
+
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledWith({ preset: 'last_7_days' }));
+    await waitFor(() => expect(currentSearch().get('range')).toBe('7d'));
+    expect(currentSearch().get('branch')).toBe('all');
+    expect(screen.getByRole('button', { name: '7 Days' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('restores branch and range from the URL, mapping legacy range names', async () => {
+    renderPage('/superadmin/dashboard?branch=cebu&range=this_month');
+
+    await waitFor(() =>
+      expect(ticketService.getSystemDashboard).toHaveBeenCalledWith({ preset: 'last_30_days', branch: 'cebu' })
+    );
+    expect(screen.getByRole('button', { name: '30 Days' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('selecting a branch scopes the request, updates the URL and highlights that row', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText('All Branches (4)')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /^Davao Hub/ }));
+
+    await waitFor(() =>
+      expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'last_7_days', branch: 'davao' })
+    );
+    expect(currentSearch().get('branch')).toBe('davao');
+    const highlighted = document.querySelector('tr[data-highlighted="true"]');
+    expect(highlighted).not.toBeNull();
+    expect(highlighted).toHaveTextContent('Davao Hub');
+    expect(within(highlighted).getByText('Selected')).toBeInTheDocument();
+  });
+
+  it('hides the scope filter from roles other than Super Admin', async () => {
+    authState.user = { role: 'admin' };
+    renderPage('/superadmin/dashboard?branch=cebu');
+
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledWith({ preset: 'last_7_days' }));
+    expect(screen.queryByText(/All Branches/)).not.toBeInTheDocument();
+    expect(ticketService.getBranches).not.toHaveBeenCalled();
+  });
+
+  it('the segmented control requests the chosen range; Today drops the "+N today" note', async () => {
+    renderPage();
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '90 Days' }));
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'last_90_days' }));
+    expect(currentSearch().get('range')).toBe('90d');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'today' }));
+    await waitFor(() => expect(screen.getByText(/vs previous day/)).toBeInTheDocument());
+    expect(screen.queryByText(/\+3 today/)).not.toBeInTheDocument();
+  });
+
+  it('custom range is applied from the popover and shown as the segment label', async () => {
+    renderPage();
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Custom range' }));
+    fireEvent.change(await screen.findByLabelText('Start date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-11-27' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    await waitFor(() =>
+      expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'custom', date_from: '2026-11-01', date_to: '2026-11-27' })
+    );
+    expect(screen.getByRole('button', { name: 'Custom range: Nov 1 – Nov 27' })).toHaveAttribute('aria-pressed', 'true');
+    expect(currentSearch().get('from')).toBe('2026-11-01');
+    expect(currentSearch().get('to')).toBe('2026-11-27');
+  });
+
+  it('rejects an end date earlier than the start date in the custom popover', async () => {
+    renderPage();
+    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Custom range' }));
+    const startInput = await screen.findByLabelText('Start date');
+    const endInput = screen.getByLabelText('End date');
+    fireEvent.change(startInput, { target: { value: '2026-11-10' } });
+    fireEvent.change(endInput, { target: { value: '2026-11-12' } });
+    fireEvent.change(endInput, { target: { value: '2026-11-05' } });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('End date cannot be earlier than start date.');
+    expect(endInput.value).toBe('2026-11-12');
+    expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the last successful sync time with a green status', async () => {
+    renderPage();
+
+    const indicator = await screen.findByTestId('data-sync-status');
+    expect(indicator).toHaveAttribute('data-state', 'healthy');
+    expect(indicator).toHaveTextContent(/Data synced \d{1,2}:\d{2} (AM|PM)/);
+  });
+
+  it('on a failed sync shows "Sync failed · View details" linking to the data settings', async () => {
+    ticketService.getEtlSyncStatus.mockResolvedValue({
+      state: 'failed',
+      last_synced_at: new Date(Date.now() - 3600000).toISOString(),
+      last_failed_at: new Date().toISOString(),
+      last_error: 'Connection refused',
+      expected_interval_hours: 24,
+    });
+    renderPage();
+
+    const indicator = await screen.findByTestId('data-sync-status');
+    expect(indicator).toHaveAttribute('data-state', 'failed');
+    expect(indicator).toHaveTextContent('Sync failed');
+    expect(within(indicator).getByRole('link', { name: 'View details' })).toHaveAttribute('href', '/superadmin/settings?tab=data');
+  });
+
+  it('ranks branches by health worst first, with a resettable column sort', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1));
+
+    expect(branchRowNames().map((n) => n.replace(/[A-Z]{3,4}$/, '').trim())).toEqual([
+      'Main Branch',
+      'Iloilo Office',
+      'Davao Hub',
+      'Cebu City Office',
+    ]);
+    expect(screen.getByText('Sorted by Health (worst first)')).toBeInTheDocument();
+    expect(screen.getByText('Critical')).toBeInTheDocument();
+    expect(screen.getByText('Attention')).toBeInTheDocument();
+    expect(screen.getByText('Healthy')).toBeInTheDocument();
     expect(screen.getByText('No Data')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Branch Name' }));
+    expect(screen.getByText('Sorted by Branch Name (ascending)')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /Branch Name/ })).toHaveAttribute('aria-sort', 'ascending');
+    expect(branchRowNames()[0]).toMatch(/^Cebu City Office/);
+
+    fireEvent.click(screen.getByRole('button', { name: /Reset to Health/ }));
+    expect(screen.getByText('Sorted by Health (worst first)')).toBeInTheDocument();
+    expect(branchRowNames()[0]).toMatch(/^Main Branch/);
   });
 
-  it('reloads the system dashboard with force_refresh after a successful ETL sync (spec 0050 AC-5)', async () => {
-    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
-    ticketService.triggerEtlSync.mockResolvedValue({ status: 'success', records_processed: 12, duration_ms: 40 });
-    render(<SuperAdminDashboard />);
-    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledWith({ preset: 'Last 7 Days' }));
+  it('always shows the branch search box and filters rows by name, code or region', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1));
 
-    fireEvent.click(screen.getByText('Run Incremental ETL'));
+    fireEvent.change(screen.getByPlaceholderText('Search branches...'), { target: { value: 'visayas' } });
+    expect(branchRowNames().map((n) => n.replace(/[A-Z]{3,4}$/, '').trim()).sort()).toEqual(['Cebu City Office', 'Iloilo Office']);
 
-    await waitFor(() => expect(ticketService.triggerEtlSync).toHaveBeenCalledWith({ full_sync: false, branch_id: 'all' }));
-    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'Last 7 Days', force_refresh: true }));
-    expect(screen.getByText(/Processed 12 records/)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Search branches...'), { target: { value: 'zzz' } });
+    expect(screen.getByText('No branches matching search criteria.')).toBeInTheDocument();
   });
 
-  it('a manual refresh or Retry never forces a server refresh', async () => {
+  it('a manual Retry never forces a server refresh', async () => {
     ticketService.getSystemDashboard.mockRejectedValue(new Error('Network Error'));
-    render(<SuperAdminDashboard />);
+    renderPage();
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThanOrEqual(1));
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
 
     await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(2));
-    expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'Last 7 Days' });
-  });
-
-  it('requests the selected period from the server', async () => {
-    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
-    render(<SuperAdminDashboard />);
-    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByRole('button', { name: 'This Month' }));
-
-    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'This Month' }));
+    expect(ticketService.getSystemDashboard).toHaveBeenLastCalledWith({ preset: 'last_7_days' });
   });
 
   it('shows a data unavailable state for each section when the request fails', async () => {
     ticketService.getSystemDashboard.mockRejectedValue(new Error('Network Error'));
-    render(<SuperAdminDashboard />);
+    renderPage();
 
     await waitFor(() => expect(screen.getAllByText(/Data unavailable/i).length).toBeGreaterThanOrEqual(3));
     expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThanOrEqual(3);
   });
 
-  it('rejects End date earlier than Start date under Custom Range', async () => {
-    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
-    render(<SuperAdminDashboard />);
-    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(1));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Custom Range' }));
-    const startInput = screen.getByLabelText('Start date');
-    const endInput = screen.getByLabelText('End date');
-
-    fireEvent.change(startInput, { target: { value: '2026-11-10' } });
-    fireEvent.change(endInput, { target: { value: '2026-11-12' } });
-    await waitFor(() => expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(2));
-
-    fireEvent.change(endInput, { target: { value: '2026-11-05' } });
-    expect(screen.getByRole('alert')).toHaveTextContent('End date cannot be earlier than start date.');
-    expect(endInput.value).toBe('2026-11-12');
-    expect(ticketService.getSystemDashboard).toHaveBeenCalledTimes(2);
-  });
-
-  it('displays live time and date in header and locks background scroll when inspection modal is open', async () => {
-    ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
-    render(<SuperAdminDashboard />);
-
+  it('locks background scroll while the inspection modal is open', async () => {
+    renderPage();
     await waitFor(() => expect(screen.getByText('TKTS-00015:')).toBeInTheDocument());
-    expect(screen.getByText(/\d{1,2}:\d{2}:\d{2}\s?(AM|PM)/i)).toBeInTheDocument();
 
     expect(document.body.style.overflow).toBe('');
     fireEvent.click(screen.getByTitle('Inspect details for TKTS-00015'));
 
     await waitFor(() => expect(screen.getByText('Ticket Activity Detail')).toBeInTheDocument());
     expect(document.body.style.overflow).toBe('hidden');
-    expect(document.body.style.position).toBe('fixed');
 
     fireEvent.click(screen.getByRole('button', { name: 'Close Inspection' }));
     await waitFor(() => expect(screen.queryByText('Ticket Activity Detail')).not.toBeInTheDocument());
     expect(document.body.style.overflow).toBe('');
-    expect(document.body.style.position).toBe('');
-
-    // KPI cards render without hover value tooltips
-    expect(screen.getByText('16')).not.toHaveAttribute('title');
-    expect(screen.getByText('62.5%')).not.toHaveAttribute('title');
   });
 });

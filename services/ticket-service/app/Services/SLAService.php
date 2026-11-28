@@ -1608,7 +1608,20 @@ class SLAService
         if (!empty($ticket->assigned_to)) {
             $assigneeIds[] = (int) $ticket->assigned_to;
         }
-        $assigneeIds = array_values(array_unique(array_filter($assigneeIds)));
+        return $this->resolveManagersForEmployees($assigneeIds);
+    }
+
+    /**
+     * One manager set per department among the given employees, each in that employee's own branch.
+     * Same rules as resolveAssigneeDepartmentManagers; used to preview escalation recipients for
+     * employees CS is about to assign.
+     *
+     * @param  int[]  $assigneeIds
+     * @return array<int, object> employee rows, unique by emp_id
+     */
+    public function resolveManagersForEmployees(array $assigneeIds): array
+    {
+        $assigneeIds = array_values(array_unique(array_filter(array_map('intval', $assigneeIds))));
         if (empty($assigneeIds)) {
             return [];
         }

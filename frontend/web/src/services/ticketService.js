@@ -904,7 +904,7 @@ export const assignTicketToEmployees = async ({ ticketId, employeeIds, assignedB
 
 // ─── Spec 0043: department codes (superadmin; employee-service owns `departments`) ───
 
-/** Every department with its code, active state and accepts_tickets switch (spec 0051). */
+/** Every department with its code and active state. */
 export const getDepartmentsWithCodes = async () => {
   const response = await employeeClient.get('/departments', { params: { include_inactive: 1 } });
   return response.data?.departments ?? [];
@@ -924,7 +924,7 @@ export const createDepartment = async ({ name, code, description }) => {
   return response.data?.department;
 };
 
-/** PUT /departments/{id}: any of name, code, description, is_active, accepts_tickets. */
+/** PUT /departments/{id}: any of name, code, description, is_active. */
 export const updateDepartment = async (id, fields) => {
   const response = await employeeClient.put(`/departments/${id}`, fields);
   clearDepartmentsCache();
@@ -939,7 +939,7 @@ const departmentRoutingDone = () => {
   notifyCsTicketRefresh();
 };
 
-/** Active departments CS may route to, with manager_count and routable flags. */
+/** Departments switched on in Ticketing Access that CS may route to, with manager_count and routable flags. */
 export const getAssignableDepartments = async () => {
   const response = await employeeClient.get('/assignable-departments');
   return response.data?.departments ?? [];
@@ -2040,6 +2040,23 @@ export const getManagerTickets = async () => {
   return response.data;
 };
 
+/**
+ * Who an escalation would reach: { first_level, departments: [{ department, team_leads }], branch_admins,
+ * branch_admin_is_superadmin }. Pass employeeIds to preview employees about to be assigned; omit to use
+ * the ticket's current assignees.
+ */
+export const getEscalationPreview = async (ticketId, employeeIds) => {
+  const params = Array.isArray(employeeIds) ? { employee_ids: employeeIds.join(',') } : {};
+  const response = await ticketClient.get(`/tickets/${ticketId}/escalation-preview`, { params });
+  return response.data;
+};
+
+/** The team lead an escalated ticket went to passes it on to the branch admin (reason: 10 to 1000 characters). */
+export const escalateTicketToBranchAdmin = async (ticketId, reason) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/escalate-to-branch-admin`, { reason });
+  return response.data;
+};
+
 export const getAdminReports = async (params = {}) => {
   const response = await ticketClient.get('/admin/reports', { params });
   return response.data;
@@ -2084,6 +2101,12 @@ export const getSystemDashboard = async (params = {}) => {
 // dashboard with its force refresh option afterwards (AC-5).
 export const triggerEtlSync = async (payload = {}) => {
   const response = await analyticsClient.post('/etl/sync', payload);
+  return response.data;
+};
+
+// When the data behind the dashboards was last synced: { state: healthy|stale|failed, last_synced_at, last_error, ... }.
+export const getEtlSyncStatus = async () => {
+  const response = await analyticsClient.get('/etl/status');
   return response.data;
 };
 

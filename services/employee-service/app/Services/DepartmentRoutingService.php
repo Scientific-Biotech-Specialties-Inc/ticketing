@@ -7,6 +7,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Ticketing\Auth\Access\TicketingAccess;
 
 /**
  * Spec 0051: CS routes a ticket to a whole department; the department's managers triage it.
@@ -47,6 +48,12 @@ class DepartmentRoutingService
 
     private const CS_ROLES = ['customer service', 'customer support', 'cs', 'customer'];
 
+    /**
+     * Departments CS never routes to: Customer Service is the team doing the routing, so sending a
+     * ticket to its own queue would only bounce it back. Its staff can still be assigned as members.
+     */
+    private const NON_ROUTABLE_DEPARTMENTS = ['customer service'];
+
     public function __construct(
         protected DepartmentManagerResolver $resolver,
         protected EmployeeAssignmentService $assignments,
@@ -64,15 +71,26 @@ class DepartmentRoutingService
     }
 
     /**
-     * GET /assignable-departments (AC-3): active departments that accept routed tickets.
+     * GET /assignable-departments (AC-3): active departments switched on in Ticketing Access.
+     *
+     * The Ticketing Access "handles tickets" switch is the single setting for a department working
+     * tickets: it controls both whose staff can be assigned and which departments CS can route to.
+     * Departments link to that list by name, case and space insensitive.
      */
     public function assignableDepartments(): array
     {
+        $enabled = TicketingAccess::enabledDepartmentKeys();
+        if (empty($enabled)) {
+            return [];
+        }
+
         $departments = DB::table('departments')
             ->where('is_active', true)
-            ->where('accepts_tickets', true)
             ->orderBy('name')
-            ->get(['id', 'name', 'code']);
+            ->get(['id', 'name', 'code'])
+            ->filter(fn ($d) => in_array(TicketingAccess::normalizeDepartment($d->name), $enabled, true))
+            ->reject(fn ($d) => $this->isNonRoutable($d->name))
+            ->values();
 
         $counts = $this->resolver->managerCounts($departments->pluck('name')->all());
 
@@ -102,7 +120,7 @@ class DepartmentRoutingService
         }
 
         $department = DB::table('departments')->where('id', (int) $input['department_id'])->first();
-        if (!$department || !(bool) $department->is_active || !(bool) ($department->accepts_tickets ?? false)) {
+        if (!$department || !(bool) $department->is_active || !TicketingAccess::isDepartmentEnabled($department->name) || $this->isNonRoutable($department->name)) {
             return $this->error(422, 'This department does not accept routed tickets.', 'DEPARTMENT_NOT_ROUTABLE');
         }
 
@@ -531,6 +549,92 @@ class DepartmentRoutingService
         ];
     }
 
+    private function isNonRoutable(?string $name): bool
+    {
+        return in_array(TicketingAccess::normalizeDepartment($name), self::NON_ROUTABLE_DEPARTMENTS, true);
+    }
+
+    /**
+     * Send tickets back to CS when the department they wait on has no active manager left.
+     *
+     * A routed ticket waits for one of the department's managers to act. If every manager is
+     * deactivated or moves to another department before anyone acts, nobody can pick it up, so it
+     * returns to CS as Open and unassigned, the same state a manager's return produces, and CS is
+     * notified. Runs after each employee sync; safe to run repeatedly.
+     *
+     * @return int[] ticket ids returned to CS
+     */
+    public function returnOrphanedRoutes(): array
+    {
+        $candidates = DB::table('tickets')->whereNotNull('assigned_department_id')->get();
+        $returned = [];
+
+        foreach ($candidates as $candidate) {
+            $ticketId = (int) $candidate->ticket_ID;
+
+            $outcome = DB::transaction(function () use ($ticketId) {
+                $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                $route = $this->waitingRoute($ticket);
+                if (!$route) {
+                    return null;
+                }
+
+                $department = DB::table('departments')->where('id', $route->department_id)->first();
+                if ($department && $this->resolver->managersFor($department)->isNotEmpty()) {
+                    return null;
+                }
+
+                $closed = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->values()->all();
+                $this->closeRows($ticketId, $closed);
+
+                DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                    'ticket_status_ID' => $this->statusId('open', TicketStateMachine::STATUS_ID_OPEN),
+                    'assigned_to' => null,
+                    'assigned_department_id' => null,
+                    'in_progress_owner' => null,
+                    'updated_at' => now(),
+                ]);
+
+                $this->audit($ticketId, self::ACTION_RETURNED, $route->routed_by_id, [
+                    'department_id' => (int) $route->department_id,
+                    'department' => $route->department,
+                    'reason' => 'Returned automatically: the department has no active manager.',
+                    'closed_manager_ids' => $closed,
+                    'automatic' => true,
+                ], true);
+
+                return ['route' => $route, 'closed' => $closed];
+            });
+
+            if (!$outcome) {
+                continue;
+            }
+
+            $returned[] = $ticketId;
+            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+            $context = $this->ticketContext($ticket);
+            $route = $outcome['route'];
+            $routerId = (int) $route->routed_by_id;
+            $message = "Ticket {$context['ref']}: \"{$ticket->title}\" returned to CS because {$route->department} has no active manager.";
+            $data = $context['data'] + [
+                'type' => 'ticket_department_returned',
+                'department_id' => (int) $route->department_id,
+                'department' => $route->department,
+                'automatic' => true,
+            ];
+
+            $this->notifications->notifyCS('Ticket Returned to CS', $message, $ticketId, $data, $routerId, 'reassignment', true);
+            $this->notifications->notifyRecipient($routerId, 'employee', 'Ticket Returned to CS', $message, $ticketId, $data, 'reassignment', true);
+            $this->broadcastDepartmentChange('department_returned', $ticketId, $routerId, [], $outcome['closed']);
+        }
+
+        if (!empty($returned)) {
+            $this->cache->clearTicketCaches();
+        }
+
+        return $returned;
+    }
+
     /**
      * CS reroute through POST /assign (AC-12): before CS assigns members directly, close the open
      * manager rows of a ticket still waiting on a department and clear assigned_department_id.
@@ -762,7 +866,7 @@ class DepartmentRoutingService
      * One staff only timeline row per department action (AC-14). The actor's name is copied into
      * details so the history reads correctly after renames, like the department name.
      */
-    private function audit(int $ticketId, string $action, int $actorId, array $details): void
+    private function audit(int $ticketId, string $action, int $actorId, array $details, bool $isSystem = false): void
     {
         $details['actor_name'] = $details['actor_name'] ?? ($this->names([$actorId])[$actorId] ?? null);
 
@@ -773,7 +877,7 @@ class DepartmentRoutingService
             'action_by_ID' => $actorId,
             'actor_type' => 'employee',
             'details' => json_encode($details),
-            'is_system' => 0,
+            'is_system' => $isSystem ? 1 : 0,
             'is_internal' => 1,
             'created_at' => now(),
         ]);

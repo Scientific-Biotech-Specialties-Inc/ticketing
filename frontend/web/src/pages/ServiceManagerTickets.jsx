@@ -10,6 +10,7 @@ import {
   Clock,
   ArrowLeft,
   RotateCcw,
+  ArrowUpCircle,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -18,10 +19,12 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
 import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/context/ToastContext';
 import SlaStatusBadge, { getTicketSlaDueDate, getTicketSlaStatus } from '@/components/sla/SlaStatusBadge';
 import { AssignModal } from '@/components/CSModals';
 import { DepartmentQueueSwitch } from '@/components/DepartmentQueueTab';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
+import EscalateToBranchAdminDialog from '@/components/manager/EscalateToBranchAdminDialog';
 import {
   getManagerTickets,
   getAssignableEmployees,
@@ -32,6 +35,7 @@ import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
 
 export default function ServiceManagerTickets() {
   const { user } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
 
   // Data state
@@ -123,6 +127,8 @@ export default function ServiceManagerTickets() {
         isBreached: Boolean(t.is_breached),
         isEscalated: Boolean(t.is_escalated),
         canReassign: Boolean(t.can_reassign),
+        canEscalateToBranchAdmin: Boolean(t.can_escalate_to_branch_admin),
+        escalatedToBranchAdmin: Boolean(t.escalated_to_branch_admin),
       };
     });
   }, [tickets]);
@@ -214,6 +220,14 @@ export default function ServiceManagerTickets() {
   };
 
   // AssignModal calls onSave(updatedTicket) and closes itself when this resolves truthy.
+  const [escalateTicket, setEscalateTicket] = useState(null);
+
+  const handleEscalated = async (ticket) => {
+    setEscalateTicket(null);
+    toast.success(`${ticket.id || `Ticket #${ticket.ticket_ID}`} was escalated to the branch admin.`, 'Escalated');
+    await loadTickets({ silent: true });
+  };
+
   const handleAssignSave = async (updated) => {
     const ticketId = Number(updated?.ticket_ID || String(updated?.id || '').replace(/\D/g, ''));
     const selectedIds = (updated?.assigned || []).map(Number).filter(Boolean);
@@ -455,6 +469,26 @@ export default function ServiceManagerTickets() {
                           {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
                           <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
                         </Button>
+                        {t.canEscalateToBranchAdmin && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            title="Escalate this ticket to the branch admin"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEscalateTicket(t);
+                            }}
+                            className="text-xs h-7 px-2.5 font-medium gap-1 cursor-pointer"
+                          >
+                            <ArrowUpCircle className="w-3 h-3" />
+                            <span>Escalate</span>
+                          </Button>
+                        )}
+                        {t.escalatedToBranchAdmin && (
+                          <Badge variant="medium-warning" className="text-[10px]" title="This ticket was escalated to the branch admin">
+                            With Branch Admin
+                          </Badge>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -494,6 +528,14 @@ export default function ServiceManagerTickets() {
           onSave={handleAssignSave}
           excludeEmployeeIds={managerId ? [managerId] : []}
           lockedDepartment={managerDepartment}
+        />
+      )}
+
+      {escalateTicket && (
+        <EscalateToBranchAdminDialog
+          ticket={escalateTicket}
+          onClose={() => setEscalateTicket(null)}
+          onEscalated={handleEscalated}
         />
       )}
 

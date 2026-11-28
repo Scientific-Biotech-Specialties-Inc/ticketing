@@ -164,14 +164,19 @@ function systemAnalyticsRows(data) {
   add('Users', 'Admins', u.admin);
   add('Users', 'Super admins', u.superAdmin);
   add('Tickets', 'Total tickets', data.totalTickets);
-  add('Tickets', 'Active tickets', data.activeEscalated);
+  if (data.previousTotalTickets !== undefined) add('Tickets', 'Total tickets, previous period', data.previousTotalTickets);
+  add('Tickets', 'Open backlog', data.activeEscalated, '', 'Raised in the period and still open');
   add('Tickets', 'Escalated tickets', data.escalatedTickets);
+  if (data.unassignedTickets !== undefined) add('Tickets', 'Unassigned open tickets', data.unassignedTickets);
   add('Tickets', 'SLA breaches', data.slaBreaches);
   add('Tickets', 'Created today', data.ticketsCreatedToday, '', 'Always today, not filtered by period');
   add('System KPIs', 'Overall SLA compliance', kp.overallSlaCompliance, '%');
   add('System KPIs', 'Overall average CSAT', kp.overallAvgCsat, 'out of 5',
     isPresent(kp.overallAvgCsat) ? '' : 'Customer feedback service did not return a score');
+  if (kp.csatResponses !== undefined) add('System KPIs', 'CSAT survey responses', kp.csatResponses);
+  if (kp.csatResponseRate !== undefined) add('System KPIs', 'CSAT response rate', kp.csatResponseRate, '%', 'Ratings per resolved ticket');
   add('System KPIs', 'Overall resolution time', kp.overallResolutionTime, 'hours');
+  if (kp.avgFirstResponseTime !== undefined) add('System KPIs', 'Average first response time', kp.avgFirstResponseTime, 'hours');
 
   (data.branchComparison || []).forEach((b) => {
     add(`Branch: ${b.name}`, 'Total tickets', b.totalTickets);
@@ -179,6 +184,7 @@ function systemAnalyticsRows(data) {
     add(`Branch: ${b.name}`, 'SLA compliance', b.totalTickets === 0 ? 'No data for this period' : b.slaCompliance, '%');
     add(`Branch: ${b.name}`, 'Average resolution time', b.avgResolutionTime, 'hours');
     add(`Branch: ${b.name}`, 'Average CSAT', b.avgCsat, 'out of 5');
+    if (b.healthStatus) add(`Branch: ${b.name}`, 'Health status', b.healthStatus);
   });
 
   return rows;

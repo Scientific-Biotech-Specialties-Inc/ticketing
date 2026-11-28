@@ -24,7 +24,11 @@ class TicketingAccessService
     public const STATUS_REQUESTOR = 'requestor';
     public const STATUS_PENDING = 'pending';
 
-    public function __construct(protected TicketCacheService $cacheService) {}
+    public function __construct(
+        protected TicketCacheService $cacheService,
+        protected DepartmentManagerResolver $managers,
+        protected DepartmentCodeGenerator $codes,
+    ) {}
 
     // ─── Caller helpers ──────────────────────────────────────────────────────
 
@@ -84,17 +88,26 @@ class TicketingAccessService
         $saved = DB::table('ticketing_handler_departments')->get()
             ->keyBy(fn ($row) => TicketingAccess::normalizeDepartment($row->department_name));
 
-        $keys = $counts->keys()->merge($saved->keys())->unique();
+        // The departments table holds each department's code; it links to the list by name.
+        $records = DB::table('departments')->get(['id', 'name', 'code', 'is_active'])
+            ->keyBy(fn ($row) => TicketingAccess::normalizeDepartment($row->name));
 
-        return $keys->map(function ($key) use ($counts, $saved) {
+        $keys = $counts->keys()->merge($saved->keys())->merge($records->keys())->unique();
+        $managerCounts = $this->managers->managerCounts($keys->all());
+
+        return $keys->map(function ($key) use ($counts, $saved, $records, $managerCounts) {
             $row = $saved->get($key);
             $count = $counts->get($key);
+            $record = $records->get($key);
 
             return [
-                'department_name' => $row ? trim($row->department_name) : $count->dept_name,
+                'department_name' => $row ? trim($row->department_name) : ($count ? $count->dept_name : trim($record->name)),
                 'is_enabled' => $row ? (bool) $row->is_enabled : false,
                 'active_staff_count' => $count ? (int) $count->active_staff_count : 0,
                 'designated_count' => $count ? (int) $count->designated_count : 0,
+                'manager_count' => (int) ($managerCounts[$key] ?? 0),
+                'department_id' => $record ? (int) $record->id : null,
+                'code' => $record ? (string) ($record->code ?? '') : null,
             ];
         })
             ->sortBy(fn ($d) => strtolower($d['department_name']))
@@ -176,6 +189,10 @@ class TicketingAccessService
                     ]);
                 }
 
+                if ($d['enabled']) {
+                    $this->ensureDepartmentRecord($d['name'], $now);
+                }
+
                 $cleared = [];
                 if (!$d['enabled']) {
                     // AC-4: nobody in a disabled department stays a ticketing employee.
@@ -210,6 +227,33 @@ class TicketingAccessService
                 'departments' => $this->listDepartments(),
             ]];
         });
+    }
+
+    /**
+     * A department switched on must exist, active, in the departments table: that row carries its
+     * ticket number code and is what Customer Service routes tickets to. A missing row is created
+     * with a suggested code; an inactive one is reactivated.
+     */
+    private function ensureDepartmentRecord(string $name, $now): void
+    {
+        $existing = DB::table('departments')
+            ->whereRaw('LOWER(TRIM(name)) = ?', [TicketingAccess::normalizeDepartment($name)])
+            ->first();
+
+        if ($existing) {
+            if (!(bool) $existing->is_active) {
+                DB::table('departments')->where('id', $existing->id)->update(['is_active' => true, 'updated_at' => $now]);
+            }
+            return;
+        }
+
+        DB::table('departments')->insert([
+            'name' => trim($name),
+            'code' => $this->codes->suggest($name),
+            'is_active' => true,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
     }
 
     // ─── Employees ───────────────────────────────────────────────────────────

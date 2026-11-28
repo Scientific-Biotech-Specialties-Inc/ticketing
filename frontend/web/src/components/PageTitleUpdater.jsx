@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 
 /**
  * Route pattern to page name mapping.
- * Titles will be formatted as: `"[Page Name] – SBSI"`
+ * Titles will be formatted as: `"[Page Name] – SBSI"`, unless an entry sets its own `documentTitle`.
  */
 const ROUTE_MAP = [
   // Customer Portal Routes
@@ -50,6 +50,7 @@ const ROUTE_MAP = [
   { pattern: /^\/admin\/?$/, title: 'Admin Dashboard' },
 
   // SuperAdmin Routes
+  { pattern: /^\/superadmin\/dashboard\/?$/, title: 'Organization Overview', documentTitle: 'Organization Overview | SBSI' },
   { pattern: /^\/superadmin\/cms-integration\/?$/, title: 'Customer & Contract' },
   { pattern: /^\/superadmin\/(ticket-config|config)(\/.*)?$/, title: 'Ticket Configuration' },
   { pattern: /^\/superadmin\/audit-logs\/?$/, title: 'Audit Logs' },
@@ -97,12 +98,19 @@ export function resolvePageTitle(pathname) {
   return 'Ticketing System';
 }
 
+/** Full browser tab title for a path. */
+export function resolveDocumentTitle(pathname) {
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const entry = ROUTE_MAP.find((e) => e.pattern.test(cleanPath));
+  if (entry?.documentTitle) return entry.documentTitle;
+  return `${resolvePageTitle(pathname)} – SBSI`;
+}
+
 export default function PageTitleUpdater() {
   const location = useLocation();
 
   useEffect(() => {
-    const pageName = resolvePageTitle(location.pathname);
-    document.title = `${pageName} – SBSI`;
+    document.title = resolveDocumentTitle(location.pathname);
   }, [location.pathname]);
 
   return null;

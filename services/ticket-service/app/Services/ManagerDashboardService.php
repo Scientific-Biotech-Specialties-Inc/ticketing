@@ -281,8 +281,9 @@ class ManagerDashboardService
         // Tickets escalated to this manager: they may join the ticket conversation.
         $managerId = (int) ($manager->emp_id ?? 0);
         $escalationManagers = app(EscalationParticipants::class)->managerIdsFor($ticketIds);
+        $atBranchAdmin = app(EscalationParticipants::class)->ticketIdsAtLevel($ticketIds, EscalationChain::LEVEL_BRANCH_ADMIN);
 
-        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe) {
+        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe, $atBranchAdmin) {
             $escalatedToThisManager = in_array($managerId, $escalationManagers[(int) $t->ticket_ID] ?? [], true)
                 || in_array((int) $t->ticket_ID, $escalatedToMe, true);
             $isEscalated = strcasecmp(trim((string) $t->status_name), 'Escalated') === 0;
@@ -324,6 +325,10 @@ class ManagerDashboardService
                 'can_reassign' => $isEscalated || $isBreached,
                 'can_join_conversation' => $escalatedToThisManager,
                 'escalated_to_me' => $escalatedToThisManager,
+                // The team lead passes an escalated ticket up to the branch admin, once.
+                'can_escalate_to_branch_admin' => $isEscalated && $escalatedToThisManager
+                    && !in_array((int) $t->ticket_ID, $atBranchAdmin, true),
+                'escalated_to_branch_admin' => in_array((int) $t->ticket_ID, $atBranchAdmin, true),
                 'created_at' => $t->created_at ? Carbon::parse($t->created_at)->toIso8601String() : null,
                 'updated_at' => $t->updated_at ? Carbon::parse($t->updated_at)->toIso8601String() : null,
             ];
