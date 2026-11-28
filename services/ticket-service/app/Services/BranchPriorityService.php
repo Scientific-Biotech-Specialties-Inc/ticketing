@@ -61,7 +61,6 @@ class BranchPriorityService
                 'slug' => 'system',
                 'name' => 'System-wide (Global)',
                 'code' => 'SYS',
-                'region' => 'All Facilities',
                 'is_active' => true,
             ];
         }

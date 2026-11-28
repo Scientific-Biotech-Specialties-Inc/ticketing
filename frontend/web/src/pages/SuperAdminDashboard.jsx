@@ -97,7 +97,6 @@ const DEFAULT_SORT = Object.freeze({ field: 'health', direction: 'asc' });
 
 const BRANCH_COLUMNS = [
   { field: 'name', label: 'Branch Name' },
-  { field: 'region', label: 'Region' },
   { field: 'totalTickets', label: 'Total Tickets' },
   { field: 'activeTickets', label: 'Open' },
   { field: 'resolvedTickets', label: 'Resolved' },
@@ -284,7 +283,7 @@ export default function SuperAdminDashboard() {
     setSort((prev) =>
       prev.field === field
         ? { field, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
-        : { field, direction: field === 'name' || field === 'region' || field === 'health' ? 'asc' : 'desc' }
+        : { field, direction: field === 'name' || field === 'health' ? 'asc' : 'desc' }
     );
   };
 
@@ -299,8 +298,7 @@ export default function SuperAdminDashboard() {
       list = list.filter(
         (b) =>
           b.name.toLowerCase().includes(query) ||
-          b.code.toLowerCase().includes(query) ||
-          (b.region || '').toLowerCase().includes(query)
+          b.code.toLowerCase().includes(query)
       );
     }
     return sortBranches(list, sort);
@@ -642,7 +640,6 @@ export default function SuperAdminDashboard() {
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-slate-muted">{b.region || '—'}</td>
                       <td className="py-3 px-3 font-medium text-slate-dark">{b.totalTickets}</td>
                       <td className="py-3 px-3 font-medium text-slate-dark">{b.activeTickets}</td>
                       <td className="py-3 px-3 text-emerald-600 font-medium">{b.resolvedTickets}</td>

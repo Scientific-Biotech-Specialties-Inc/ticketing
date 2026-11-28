@@ -51,7 +51,7 @@ class AdminMetricsAccuracyTest extends TestCase
 
         foreach ([self::BRANCH => 'spec31-main', self::OTHER_BRANCH => 'spec31-other'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
-                'slug' => $slug, 'name' => "Spec31 {$id}", 'code' => "S{$id}", 'region' => 'Test',
+                'slug' => $slug, 'name' => "Spec31 {$id}", 'code' => "S{$id}", 
                 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }

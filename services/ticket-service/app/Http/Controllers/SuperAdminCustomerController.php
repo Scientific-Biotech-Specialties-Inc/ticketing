@@ -32,7 +32,7 @@ class SuperAdminCustomerController extends Controller
         $validator = Validator::make($request->query(), [
             'search' => 'nullable|string|max:255',
             'type' => ['nullable', Rule::in([SuperAdminCustomerService::TYPE_SERVICE, SuperAdminCustomerService::TYPE_SOFTWARE])],
-            'contract_status' => ['nullable', Rule::in(['active', 'expired', 'none'])],
+            'contract_status' => ['nullable', Rule::in(\App\Support\ContractStatus::ALL)],
             'branch_id' => 'nullable|string|max:64',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',

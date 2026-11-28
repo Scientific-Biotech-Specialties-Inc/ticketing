@@ -320,6 +320,7 @@ class TicketService
         $ticketData = [
             'ticket_number' => $ticketNumber,
             'machine_ID' => !empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null,
+            'contract_status_at_open' => app(ContractService::class)->statusForMachine(!empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null),
             'problem_category_ID' => $validated['problem_category_ID'],
             'created_by' => $clientId,
             'requested_by' => null,
@@ -572,6 +573,7 @@ class TicketService
             fn () => DB::table('tickets')->insertGetId([
                 'ticket_number' => $ticketNumber,
                 'machine_ID' => $validated['machine_ID'] ?? null,
+                'contract_status_at_open' => app(ContractService::class)->statusForMachine(!empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null),
                 'equipment_name' => isset($validated['equipment_name']) ? trim(strip_tags((string) $validated['equipment_name'])) : null,
                 'problem_category_ID' => $validated['problem_category_ID'],
                 'created_by' => 1,
@@ -815,7 +817,8 @@ class TicketService
                 't.resolution_sla_status',
                 't.last_reminder_sent_at',
                 't.hold_reason',
-                't.escalation_reason'
+                't.escalation_reason',
+                't.contract_status_at_open'
             )
             ->where('t.ticket_ID', $ticketId)
             ->first();
@@ -825,7 +828,8 @@ class TicketService
         }
 
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            // Every account of the creator's hospital sees the ticket.
+            if ((int)$ticket->is_internal !== 0 || !in_array((int) $ticket->created_by, app(HospitalScope::class)->memberIds((int) $user->id), true)) {
                 return null;
             }
         }
@@ -898,7 +902,8 @@ class TicketService
             ->select(
                 'tal.*',
                 DB::raw("CONCAT(e.first_name, ' ', e.last_name) as employee_name"),
-                'c.client_name as customer_name'
+                'c.client_name as customer_name',
+                'c.email as customer_email'
             )
             ->where('tal.ticket_ID', $ticketId)
             ->orderBy('tal.created_at', 'asc')
@@ -947,6 +952,10 @@ class TicketService
             $actorName = '';
             if ($log->actor_type === 'customer') {
                 $actorName = trim($log->customer_name ?? '') ?: 'Customer';
+                // Several logins share one hospital, so name the exact email that acted.
+                if (!empty($log->customer_email)) {
+                    $actorName .= " ({$log->customer_email})";
+                }
             } elseif ($log->actor_type === 'system' || (int)$log->action_by_ID === 0) {
                 $actorName = 'System';
             } else {
@@ -1435,6 +1444,13 @@ class TicketService
             'equipment_type' => $equipmentType,
             'equipmentType' => $equipmentType,
             'equipment_category' => $equipmentType,
+            // Staff get the full contract; customers only its status and end date.
+            'contract' => app(ContractService::class)->ticketContract(
+                $ticket->machine_ID !== null ? (int) $ticket->machine_ID : null,
+                $ticket->contract_status_at_open ?? null,
+                !$isCustomer
+            ),
+            'contract_status_at_open' => $isCustomer ? null : ($ticket->contract_status_at_open ?? null),
             'status' => $ticket->status_name,
             'ticket_status_ID' => (int) $ticket->ticket_status_ID,
             'in_progress_owner' => $ticket->in_progress_owner,
@@ -1525,7 +1541,7 @@ class TicketService
             // Spec 0043 (AC-20): the reclassify modal lists only this customer's registered machines.
             'customer_machines' => (!$isCustomer && !$ticket->is_internal)
                 ? DB::table('machines')
-                    ->where('client_ID', (int) $ticket->created_by)
+                    ->whereIn('client_ID', app(HospitalScope::class)->memberIds((int) $ticket->created_by))
                     ->orderBy('machine_name')
                     ->get(['machine_ID', 'machine_name', 'serial_number'])
                     ->map(fn ($m) => [
@@ -1584,7 +1600,7 @@ class TicketService
 
         // 1. Client cross-ticket and internal ticket isolation
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            if ((int)$ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return ['status' => 403, 'data' => ['message' => 'You do not have permission to update this ticket.', 'code' => 'NOT_OWNER']];
             }
         }
@@ -1667,7 +1683,7 @@ class TicketService
 
         // 5. Ownership / permission checks on customer setting status 3 or 4
         if ($user instanceof \App\Models\Client && ($statusToSet === 3 || $statusToSet === 4)) {
-            if ((int)$ticket->created_by !== (int)$user->id || (int)$ticket->is_internal !== 0) {
+            if (!app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by) || (int)$ticket->is_internal !== 0) {
                 return ['status' => 403, 'data' => ['message' => 'You do not have permission to update this ticket.', 'code' => 'NOT_OWNER']];
             }
         }
@@ -2368,7 +2384,7 @@ class TicketService
             ];
         }
 
-        if ($user instanceof \App\Models\Client && (int)$ticket->created_by !== (int)$user->id) {
+        if ($user instanceof \App\Models\Client && !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
             return ['status' => 403, 'data' => ['message' => 'You do not have permission to discard this ticket.']];
         }
 
@@ -2635,7 +2651,7 @@ class TicketService
         }
 
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            if ((int)$ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
                     'status' => 403,
                     'data' => [
@@ -2738,7 +2754,7 @@ class TicketService
 
         // Ownership checks
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            if ((int)$ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
                     'status' => 403,
                     'data' => [
@@ -2978,9 +2994,10 @@ class TicketService
                 ];
             }
             if (empty($ticket->is_internal) && $newMachine !== $oldMachine) {
+                // Any machine registered by an account of the ticket's hospital.
                 $owned = DB::table('machines')
                     ->where('machine_ID', $newMachine)
-                    ->where('client_ID', (int) $ticket->created_by)
+                    ->whereIn('client_ID', app(HospitalScope::class)->memberIds((int) $ticket->created_by))
                     ->exists();
                 if (!$owned) {
                     return [
@@ -3169,7 +3186,7 @@ class TicketService
 
         // 1. Server-side access control
         if ($user instanceof \App\Models\Client) {
-            if ((int) $ticket->is_internal !== 0 || (int) $ticket->created_by !== (int) $user->id) {
+            if ((int) $ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
                     'status' => 403,
                     'data' => [

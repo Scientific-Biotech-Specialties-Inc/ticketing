@@ -202,6 +202,20 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/superadmin/customers/organizations', [\App\Http\Controllers\SuperAdminCustomerController::class, 'organizations'])->middleware(['no-cache', 'throttle:120,1']);
     Route::post('/superadmin/customers/check', [\App\Http\Controllers\SuperAdminCustomerController::class, 'check'])->middleware(['no-cache', 'throttle:30,1']);
     Route::post('/superadmin/customers', [\App\Http\Controllers\SuperAdminCustomerController::class, 'store'])->middleware(['no-cache', 'throttle:30,1']);
+
+    // Super Admin customer directory (one row per hospital), hospital drawer, account status.
+    Route::get('/superadmin/customers/directory', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'index'])->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'show'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}/equipment', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'equipment'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}/contracts', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'contracts'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}/users', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'users'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::patch('/superadmin/customers/accounts/{clientId}/status', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'setAccountStatus'])->whereNumber('clientId')->middleware(['no-cache', 'throttle:30,1']);
+
+    // Super Admin manual contracts (CMS contracts are read only).
+    Route::post('/superadmin/contracts', [\App\Http\Controllers\SuperAdminContractController::class, 'store'])->middleware(['no-cache', 'throttle:30,1']);
+    Route::patch('/superadmin/contracts/{id}', [\App\Http\Controllers\SuperAdminContractController::class, 'update'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::delete('/superadmin/contracts/{id}', [\App\Http\Controllers\SuperAdminContractController::class, 'destroy'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::put('/superadmin/contracts/{id}/items', [\App\Http\Controllers\SuperAdminContractController::class, 'setItems'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
     Route::prefix('/superadmin/branches/{branchId}/priorities')
         ->where(['branchId' => '[a-z0-9\-]{1,64}', 'id' => '[0-9]+'])
         ->group(function () {

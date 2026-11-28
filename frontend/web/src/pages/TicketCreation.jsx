@@ -318,6 +318,8 @@ export default function TicketCreation() {
       (c) => String(c.category_name || '').trim().toLowerCase() === derivedCategoryName.toLowerCase()
     )?.problem_category_ID ?? '')
     : '';
+  // Items with an expired contract stay pickable; the server sends the note to show.
+  const withContractNote = (label, asset) => (asset?.contract_note ? `${label} (${asset.contract_note})` : label);
   const equipmentAssets = assets.filter((a) => a.asset_type !== 'software');
   const softwareAssets = assets.filter((a) => a.asset_type === 'software');
 
@@ -817,18 +819,23 @@ export default function TicketCreation() {
                   {equipmentAssets.length > 0 && (
                     <optgroup label="Equipment">
                       {equipmentAssets.map((a) => (
-                        <option key={a.machine_ID} value={a.machine_ID}>{a.label || a.name}</option>
+                        <option key={a.machine_ID} value={a.machine_ID}>{withContractNote(a.label || a.name, a)}</option>
                       ))}
                     </optgroup>
                   )}
                   {softwareAssets.length > 0 && (
                     <optgroup label="Software">
                       {softwareAssets.map((a) => (
-                        <option key={a.machine_ID} value={a.machine_ID}>{a.name}</option>
+                        <option key={a.machine_ID} value={a.machine_ID}>{withContractNote(a.name, a)}</option>
                       ))}
                     </optgroup>
                   )}
                 </select>
+                )}
+                {selectedAsset?.contract_note && (
+                  <p className="text-xs font-medium text-red-700 mt-2" data-testid="asset-contract-note">
+                    {selectedAsset.contract_note}. You can still report the problem.
+                  </p>
                 )}
               </div>
             </div>

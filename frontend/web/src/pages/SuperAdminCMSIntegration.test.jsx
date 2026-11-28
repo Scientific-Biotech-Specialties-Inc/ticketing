@@ -24,12 +24,24 @@ const api = {
   searchOrganizations: vi.fn(),
   checkCustomer: vi.fn(),
   createCustomerItem: vi.fn(),
+  listDirectory: vi.fn(),
+  getOrganization: vi.fn(),
 };
 vi.mock('@/services/superadminCustomerService', () => ({
   listCustomers: (...a) => api.listCustomers(...a),
   searchOrganizations: (...a) => api.searchOrganizations(...a),
   checkCustomer: (...a) => api.checkCustomer(...a),
   createCustomerItem: (...a) => api.createCustomerItem(...a),
+  listDirectory: (...a) => api.listDirectory(...a),
+  getOrganization: (...a) => api.getOrganization(...a),
+  getOrganizationEquipment: vi.fn().mockResolvedValue({ data: [], directoryAvailable: true }),
+  getOrganizationContracts: vi.fn().mockResolvedValue([]),
+  getOrganizationUsers: vi.fn().mockResolvedValue([]),
+  createContract: vi.fn(),
+  updateContract: vi.fn(),
+  deleteContract: vi.fn(),
+  setContractItems: vi.fn(),
+  setAccountStatus: vi.fn(),
 }));
 
 import SuperAdminCMSIntegration from './SuperAdminCMSIntegration';
@@ -60,9 +72,15 @@ async function fillForm({ serial = 'SN-NEW-1', email = 'new@hospital.test' } = {
   fireEvent.click(createRow);
 }
 
-async function openCreate() {
+/** Renders the page and switches to the All Items view (the directory is the default view). */
+async function renderItems() {
   render(<SuperAdminCMSIntegration />);
+  fireEvent.click(screen.getByRole('tab', { name: 'ALL ITEMS' }));
   await screen.findByText('Hematology Analyzer');
+}
+
+async function openCreate() {
+  await renderItems();
   fireEvent.click(screen.getByRole('button', { name: /Create User/ }));
 }
 
@@ -78,6 +96,8 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
     branchState.isAllBranches = true;
     api.listCustomers.mockResolvedValue({ rows: [ROW], meta: { total: 1, page: 1, per_page: 10, directory_available: true } });
     api.searchOrganizations.mockResolvedValue([]);
+    api.listDirectory.mockResolvedValue({ rows: [], meta: { total: 0, page: 1, per_page: 10 } });
+    api.getOrganization.mockResolvedValue(null);
   });
 
   it('no longer imports the mock CMS data or shows the removed controls', async () => {
@@ -85,6 +105,8 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
     expect(source).not.toContain('cmsCustomerData');
 
     render(<SuperAdminCMSIntegration />);
+    expect(screen.getByTestId('directory-skeleton')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'ALL ITEMS' }));
     expect(screen.getByTestId('customers-skeleton')).toBeInTheDocument();
     await screen.findByText('Hematology Analyzer');
 
@@ -94,15 +116,14 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
     expect(screen.queryByLabelText(/Store Status/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Service Tier/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Assigned Branch/)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Export JSON/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Export JSON/ })).not.toBeInTheDocument();
     expect(screen.getByText("St. Luke's Medical Center")).toBeInTheDocument();
   });
 
   it('loads the list scoped to the header branch and filters on the server', async () => {
     branchState.selectedBranch = { id: 'cebu', name: 'Cebu Branch' };
     branchState.isAllBranches = false;
-    render(<SuperAdminCMSIntegration />);
-    await screen.findByText('Hematology Analyzer');
+    await renderItems();
     expect(api.listCustomers).toHaveBeenLastCalledWith(expect.objectContaining({ branch_id: 'cebu', page: 1, per_page: 10 }));
 
     fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'software' } });
@@ -221,8 +242,7 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
   });
 
   it('the detail modal shows the real item fields', async () => {
-    render(<SuperAdminCMSIntegration />);
-    await screen.findByText('Hematology Analyzer');
+    await renderItems();
 
     fireEvent.click(screen.getByRole('button', { name: 'View details for Hematology Analyzer' }));
 
@@ -235,8 +255,7 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
 
   it('shows Unavailable for hospital and email when customer service is down', async () => {
     api.listCustomers.mockResolvedValue({ rows: [ROW], meta: { total: 1, page: 1, per_page: 10, directory_available: false } });
-    render(<SuperAdminCMSIntegration />);
-    await screen.findByText('Hematology Analyzer');
+    await renderItems();
 
     expect(screen.getAllByText('Unavailable')).toHaveLength(2);
   });

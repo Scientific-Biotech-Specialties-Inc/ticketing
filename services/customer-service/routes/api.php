@@ -5,6 +5,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ProvisionController;
 use App\Http\Controllers\InternalCustomerDirectoryController;
+use App\Http\Controllers\InternalHospitalController;
 
 /*
 |--------------------------------------------------------------------------
@@ -25,6 +26,10 @@ Route::middleware('internal.secret')->prefix('/internal')->group(function () {
     Route::get('/organizations', [InternalCustomerDirectoryController::class, 'organizations']);
     Route::get('/customers/lookup', [InternalCustomerDirectoryController::class, 'lookup']);
     Route::get('/customers/by-ids', [InternalCustomerDirectoryController::class, 'byIds']);
+    Route::get('/customers/{id}/hospital', [InternalHospitalController::class, 'hospital'])->whereNumber('id');
+    Route::patch('/customers/{id}/status', [InternalHospitalController::class, 'status'])->whereNumber('id');
+    Route::post('/organizations/for-clients', [InternalHospitalController::class, 'forClients']);
+    Route::post('/organizations/directory', [InternalHospitalController::class, 'directory']);
 });
 
 Route::get('/encryption-key', [AuthController::class, 'getEncryptionKey']);

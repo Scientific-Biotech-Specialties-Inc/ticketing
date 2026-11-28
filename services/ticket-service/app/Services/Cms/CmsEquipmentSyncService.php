@@ -3,6 +3,7 @@
 namespace App\Services\Cms;
 
 use App\Exceptions\CustomerProvisioningException;
+use App\Models\Contract;
 use App\Services\CrmsMachineSyncService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -15,8 +16,10 @@ use Illuminate\Support\Facades\Log;
  * - Upserts on equipment_uid, falling back to serial_number (links machines the CRMS push created).
  * - Customers are found or created through customer-service (REST); a CMS customer without a valid
  *   email cannot get a portal account, so that row is skipped and counted, never half written.
- * - Incremental by default (updated_since cursor). A full run also marks machines the CMS no longer
- *   lists as cms_contract_active = false; machines are never deleted (tickets reference them).
+ * - Each row's contract is upserted into contracts by contract_code (a row with no code but an end
+ *   date gets its own "CMS-M<machine_ID>" contract) and the machine is linked to it.
+ * - Incremental by default (updated_since cursor). A full run also marks every CMS contract it did
+ *   not see as cms_active = false; contracts and machines are never deleted (tickets reference them).
  * - When the CMS is unreachable nothing local changes; the failure is recorded for the UI banner.
  */
 class CmsEquipmentSyncService
@@ -27,6 +30,14 @@ class CmsEquipmentSyncService
 
     /** CMS lifecycle values that mean the contract no longer covers the machine. */
     private const INACTIVE_LIFECYCLES = ['expired', 'inactive', 'terminated', 'cancelled', 'canceled'];
+
+    /**
+     * Contracts already written in this run, by code, so rows sharing a code merge: the latest end
+     * date and the earliest start date win, and the contract is active when any of its rows is.
+     *
+     * @var array<string, array{start_date:?string, end_date:?string, cms_active:bool}>
+     */
+    private array $runContracts = [];
 
     public function __construct(private CmsTsClient $client, private CrmsMachineSyncService $machines)
     {
@@ -95,14 +106,11 @@ class CmsEquipmentSyncService
 
         $summary = ['received' => count($result->rows), 'created' => 0, 'updated' => 0, 'unchanged' => 0,
             'skipped' => 0, 'failed' => 0, 'deactivated' => 0, 'skipped_reasons' => []];
-        $seen = [];
+        $this->runContracts = [];
         $newestUpdate = $cursor;
 
         foreach ($result->rows as $row) {
             [$status, $uid, $reason] = $this->syncRow($row);
-            if ($uid !== null) {
-                $seen[] = $uid;
-            }
             $summary[$status]++;
             if ($status === 'skipped') {
                 $summary['skipped_reasons'][$reason] = ($summary['skipped_reasons'][$reason] ?? 0) + 1;
@@ -115,7 +123,7 @@ class CmsEquipmentSyncService
         }
 
         if ($mode === 'full' && $result->complete) {
-            $summary['deactivated'] = $this->deactivateUnlisted($seen);
+            $summary['deactivated'] = $this->deactivateUnlisted(array_keys($this->runContracts), count($result->rows));
         }
 
         // Advance the cursor only after a complete read with no failed rows, so a cut short run or a
@@ -161,6 +169,8 @@ class CmsEquipmentSyncService
         }
 
         $endDate = $this->dateOrNull($row['end_date'] ?? ($equipment['end_date'] ?? null));
+        $startDate = $this->dateOrNull($row['start_date'] ?? ($equipment['start_date'] ?? null));
+        $contractCode = $this->limit($this->clean($row['contract_code'] ?? ($equipment['contract_code'] ?? null)), 64);
 
         try {
             $outcome = $this->machines->sync([
@@ -177,11 +187,18 @@ class CmsEquipmentSyncService
             ], $branch, [
                 'model' => $this->limit($this->clean($equipment['model'] ?? null)),
                 'cms_customer_uid' => $this->limit($this->clean($row['customer_uid'] ?? ($customer['customer_uid'] ?? null)), 64),
-                'contract_code' => $this->limit($this->clean($row['contract_code'] ?? ($equipment['contract_code'] ?? null)), 64),
-                'contract_end_date' => $endDate,
-                // Integers, not booleans: the upsert compares as strings to detect changes.
-                'cms_contract_active' => $this->contractActive($row, $endDate) ? 1 : 0,
             ], $this->limit($uid, 64));
+
+            $code = $contractCode ?? ($endDate !== null ? Contract::CMS_CODE_PREFIX . 'M' . $outcome['machine_ID'] : null);
+            if ($code !== null) {
+                $this->upsertContract($code, (int) $outcome['machine_ID'], [
+                    'start_date' => $startDate,
+                    'end_date' => $endDate,
+                    'cms_active' => $this->contractActive($row),
+                    'branch_id' => $branch?->slug,
+                    'organization_id' => $outcome['organization_id'] ?? null,
+                ]);
+            }
         } catch (CustomerProvisioningException $e) {
             Log::warning('CMS sync: customer provisioning failed', ['equipment_uid' => $uid, 'error' => $e->getMessage()]);
 
@@ -196,42 +213,150 @@ class CmsEquipmentSyncService
     }
 
     /**
-     * A full CMS read lists every live contract, so a CMS machine missing from it is no longer covered.
+     * Writes one row's contract and links the machine to it.
+     *
+     * - The first row of a code in this run sets end_date (and start_date when the row has one);
+     *   later rows of the same code keep the latest end and the earliest start.
+     * - branch_id is set only while the contract has none.
+     * - organization_id is set only while the contract has none and the provision returned one;
+     *   a different hospital is logged as a mismatch and never overwritten.
+     *
+     * @param  array{start_date:?string, end_date:?string, cms_active:bool, branch_id:?string, organization_id:?int}  $row
      */
-    private function deactivateUnlisted(array $seen): int
+    private function upsertContract(string $code, int $machineId, array $row): void
     {
-        if ($seen === []) {
+        $merged = $this->mergeRunContract($code, $row);
+
+        DB::transaction(function () use ($code, $machineId, $row, $merged) {
+            $contract = DB::table('contracts')->where('contract_code', $code)->lockForUpdate()->first();
+            $now = now();
+
+            if (!$contract) {
+                $contractId = (int) DB::table('contracts')->insertGetId([
+                    'contract_code' => $code,
+                    'organization_id' => $row['organization_id'],
+                    'branch_id' => $row['branch_id'],
+                    'start_date' => $merged['start_date'],
+                    'end_date' => $merged['end_date'],
+                    'source' => Contract::SOURCE_CMS,
+                    'cms_active' => $merged['cms_active'],
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            } else {
+                $contractId = (int) $contract->id;
+
+                if ($contract->source !== Contract::SOURCE_CMS) {
+                    Log::warning('CMS sync took over a manual contract with the same code', ['contract_id' => $contractId, 'contract_code' => $code]);
+                }
+
+                $update = [
+                    'source' => Contract::SOURCE_CMS,
+                    'end_date' => $merged['end_date'],
+                    'cms_active' => $merged['cms_active'] ? 1 : 0,
+                ];
+                if ($merged['start_date'] !== null) {
+                    $update['start_date'] = $merged['start_date'];
+                }
+                if (empty($contract->branch_id) && $row['branch_id'] !== null) {
+                    $update['branch_id'] = $row['branch_id'];
+                }
+                if ($row['organization_id'] !== null) {
+                    if ($contract->organization_id === null) {
+                        $update['organization_id'] = $row['organization_id'];
+                    } elseif ((int) $contract->organization_id !== (int) $row['organization_id']) {
+                        Log::warning('CMS sync: contract hospital mismatch, keeping the stored hospital', [
+                            'contract_id' => $contractId,
+                            'contract_code' => $code,
+                            'stored_organization_id' => (int) $contract->organization_id,
+                            'row_organization_id' => (int) $row['organization_id'],
+                        ]);
+                    }
+                }
+
+                // Compare as strings so an unchanged row writes nothing.
+                $changed = array_filter(
+                    $update,
+                    fn ($value, $key) => (string) ($contract->{$key} ?? '') !== (string) ($value ?? ''),
+                    ARRAY_FILTER_USE_BOTH
+                );
+                if ($changed !== []) {
+                    DB::table('contracts')->where('id', $contractId)->update($changed + ['updated_at' => $now]);
+                }
+            }
+
+            DB::table('machines')->where('machine_ID', $machineId)
+                ->where(fn ($q) => $q->whereNull('contract_id')->orWhere('contract_id', '<>', $contractId))
+                ->update(['contract_id' => $contractId, 'updated_at' => $now]);
+        });
+    }
+
+    /** @return array{start_date:?string, end_date:?string, cms_active:bool} */
+    private function mergeRunContract(string $code, array $row): array
+    {
+        $previous = $this->runContracts[$code] ?? null;
+
+        $merged = $previous === null
+            ? ['start_date' => $row['start_date'], 'end_date' => $row['end_date'], 'cms_active' => $row['cms_active']]
+            : [
+                'start_date' => $this->earliest($previous['start_date'], $row['start_date']),
+                'end_date' => $this->latest($previous['end_date'], $row['end_date']),
+                'cms_active' => $previous['cms_active'] || $row['cms_active'],
+            ];
+
+        return $this->runContracts[$code] = $merged;
+    }
+
+    private function earliest(?string $a, ?string $b): ?string
+    {
+        return $a === null ? $b : ($b === null ? $a : min($a, $b));
+    }
+
+    private function latest(?string $a, ?string $b): ?string
+    {
+        return $a === null ? $b : ($b === null ? $a : max($a, $b));
+    }
+
+    /**
+     * A full CMS read lists every live contract, so a CMS contract missing from it no longer covers
+     * anything. Contracts are never deleted.
+     *
+     * @param  array<int, string>  $seenCodes
+     */
+    private function deactivateUnlisted(array $seenCodes, int $rowsReceived): int
+    {
+        if ($rowsReceived === 0 || $seenCodes === []) {
             // An empty feed is far more likely a CMS fault than every contract ending at once.
-            Log::warning('CMS sync: full read returned no equipment, nothing deactivated');
+            Log::warning('CMS sync: full read returned no contracts, nothing deactivated');
 
             return 0;
         }
 
         $affected = 0;
-        DB::table('machines')
-            ->whereNotNull('equipment_uid')
-            ->where(fn ($q) => $q->whereNull('cms_contract_active')->orWhere('cms_contract_active', true))
-            ->orderBy('machine_ID')
-            ->select(['machine_ID', 'equipment_uid'])
-            ->chunkById(500, function ($rows) use ($seen, &$affected) {
-                $ids = $rows->reject(fn ($row) => in_array($row->equipment_uid, $seen, true))->pluck('machine_ID')->all();
+        DB::table('contracts')
+            ->where('source', Contract::SOURCE_CMS)
+            ->where(fn ($q) => $q->whereNull('cms_active')->orWhere('cms_active', true))
+            ->orderBy('id')
+            ->select(['id', 'contract_code'])
+            ->chunkById(500, function ($rows) use ($seenCodes, &$affected) {
+                $ids = $rows->reject(fn ($row) => in_array($row->contract_code, $seenCodes, true))->pluck('id')->all();
                 if ($ids !== []) {
-                    $affected += DB::table('machines')->whereIn('machine_ID', $ids)
-                        ->update(['cms_contract_active' => false, 'updated_at' => now()]);
+                    $affected += DB::table('contracts')->whereIn('id', $ids)
+                        ->update(['cms_active' => false, 'updated_at' => now()]);
                 }
-            }, 'machine_ID');
+            });
 
         return $affected;
     }
 
-    private function contractActive(array $row, ?string $endDate): bool
+    /** The CMS approval and lifecycle check; dates are judged separately by ContractStatus. */
+    private function contractActive(array $row): bool
     {
         $approval = strtolower((string) ($row['approval_status'] ?? 'approved'));
         $lifecycle = strtolower((string) ($row['lifecycle_status'] ?? 'active'));
 
         return $approval === 'approved'
-            && !in_array($lifecycle, self::INACTIVE_LIFECYCLES, true)
-            && ($endDate === null || $endDate >= now()->toDateString());
+            && !in_array($lifecycle, self::INACTIVE_LIFECYCLES, true);
     }
 
     /**

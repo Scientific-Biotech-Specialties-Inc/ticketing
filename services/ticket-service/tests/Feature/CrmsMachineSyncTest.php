@@ -41,7 +41,6 @@ class CrmsMachineSyncTest extends TestCase
             'slug' => $this->branchSlug,
             'name' => "SBSI Testville{$this->uid} Branch",
             'code' => 'T' . substr($this->uid, -5),
-            'region' => 'NCR',
             'is_active' => true,
             'created_at' => now(),
             'updated_at' => now(),

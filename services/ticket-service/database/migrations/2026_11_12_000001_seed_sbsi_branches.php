@@ -20,33 +20,33 @@ return new class extends Migration
     /** Legacy name => new attributes, plus the legacy attributes restored on rollback. */
     private const RENAMES = [
         'Main Office' => [
-            'new' => ['name' => 'SBSI Makati Branch', 'code' => 'MKT', 'region' => 'NCR',
+            'new' => ['name' => 'SBSI Makati Branch', 'code' => 'MKT',
                 'address' => '6023 Sacred Heart cor. Kamagong Sts., San Antonio, 1203 Makati City, Metro Manila'],
-            'old' => ['slug' => 'main-office', 'code' => 'MAIN', 'region' => 'Main',
+            'old' => ['slug' => 'main-office', 'code' => 'MAIN',
                 'address' => 'Makati City, Metro Manila'],
         ],
         'North Luzon Hub' => [
-            'new' => ['name' => 'SBSI Isabela Branch', 'code' => 'ISA', 'region' => 'Luzon',
+            'new' => ['name' => 'SBSI Isabela Branch', 'code' => 'ISA',
                 'address' => 'Blk 8 Lot 2 Molave Subdivision, Brgy. Patul, Santiago City'],
-            'old' => ['slug' => 'north-luzon-hub', 'code' => 'NORT', 'region' => 'Main',
+            'old' => ['slug' => 'north-luzon-hub', 'code' => 'NORT',
                 'address' => 'Blk 8 Lot 2 Molave Subdivision, Brgy. Patul, Santiago City, Isabela'],
         ],
         'Cebu City Office' => [
-            'new' => ['name' => 'SBSI Cebu Branch', 'code' => 'CEB', 'region' => 'Visayas',
+            'new' => ['name' => 'SBSI Cebu Branch', 'code' => 'CEB',
                 'address' => '3264A Maria Theresa Village 2, Guadalupe, Cebu City'],
-            'old' => ['slug' => 'cebu-city-office', 'code' => 'CEBU', 'region' => 'Main',
+            'old' => ['slug' => 'cebu-city-office', 'code' => 'CEBU',
                 'address' => '3264A Maria Theresa Village 2, Guadalupe, Cebu City, Cebu'],
         ],
     ];
 
     private const NEW_BRANCHES = [
-        ['name' => 'SBSI Iloilo Branch', 'code' => 'ILO', 'region' => 'Visayas',
+        ['name' => 'SBSI Iloilo Branch', 'code' => 'ILO',
             'address' => 'Phil-Am Compound, Commission Civil St., Brgy. Our Lady of Fatima, Jaro, Iloilo City'],
-        ['name' => 'SBSI Cagayan de Oro Branch', 'code' => 'CDO', 'region' => 'Mindanao',
+        ['name' => 'SBSI Cagayan de Oro Branch', 'code' => 'CDO',
             'address' => 'Casa Crisostomo Bldg., Manuel Vega St., Brgy. Consolacion, Cagayan de Oro City'],
-        ['name' => 'SBSI Davao Branch', 'code' => 'DVO', 'region' => 'Mindanao',
+        ['name' => 'SBSI Davao Branch', 'code' => 'DVO',
             'address' => '165-Major Building, B-Bonifacio St., Brgy. 3-A Poblacion, Davao City'],
-        ['name' => 'SBSI Zamboanga Branch', 'code' => 'ZAM', 'region' => 'Mindanao',
+        ['name' => 'SBSI Zamboanga Branch', 'code' => 'ZAM',
             'address' => 'A&W Subdivision, Guiwan Highway, Zamboanga City'],
     ];
 
@@ -110,7 +110,7 @@ return new class extends Migration
             $renamed = DB::table('branches')->where('name', $spec['new']['name'])->first();
             $legacyTaken = DB::table('branches')->where('name', $legacyName)->exists();
             if ($renamed && !$legacyTaken) {
-                DB::table('branches')->where('id', $renamed->id)->update(array_intersect_key($spec['old'], $hasAddress ? $spec['old'] : ['slug' => 1, 'code' => 1, 'region' => 1]) + [
+                DB::table('branches')->where('id', $renamed->id)->update(array_intersect_key($spec['old'], $hasAddress ? $spec['old'] : ['slug' => 1, 'code' => 1]) + [
                     'name' => $legacyName,
                     'updated_at' => $now,
                 ]);

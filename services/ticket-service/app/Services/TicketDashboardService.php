@@ -62,20 +62,28 @@ class TicketDashboardService
         };
     }
 
+    /**
+     * The customer's dashboard covers every ticket filed by any account of their hospital, so it is
+     * cached per hospital (org_{id}), or per account (client_{id}) when the account has no hospital.
+     */
     public function getCustomerDashboard(int $createdBy, int $limit, array $filters = [], bool $forceRefresh = false): array
     {
+        $hospital = app(HospitalScope::class);
+        $memberIds = $hospital->memberIds($createdBy);
+        $scopeKey = $hospital->scopeKey($createdBy);
+
         $hasFilters = !empty(array_filter($filters, fn($v) => $v !== null && $v !== ''));
         if ($forceRefresh) {
-            Cache::forget("customer_dashboard_counts_{$createdBy}");
-            Cache::forget("customer_dashboard_recent_{$createdBy}_{$limit}");
+            Cache::forget("customer_dashboard_counts_{$scopeKey}");
+            Cache::forget("customer_dashboard_recent_{$scopeKey}_{$limit}");
         }
         $filterKey = $hasFilters ? md5(json_encode($filters)) : 'none';
 
-        $summary = Cache::remember("customer_dashboard_counts_{$createdBy}", 60, function () use ($createdBy) {
+        $summary = Cache::remember("customer_dashboard_counts_{$scopeKey}", 60, function () use ($memberIds) {
             $statusCounts = DB::table('tickets as t')
                 ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
                 ->select('ts.status_name', DB::raw('COUNT(*) as total'))
-                ->where('t.created_by', $createdBy)
+                ->whereIn('t.created_by', $memberIds)
                 ->where('t.is_internal', false)
                 ->where('t.ticket_status_ID', '!=', 9)
                 ->where('ts.status_name', '!=', 'Discarded')
@@ -98,7 +106,7 @@ class TicketDashboardService
             return $sum;
         });
 
-        $fetchQuery = function () use ($createdBy, $limit, $filters) {
+        $fetchQuery = function () use ($memberIds, $limit, $filters) {
             $query = DB::table('tickets as t')
                 ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
                 ->leftJoin('machine_categories as mc', 'mc.category_ID', '=', 'm.category_ID')
@@ -135,9 +143,10 @@ class TicketDashboardService
                     't.assigned_to',
                     DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                     'tp.priority_name',
-                    DB::raw("COALESCE(CONCAT(e.first_name, ' ', e.last_name), CONCAT(e_ta.first_name, ' ', e_ta.last_name)) as assigned_employee_name")
+                    DB::raw("COALESCE(CONCAT(e.first_name, ' ', e.last_name), CONCAT(e_ta.first_name, ' ', e_ta.last_name)) as assigned_employee_name"),
+                    't.created_by'
                 )
-                ->where('t.created_by', $createdBy)
+                ->whereIn('t.created_by', $memberIds)
                 ->where('t.is_internal', false);
 
             // TS021: Combinable AND filters
@@ -214,6 +223,7 @@ class TicketDashboardService
                     'assigned_employee' => $row->assigned_employee_name,
                     'assigned_employee_name' => $row->assigned_employee_name,
                     'assigned_to_name' => $row->assigned_employee_name,
+                    'created_by' => (int) $row->created_by,
                 ])
                 ->values()
                 ->toArray();
@@ -221,7 +231,7 @@ class TicketDashboardService
 
         $recentTickets = $hasFilters
             ? $fetchQuery()
-            : Cache::remember("customer_dashboard_recent_{$createdBy}_{$limit}", 60, $fetchQuery);
+            : Cache::remember("customer_dashboard_recent_{$scopeKey}_{$limit}", 60, $fetchQuery);
 
         return [
             'summary' => $summary,
@@ -234,9 +244,11 @@ class TicketDashboardService
      */
     public function getCustomerFilterOptions(int $createdBy): array
     {
+        $memberIds = app(HospitalScope::class)->memberIds($createdBy);
+
         $machines = DB::table('tickets as t')
             ->join('machines as m', 'm.machine_ID', '=', 't.machine_ID')
-            ->where('t.created_by', $createdBy)
+            ->whereIn('t.created_by', $memberIds)
             ->where('t.is_internal', false)
             ->select('m.machine_ID', 'm.machine_name', 'm.serial_number')
             ->distinct()
@@ -248,7 +260,7 @@ class TicketDashboardService
 
         $categories = DB::table('tickets as t')
             ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
-            ->where('t.created_by', $createdBy)
+            ->whereIn('t.created_by', $memberIds)
             ->where('t.is_internal', false)
             ->whereNotNull('t.problem_category_ID')
             ->select('pc.problem_category_ID', 'pc.category_name')
@@ -445,6 +457,7 @@ class TicketDashboardService
                     't.created_by',
                     't.requested_by',
                     't.ticket_status_ID',
+                    't.contract_status_at_open',
                     't.resolution_due_at',
                     't.response_due_at',
                     't.resolved_at',
@@ -722,6 +735,8 @@ class TicketDashboardService
                 return [
                     'id' => TicketNumberGeneratorService::refFor($row->ticket_ID, $row->ticket_number ?? null),
                     'ticket_ID' => (int) $row->ticket_ID,
+                    // The item's contract status when the ticket was opened ("expired" flags the row).
+                    'contract_status_at_open' => $row->contract_status_at_open ?? null,
                     // Customer id, so CS views (e.g. the AI Chat tab) can look up this customer's records.
                     'created_by' => (bool) $row->is_internal ? null : ($row->created_by !== null ? (int) $row->created_by : null),
                     'customer' => (bool) $row->is_internal
@@ -1253,7 +1268,6 @@ class TicketDashboardService
                 'slug' => $branch->slug ?? 'main',
                 'name' => $branch->name ?? 'Main Branch',
                 'code' => $branch->code ?? 'MAIN',
-                'region' => $branch->region ?? 'NCR',
             ],
             'period' => [
                 'preset' => $preset,
@@ -2340,7 +2354,6 @@ class TicketDashboardService
                 'slug' => $branch->slug ?? 'main',
                 'name' => $branch->name ?? 'Main Branch',
                 'code' => $branch->code ?? 'MAIN',
-                'region' => $branch->region ?? 'NCR',
             ],
             'period' => [
                 'preset' => $preset,

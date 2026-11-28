@@ -39,7 +39,6 @@ class DynamicAdminDepartmentsTest extends TestCase
                     'slug' => $slug,
                     'name' => 'Dynamic Dept Branch ' . $id,
                     'code' => 'DD' . $id,
-                    'region' => 'Region Test',
                     'is_active' => 1,
                     'created_at' => now(),
                     'updated_at' => now(),

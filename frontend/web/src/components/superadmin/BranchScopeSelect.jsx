@@ -50,9 +50,9 @@ export default function BranchScopeSelect({ branches = [], value = [], onChange,
               <Check className={isSelected ? 'w-3.5 h-3.5 text-accent' : 'w-3.5 h-3.5 invisible'} />
               <span className="flex flex-col min-w-0">
                 <span className="font-medium text-foreground truncate">{b.name}</span>
-                {(b.code || b.region) && (
+                {b.code && (
                   <span className="text-[10px] text-muted-foreground truncate">
-                    {[b.code, b.region].filter(Boolean).join(' · ')}
+                    {b.code}
                   </span>
                 )}
               </span>

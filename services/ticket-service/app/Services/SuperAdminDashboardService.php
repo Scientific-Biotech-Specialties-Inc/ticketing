@@ -426,7 +426,6 @@ class SuperAdminDashboardService
                 'branch_slug' => $branchSlug,
                 'branch_name' => $branch->name,
                 'branch_code' => $branch->code ?? strtoupper(substr($branch->name, 0, 3)),
-                'region' => $branch->region ?? null,
                 'total_tickets' => (int) $bTotal,
                 'resolved_tickets' => (int) $bResolved,
                 'active_tickets' => (int) $bActive,

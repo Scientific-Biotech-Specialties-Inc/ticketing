@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { ticketBroadcast } from '@/services/ticketBroadcast';
+import { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 import {
   getCSQueuePage,
   getAssignableEmployees,
@@ -983,8 +984,11 @@ export default function CSIncoming() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="font-medium text-foreground max-w-[18rem] truncate">
-                      {t.title}
+                    <TableCell className="font-medium text-foreground max-w-[18rem]">
+                      <div className="flex flex-col gap-1">
+                        <span className="truncate">{t.title}</span>
+                        <ExpiredAtOpenBadge ticket={t} />
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant={getStatusBadgeVariant(t.priority || 'Medium')}>

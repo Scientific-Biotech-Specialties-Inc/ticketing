@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\CustomerItemConflictException;
 use App\Exceptions\CustomerItemInsertException;
 use App\Exceptions\CustomerServiceUnavailableException;
+use App\Support\ContractStatus;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -100,6 +101,9 @@ class SuperAdminCustomerService
             $clientId = $provisioned['id'];
             $accountStatus = 'created';
             $welcomeSent = $provisioned['welcome_email_sent'];
+
+            // The new account joins its hospital, so its colleagues' cached hospital scope is stale.
+            app(HospitalScope::class)->forgetHospitalOf($clientId);
         }
 
         try {
@@ -139,9 +143,6 @@ class SuperAdminCustomerService
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
-        $today = $this->today();
-        $statusSql = $this->contractStatusSql();
-
         $query = $this->baseQuery();
 
         if (!empty($filters['branch_id']) && $filters['branch_id'] !== 'all') {
@@ -155,7 +156,8 @@ class SuperAdminCustomerService
         }
 
         if (!empty($filters['contract_status'])) {
-            $query->whereRaw("({$statusSql}) = ?", [$today, $today, $filters['contract_status']]);
+            [$statusSql, $statusBindings] = ContractStatus::sql('c');
+            $query->whereRaw("({$statusSql}) = ?", array_merge($statusBindings, [$filters['contract_status']]));
         }
 
         $directoryAvailable = true;
@@ -313,30 +315,17 @@ class SuperAdminCustomerService
 
     private function baseQuery()
     {
-        $today = $this->today();
+        [$statusSql, $statusBindings] = ContractStatus::sql('c');
 
         return DB::table('machines as m')
             ->leftJoin('branches as b', 'b.slug', '=', 'm.branch_id')
+            ->leftJoin('contracts as c', 'c.id', '=', 'm.contract_id')
             ->select([
                 'm.machine_ID', 'm.machine_name', 'm.asset_type', 'm.serial_number', 'm.brand',
-                'm.branch_id', 'b.name as branch_name', 'm.client_ID', 'm.contract_code',
-                'm.contract_end_date', 'm.created_at',
+                'm.branch_id', 'b.name as branch_name', 'm.client_ID', 'm.contract_id',
+                'c.contract_code', 'c.end_date as contract_end_date', 'm.created_at',
             ])
-            ->selectRaw("({$this->contractStatusSql()}) as contract_status", [$today, $today]);
-    }
-
-    /**
-     * active: the CMS says active and the end date is not past. expired: the CMS says inactive, or
-     * the end date is past. none: no contract data. A row with no CMS flag but a future end date
-     * has no stated status either, so it also reads as none.
-     */
-    private function contractStatusSql(): string
-    {
-        return "CASE
-            WHEN m.cms_contract_active = 1 AND (m.contract_end_date IS NULL OR m.contract_end_date >= ?) THEN 'active'
-            WHEN m.cms_contract_active = 0 OR m.contract_end_date < ? THEN 'expired'
-            ELSE 'none'
-        END";
+            ->selectRaw("({$statusSql}) as contract_status", $statusBindings);
     }
 
     private function present(object $row, ?array $account): array
@@ -355,17 +344,12 @@ class SuperAdminCustomerService
             'email' => $account['email'] ?? null,
             'hospital_id' => $account['organization_id'] ?? null,
             'hospital_name' => $account ? ($account['organization_name'] ?? $account['client_name'] ?? null) : null,
+            'contract_id' => $row->contract_id !== null ? (int) $row->contract_id : null,
             'contract_code' => $row->contract_code,
             'contract_end_date' => $row->contract_end_date ? Carbon::parse($row->contract_end_date)->toDateString() : null,
             'contract_status' => $row->contract_status,
             'created_at' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
         ];
-    }
-
-    /** "Today" in the app timezone, used for contract status. */
-    private function today(): string
-    {
-        return Carbon::now(config('app.timezone'))->toDateString();
     }
 
     private function normalizeEmail(string $email): string

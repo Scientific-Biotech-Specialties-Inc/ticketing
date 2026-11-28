@@ -144,8 +144,8 @@ class EscalationParticipantsAndInternalDepartmentTest extends TestCase
      */
     public function test_escalated_ticket_is_only_in_the_queue_of_the_manager_in_the_assignee_branch(): void
     {
-        DB::table('branches')->updateOrInsert(['id' => 951], ['slug' => 'branch-951', 'name' => 'Branch 951', 'code' => 'B951', 'region' => 'East', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
-        DB::table('branches')->updateOrInsert(['id' => 952], ['slug' => 'branch-952', 'name' => 'Branch 952', 'code' => 'B952', 'region' => 'East', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('branches')->updateOrInsert(['id' => 951], ['slug' => 'branch-951', 'name' => 'Branch 951', 'code' => 'B951', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('branches')->updateOrInsert(['id' => 952], ['slug' => 'branch-952', 'name' => 'Branch 952', 'code' => 'B952', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
         DB::table('employees')->where('emp_id', $this->manager->emp_id)->update(['branch_id' => 951]);
         DB::table('tickets')->where('ticket_ID', $this->ticketId)->update(['branch_id' => '952']);
 
@@ -194,8 +194,8 @@ class EscalationParticipantsAndInternalDepartmentTest extends TestCase
     public function test_escalation_managers_are_limited_to_the_assignee_branch(): void
     {
         Http::fake(['*' => Http::response([], 404)]);
-        DB::table('branches')->updateOrInsert(['id' => 951], ['slug' => 'branch-951', 'name' => 'Branch 951', 'code' => 'B951', 'region' => 'East', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
-        DB::table('branches')->updateOrInsert(['id' => 952], ['slug' => 'branch-952', 'name' => 'Branch 952', 'code' => 'B952', 'region' => 'East', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('branches')->updateOrInsert(['id' => 951], ['slug' => 'branch-951', 'name' => 'Branch 951', 'code' => 'B951', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('branches')->updateOrInsert(['id' => 952], ['slug' => 'branch-952', 'name' => 'Branch 952', 'code' => 'B952', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
         DB::table('employees')->where('emp_id', $this->manager->emp_id)->update(['branch_id' => 951]);
 
         $engineer = $this->employee(89520, 'Service', 952);
@@ -353,7 +353,7 @@ class EscalationParticipantsAndInternalDepartmentTest extends TestCase
 
     protected function managerInBranch(int $branchId): Employee
     {
-        DB::table('branches')->updateOrInsert(['id' => $branchId], ['slug' => "branch-{$branchId}", 'name' => "Branch {$branchId}", 'code' => "B{$branchId}", 'region' => 'East', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('branches')->updateOrInsert(['id' => $branchId], ['slug' => "branch-{$branchId}", 'name' => "Branch {$branchId}", 'code' => "B{$branchId}", 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
         DB::table('employees')->where('emp_id', $this->manager->emp_id)->update(['branch_id' => $branchId]);
 
         return $this->manager;

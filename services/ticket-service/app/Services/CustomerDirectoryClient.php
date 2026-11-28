@@ -110,6 +110,108 @@ class CustomerDirectoryClient
         ];
     }
 
+    /**
+     * The hospital of one account with every member (active and inactive). Unlinked accounts
+     * come back with null ids and no members.
+     *
+     * @return array{organization_id:?int, organization_name:?string, members:array<int, array{client_id:int, email:string, status:bool, created_at:?string}>}
+     */
+    public function hospitalOf(int $clientId): array
+    {
+        $body = (array) $this->get("/api/internal/customers/{$clientId}/hospital", [])->json();
+
+        return [
+            'organization_id' => isset($body['organization_id']) ? (int) $body['organization_id'] : null,
+            'organization_name' => $body['organization_name'] ?? null,
+            'members' => array_values((array) ($body['members'] ?? [])),
+        ];
+    }
+
+    /**
+     * Hospital id per client id (null when the account has no hospital).
+     *
+     * @param  array<int, int>  $clientIds
+     * @return array<int, ?int>
+     */
+    public function organizationsForClients(array $clientIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $clientIds))));
+        if ($ids === []) {
+            return [];
+        }
+
+        $rows = (array) $this->send(fn (PendingRequest $http) => $http->post(
+            $this->url('/api/internal/organizations/for-clients'),
+            ['client_ids' => $ids]
+        ))->json('data', []);
+
+        $map = [];
+        foreach ($rows as $row) {
+            $map[(int) $row['client_id']] = isset($row['organization_id']) ? (int) $row['organization_id'] : null;
+        }
+
+        return $map;
+    }
+
+    /**
+     * One page of hospitals sorted by name; ids (when not null) limits the page to those hospitals.
+     *
+     * @param  array<int, int>|null  $ids
+     * @return array{data:array<int, array{id:int, name:string, primary_email:?string, user_count:int, client_ids:array<int,int>}>, meta:array}
+     */
+    public function hospitalDirectory(?string $search, ?array $ids, int $page, int $perPage): array
+    {
+        $payload = array_filter([
+            'search' => $search !== null && trim($search) !== '' ? trim($search) : null,
+            'page' => $page,
+            'per_page' => $perPage,
+        ], fn ($v) => $v !== null);
+        if ($ids !== null) {
+            $payload['ids'] = array_values(array_map('intval', $ids));
+        }
+
+        $body = (array) $this->send(fn (PendingRequest $http) => $http->post(
+            $this->url('/api/internal/organizations/directory'),
+            $payload
+        ))->json();
+
+        return ['data' => (array) ($body['data'] ?? []), 'meta' => (array) ($body['meta'] ?? [])];
+    }
+
+    /**
+     * Activates or deactivates one account; deactivating also revokes its tokens.
+     *
+     * @return array{client_id:int, status:bool, organization_id:?int, is_last_active:bool}|null  null when the account does not exist
+     */
+    public function setAccountStatus(int $clientId, bool $active): ?array
+    {
+        $http = Http::acceptJson()
+            ->timeout((int) config('services.customer.timeout', 10))
+            ->withHeaders(['X-Internal-Secret' => (string) config('services.internal.secret', '')]);
+
+        try {
+            $response = $http->patch($this->url("/api/internal/customers/{$clientId}/status"), ['active' => $active]);
+        } catch (\Throwable $e) {
+            Log::error('customer-service unreachable', ['error' => $e->getMessage()]);
+            throw new CustomerServiceUnavailableException('Customer service is unreachable.', 0, $e);
+        }
+
+        if ($response->status() === 404) {
+            return null;
+        }
+        if (!$response->successful()) {
+            Log::error('customer-service request failed', ['status' => $response->status(), 'body' => mb_substr($response->body(), 0, 500)]);
+            throw new CustomerServiceUnavailableException('Customer service request failed.', $response->status());
+        }
+
+        return [
+            'client_id' => (int) $response->json('client_id'),
+            'status' => (bool) $response->json('status'),
+            'organization_id' => $response->json('organization_id') !== null ? (int) $response->json('organization_id') : null,
+            'is_last_active' => (bool) $response->json('is_last_active'),
+        ];
+    }
+
     private function get(string $path, array $query): Response
     {
         return $this->send(fn (PendingRequest $http) => $http->get($this->url($path), $query));

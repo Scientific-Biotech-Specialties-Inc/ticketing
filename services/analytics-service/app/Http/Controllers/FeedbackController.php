@@ -121,8 +121,10 @@ class FeedbackController extends Controller
             ], 503);
         }
 
+        // The creator, or any account of the creator's hospital (ticket-service decides and says so).
         $ticketClientId = $ticketObj['client_ID'] ?? $ticketObj['client_id'] ?? $ticketObj['customer_id'] ?? null;
-        if ($ticketClientId === null || (string) $ticketClientId !== (string) $principal['id']) {
+        $sharesHospital = ($ticketObj['caller_shares_hospital'] ?? false) === true;
+        if ($ticketClientId === null || ((string) $ticketClientId !== (string) $principal['id'] && !$sharesHospital)) {
             return response()->json(['status' => 'error', 'message' => 'Ticket not found.'], 404);
         }
 
@@ -330,9 +332,18 @@ class FeedbackController extends Controller
             }
         }
 
-        // A customer sees only their own feedback. Staff can read any.
+        // A customer sees their own feedback, or a colleague's on a ticket of their hospital
+        // (ticket-service answers 200 only for those). Staff can read any.
         if ($feedback && $principal['type'] === 'customer' && (string) $feedback->customer_id !== (string) $principal['id']) {
-            $feedback = null;
+            try {
+                [$tStatus, $tObj] = $this->fetchTicketAsCaller($request, (string) $ticketId, 2);
+                $visible = $tStatus === 200 && is_array($tObj) && ($tObj['caller_shares_hospital'] ?? false) === true;
+            } catch (\Throwable $e) {
+                $visible = false;
+            }
+            if (!$visible) {
+                $feedback = null;
+            }
         }
 
         if (!$feedback) {

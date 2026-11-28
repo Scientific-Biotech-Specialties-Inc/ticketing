@@ -2,12 +2,15 @@
 
 namespace App\Services;
 
+use App\Support\ContractStatus;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Spec 0047: a customer's equipment and software ("assets"), stored together in machines.
  *
- * - Pickable items: the customer's own rows whose status is active or empty (AC-1, AC-14).
+ * - Pickable items: rows registered by any account of the customer's hospital whose status is
+ *   active or empty. machines.client_ID still means "registered by".
  * - Seeding: three starter software items per customer, added only when missing (AC-2).
  * - Category rule: equipment means the Service category, software means Software (AC-5).
  */
@@ -16,30 +19,68 @@ class CustomerAssetService
     public const TYPE_EQUIPMENT = 'equipment';
     public const TYPE_SOFTWARE = 'software';
 
+    public function __construct(private readonly HospitalScope $hospital)
+    {
+    }
+
     /**
-     * The customer's pickable items, seeding the starter software first when they have none.
+     * Every pickable item of the customer's hospital (machines registered by any of its accounts),
+     * seeding the caller's starter software first when they have none.
      *
-     * @return array<int, array{machine_ID:int, name:string, asset_type:string, serial_number:?string, category_name:string}>
+     * Items with an expired contract stay pickable and carry an "Expired contract" note. Starter
+     * software is seeded once per account, so the hospital shows each seed code once, keeping the
+     * primary account's copy.
+     *
+     * @return array<int, array{machine_ID:int, name:string, asset_type:string, serial_number:?string, category_name:string, label:string, contract_status:string, contract_note:?string}>
      */
     public function listFor(int $clientId): array
     {
         $this->ensureSeeded($clientId);
 
-        return $this->pickableQuery($clientId)
-            ->orderByRaw("CASE WHEN asset_type = 'software' THEN 1 ELSE 0 END")
-            ->orderBy('machine_name')
-            ->get(['machine_ID', 'machine_name', 'asset_type', 'serial_number'])
+        $rows = $this->pickableQuery($clientId)
+            ->orderByRaw("CASE WHEN m.asset_type = 'software' THEN 1 ELSE 0 END")
+            ->orderBy('m.machine_name')
+            ->get();
+
+        return $this->dedupeSeededSoftware($rows, $clientId)
             ->map(fn ($row) => $this->present($row))
             ->values()
             ->all();
     }
 
-    /** The customer's pickable item with this id, or null when it is not theirs or not pickable. */
+    /**
+     * The hospital's pickable item with this id (with its contract status), or null when it does
+     * not belong to the customer's hospital or is not pickable.
+     */
     public function findPickable(int $clientId, int $machineId): ?object
     {
         return $this->pickableQuery($clientId)
-            ->where('machine_ID', $machineId)
-            ->first(['machine_ID', 'machine_name', 'asset_type', 'serial_number', 'branch_id']);
+            ->where('m.machine_ID', $machineId)
+            ->first();
+    }
+
+    /**
+     * The seed code of a starter software row (serial SW-{client}-{CODE} owned by that client),
+     * or null when the row is not seeded software.
+     */
+    public static function seedCode(object $row): ?string
+    {
+        if (($row->asset_type ?? null) !== self::TYPE_SOFTWARE || empty($row->serial_number)) {
+            return null;
+        }
+        if (!preg_match('/^SW-(\d+)-([A-Z0-9]+)$/', (string) $row->serial_number, $m) || (int) $m[1] !== (int) ($row->client_ID ?? 0)) {
+            return null;
+        }
+
+        $codes = array_map(fn ($i) => strtoupper((string) $i['code']), (array) config('assets.seed_software', []));
+
+        return in_array($m[2], $codes, true) ? $m[2] : null;
+    }
+
+    /** SQL condition (over machines alias m) that is true for seeded starter software rows. */
+    public static function seededSoftwareSql(string $alias = 'm'): string
+    {
+        return "({$alias}.asset_type = 'software' AND {$alias}.serial_number LIKE CONCAT('SW-', {$alias}.client_ID, '-%'))";
     }
 
     /** Seeds the starter software only when the customer has no software at all (the lazy rule). */
@@ -141,22 +182,75 @@ class CustomerAssetService
     private function pickableQuery(int $clientId)
     {
         $statuses = array_map('strtolower', (array) config('assets.pickable_statuses', ['active']));
+        [$statusSql, $statusBindings] = ContractStatus::sql('c');
 
-        return DB::table('machines')
-            ->where('client_ID', $clientId)
+        return DB::table('machines as m')
+            ->leftJoin('contracts as c', 'c.id', '=', 'm.contract_id')
+            ->whereIn('m.client_ID', $this->hospital->memberIds($clientId))
             ->where(function ($q) use ($statuses) {
-                $q->whereNull('status')
-                  ->orWhere('status', '')
-                  ->orWhereIn(DB::raw('LOWER(status)'), $statuses);
+                $q->whereNull('m.status')
+                  ->orWhere('m.status', '')
+                  ->orWhereIn(DB::raw('LOWER(m.status)'), $statuses);
             })
-            // Spec 3.1: hide machines whose CMS contract ended (null = not from the CMS).
-            ->where(fn ($q) => $q->whereNull('cms_contract_active')->orWhere('cms_contract_active', true))
-            ->where(fn ($q) => $q->whereNull('contract_end_date')->orWhere('contract_end_date', '>=', now()->toDateString()));
+            ->select(['m.machine_ID', 'm.machine_name', 'm.asset_type', 'm.serial_number', 'm.branch_id', 'm.client_ID', 'm.contract_id'])
+            ->selectRaw("({$statusSql}) as contract_status", $statusBindings);
+    }
+
+    /**
+     * Keeps one copy of each starter software seed code across the hospital: the primary account's
+     * (oldest active, else oldest), then the next account in that order.
+     */
+    private function dedupeSeededSoftware(Collection $rows, int $clientId): Collection
+    {
+        $order = $this->memberPriority($clientId);
+        $kept = [];
+
+        foreach ($rows as $index => $row) {
+            $code = self::seedCode($row);
+            if ($code === null) {
+                continue;
+            }
+            $rank = $order[(int) $row->client_ID] ?? PHP_INT_MAX;
+            if (!isset($kept[$code]) || $rank < $kept[$code]['rank']) {
+                $kept[$code] = ['rank' => $rank, 'index' => $index];
+            }
+        }
+
+        $keepIndexes = array_column($kept, 'index');
+
+        return $rows->filter(fn ($row, $index) => self::seedCode($row) === null || in_array($index, $keepIndexes, true));
+    }
+
+    /** @return array<int, int> client id => rank, primary account first */
+    private function memberPriority(int $clientId): array
+    {
+        $members = $this->hospital->lookup($clientId)['members'];
+        if ($members === []) {
+            return [$clientId => 0];
+        }
+
+        usort($members, function ($a, $b) {
+            $activeA = (bool) ($a['status'] ?? true);
+            $activeB = (bool) ($b['status'] ?? true);
+            if ($activeA !== $activeB) {
+                return $activeA ? -1 : 1;
+            }
+
+            return strcmp((string) ($a['created_at'] ?? ''), (string) ($b['created_at'] ?? '')) ?: ((int) $a['client_id'] <=> (int) $b['client_id']);
+        });
+
+        $rank = [];
+        foreach (array_values($members) as $i => $member) {
+            $rank[(int) $member['client_id']] = $i;
+        }
+
+        return $rank;
     }
 
     private function present(object $row): array
     {
         $isSoftware = $row->asset_type === self::TYPE_SOFTWARE;
+        $status = (string) ($row->contract_status ?? ContractStatus::NONE);
 
         return [
             'machine_ID' => (int) $row->machine_ID,
@@ -165,6 +259,8 @@ class CustomerAssetService
             'serial_number' => $isSoftware ? null : $row->serial_number,
             'category_name' => $isSoftware ? 'Software' : 'Service',
             'label' => self::label($row),
+            'contract_status' => $status,
+            'contract_note' => $status === ContractStatus::EXPIRED ? 'Expired contract' : null,
         ];
     }
 

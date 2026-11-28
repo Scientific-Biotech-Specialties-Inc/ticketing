@@ -209,9 +209,11 @@ class TicketNotificationService
                         $recipients[] = ['id' => $reqId, 'type' => 'employee'];
                     }
                 } elseif (!empty($ticket->created_by)) {
-                    $cId = (int) $ticket->created_by;
-                    if (!($excludeUserId && $excludeUserType === 'client' && $cId === (int) $excludeUserId)) {
-                        $recipients[] = ['id' => $cId, 'type' => 'client'];
+                    $actorClientId = ($excludeUserId && $excludeUserType === 'client') ? (int) $excludeUserId : null;
+                    foreach ($this->customerRecipientIds((int) $ticket->ticket_ID, (int) $ticket->created_by, $actorClientId) as $cId) {
+                        if ($cId !== $actorClientId) {
+                            $recipients[] = ['id' => $cId, 'type' => 'client'];
+                        }
                     }
                 }
             }
@@ -417,6 +419,50 @@ class TicketNotificationService
     }
 
     /**
+     * The hospital accounts a customer notification about this ticket goes to: the addressed
+     * customer (normally the creator) plus every account of the creator's hospital with a customer
+     * event on the ticket. Inactive accounts are skipped, and so is the acting account, except the
+     * addressed customer, who is notified as before. When the hospital lookup fails only the
+     * addressed customer is notified.
+     *
+     * @return array<int, int>
+     */
+    public function customerRecipientIds(int $ticketId, int $customerId, ?int $actorClientId = null): array
+    {
+        $active = app(HospitalScope::class)->activeMemberIds($customerId);
+
+        $ids = in_array($customerId, $active, true) ? [$customerId] : [];
+
+        $participants = DB::table('ticket_audit_logs')
+            ->where('ticket_ID', $ticketId)
+            ->whereIn('actor_type', ['customer', 'client'])
+            ->where('action_by_ID', '>', 0)
+            ->distinct()
+            ->pluck('action_by_ID');
+
+        foreach ($participants as $id) {
+            $id = (int) $id;
+            if ($id !== $customerId && $id !== $actorClientId && in_array($id, $active, true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** The authenticated customer making this request, if any, so they are not notified of their own action. */
+    private function actingClientId(): ?int
+    {
+        try {
+            $user = request()?->user();
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return $user instanceof \App\Models\Client ? (int) $user->id : null;
+    }
+
+    /**
      * Notify customer (and requested_by employee if internal).
      */
     public function notifyCustomer(int $customerId, string $title, string $message, ?int $ticketId = null, ?array $data = null, ?string $alertKey = null): void
@@ -427,7 +473,12 @@ class TicketNotificationService
 
         // Internal tickets store a placeholder client in created_by; the real requester is requested_by.
         if (!$ticket || empty($ticket->is_internal)) {
-            $this->notifyRecipient($customerId, 'client', $title, $message, $ticketId, $data, $alertKey);
+            $clientIds = $ticketId
+                ? $this->customerRecipientIds($ticketId, $customerId, $this->actingClientId())
+                : [$customerId];
+            foreach ($clientIds as $clientId) {
+                $this->notifyRecipient($clientId, 'client', $title, $message, $ticketId, $data, $alertKey);
+            }
         }
 
         if ($ticket && $ticket->requested_by) {
@@ -592,6 +643,23 @@ class TicketNotificationService
             return;
         }
 
+        foreach ($this->customerRecipientIds($ticketId, $customerId, $this->actingClientId()) as $clientId) {
+            $this->sendCustomerEmailTo($clientId, $subject, $message, $ticketId, $ticketTitle, $category, $priority, $eventKey, $extraData);
+        }
+    }
+
+    /** Emails one customer account about a ticket, honoring its delivery channel and preferences. */
+    private function sendCustomerEmailTo(
+        int $customerId,
+        string $subject,
+        string $message,
+        int $ticketId,
+        string $ticketTitle,
+        string $category,
+        string $priority,
+        ?string $eventKey,
+        array $extraData
+    ): void {
         $client = DB::table('clients')->where('id', $customerId)->first();
         if (!$client || !$client->email) {
             return;

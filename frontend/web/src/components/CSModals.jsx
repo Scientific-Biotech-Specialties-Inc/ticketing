@@ -1,6 +1,7 @@
 import { safeUrl } from '@/utils/safeUrl';
 import { attachmentUrl } from '@/utils/attachmentFiles';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   HelpCircle,
@@ -61,6 +62,7 @@ import {
 } from '@/services/ticketService';
 import { AssignModeToggle, DepartmentRoutePicker } from './DepartmentRoutePicker';
 import { getTicketMessages } from '@/services/messagingService';
+import ContractInfoCard, { ExpiredAtOpenBadge } from './ticket-modal/ContractInfoCard';
 import {
   TicketDetailModalShell,
   ModalHeader,
@@ -1111,7 +1113,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                   id: att.id || att.attachment_id || `msg-att-${m._id || m.id || 'm'}-${attIdx}`,
                   source: 'message',
                   is_from_message: true,
-                  sender_name: m.sender_name || (m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
+                  sender_name: chatSenderLabel(m, m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
                   sender_role: m.sender_role || (m.sender_type === 'customer' ? 'Customer' : 'Staff'),
                   created_at: att.created_at || m.created_at || m.timestamp,
                 });
@@ -1877,11 +1879,14 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           description={ticket.description}
           pendingReassignment={Boolean(ticket.reassignmentRequested)}
           customBadges={
-            ticket.pending_hold_request ? (
-              <Badge variant={getStatusBadgeVariant('Pending On Hold')}>Pending On Hold</Badge>
-            ) : ticket.latest_rejected_hold_request ? (
-              <Badge variant={getStatusBadgeVariant('On Hold Rejected')}>On Hold Rejected</Badge>
-            ) : null
+            <>
+              <ExpiredAtOpenBadge ticket={ticket} size="default" />
+              {ticket.pending_hold_request ? (
+                <Badge variant={getStatusBadgeVariant('Pending On Hold')}>Pending On Hold</Badge>
+              ) : ticket.latest_rejected_hold_request ? (
+                <Badge variant={getStatusBadgeVariant('On Hold Rejected')}>On Hold Rejected</Badge>
+              ) : null}
+            </>
           }
         />
 
@@ -2060,6 +2065,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
               slaStatusBadge={renderTicketSlaBadge(currentSlaStatus, currentSlaDueDate)}
               dateFiled={ticket.date || ticket.date_created || ticket.created_at ? formatPHT(ticket.date || ticket.date_created || ticket.created_at) : null}
             />
+
+            <ContractInfoCard contract={ticket.contract} variant="staff" />
 
             {/* Proof of Completion Panel (if external ticket pending evaluation) */}
             {ticket.status === 'Pending Evaluation' && typeof onStatusUpdate === 'function' && (

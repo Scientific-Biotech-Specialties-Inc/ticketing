@@ -61,10 +61,10 @@ const apiPayload = {
     csat_response_rate: 31.8,
   },
   branch_comparisons: [
-    branch({ branch_id: 3, branch_slug: 'davao', branch_name: 'Davao Hub', branch_code: 'DVO', region: 'Mindanao', total_tickets: 4, active_tickets: 1, sla_compliance_rate: 95 }),
-    branch({ branch_id: 1, branch_slug: 'main', branch_name: 'Main Branch', branch_code: 'MAIN', region: 'NCR', total_tickets: 12, resolved_tickets: 3, active_tickets: 7, sla_breaches: 6, sla_compliance_rate: 50, avg_resolution_hours: 3.3 }),
-    branch({ branch_id: 5, branch_slug: 'cebu', branch_name: 'Cebu City Office', branch_code: 'CEBU', region: 'Visayas', total_tickets: 0, sla_compliance_rate: null }),
-    branch({ branch_id: 4, branch_slug: 'iloilo', branch_name: 'Iloilo Office', branch_code: 'ILO', region: 'Visayas', total_tickets: 10, active_tickets: 2, sla_compliance_rate: 90 }),
+    branch({ branch_id: 3, branch_slug: 'davao', branch_name: 'Davao Hub', branch_code: 'DVO', total_tickets: 4, active_tickets: 1, sla_compliance_rate: 95 }),
+    branch({ branch_id: 1, branch_slug: 'main', branch_name: 'Main Branch', branch_code: 'MAIN', total_tickets: 12, resolved_tickets: 3, active_tickets: 7, sla_breaches: 6, sla_compliance_rate: 50, avg_resolution_hours: 3.3 }),
+    branch({ branch_id: 5, branch_slug: 'cebu', branch_name: 'Cebu City Office', branch_code: 'CEBU', total_tickets: 0, sla_compliance_rate: null }),
+    branch({ branch_id: 4, branch_slug: 'iloilo', branch_name: 'Iloilo Office', branch_code: 'ILO', total_tickets: 10, active_tickets: 2, sla_compliance_rate: 90 }),
   ],
   recent_activity: [
     { log_id: 9, ticket_id: 4, ticket_number: 'TKTS-00015', ticket_title: 'Analyzer fault', branch_name: 'Main Branch', event_type: 'sla_breached', actor_name: 'Ava Santos', is_system: false, created_at: new Date().toISOString() },
@@ -72,10 +72,10 @@ const apiPayload = {
 };
 
 const branchList = [
-  { id: 'main', name: 'Main Branch', code: 'MAIN', region: 'NCR' },
-  { id: 'cebu', name: 'Cebu City Office', code: 'CEBU', region: 'Visayas' },
-  { id: 'davao', name: 'Davao Hub', code: 'DVO', region: 'Mindanao' },
-  { id: 'iloilo', name: 'Iloilo Office', code: 'ILO', region: 'Visayas' },
+  { id: 'main', name: 'Main Branch', code: 'MAIN' },
+  { id: 'cebu', name: 'Cebu City Office', code: 'CEBU' },
+  { id: 'davao', name: 'Davao Hub', code: 'DVO' },
+  { id: 'iloilo', name: 'Iloilo Office', code: 'ILO' },
 ];
 
 function LocationProbe() {
@@ -296,15 +296,24 @@ describe('SuperAdminDashboard (Organization Overview)', () => {
     expect(branchRowNames()[0]).toMatch(/^Main Branch/);
   });
 
-  it('always shows the branch search box and filters rows by name, code or region', async () => {
+  it('always shows the branch search box and filters rows by name or code, never by region', async () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1));
 
-    fireEvent.change(screen.getByPlaceholderText('Search branches...'), { target: { value: 'visayas' } });
+    fireEvent.change(screen.getByPlaceholderText('Search branches...'), { target: { value: 'office' } });
     expect(branchRowNames().map((n) => n.replace(/[A-Z]{3,4}$/, '').trim()).sort()).toEqual(['Cebu City Office', 'Iloilo Office']);
+
+    fireEvent.change(screen.getByPlaceholderText('Search branches...'), { target: { value: 'visayas' } });
+    expect(screen.getByText('No branches matching search criteria.')).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText('Search branches...'), { target: { value: 'zzz' } });
     expect(screen.getByText('No branches matching search criteria.')).toBeInTheDocument();
+  });
+
+  it('shows no Region column', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1));
+    expect(screen.queryByRole('columnheader', { name: /Region/i })).not.toBeInTheDocument();
   });
 
   it('a manual Retry never forces a server refresh', async () => {

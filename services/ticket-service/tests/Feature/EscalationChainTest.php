@@ -52,7 +52,7 @@ class EscalationChainTest extends TestCase
         DB::table('branches')->whereIn('id', [self::BRANCH, self::OTHER_BRANCH])->delete();
 
         foreach ([self::BRANCH, self::OTHER_BRANCH] as $id) {
-            DB::table('branches')->insert(['id' => $id, 'slug' => "branch-{$id}", 'name' => "Branch {$id}", 'code' => "B{$id}", 'region' => 'East', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('branches')->insert(['id' => $id, 'slug' => "branch-{$id}", 'name' => "Branch {$id}", 'code' => "B{$id}", 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
         }
         DB::table('ticket_types')->updateOrInsert(['ticket_type_ID' => 1], ['type_name' => 'Incident', 'created_at' => now(), 'updated_at' => now()]);
         DB::table('ticket_priorities')->updateOrInsert(['priority_ID' => 1], ['priority_name' => 'Low', 'color_code' => 'green', 'created_at' => now(), 'updated_at' => now()]);

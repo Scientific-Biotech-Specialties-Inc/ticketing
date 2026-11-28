@@ -86,7 +86,8 @@ class TicketCacheService
     }
 
     /**
-     * Direct key delete (never KEYS *) of the ticket owner's customer dashboard counts.
+     * Direct key delete (never KEYS *) of the customer dashboard caches the ticket appears in: the
+     * creator's own (client_{id}) and their hospital's (org_{id}), since a hospital shares tickets.
      */
     public function forgetCustomerDashboardForTicket(int $ticketId): void
     {
@@ -96,11 +97,18 @@ class TicketCacheService
                 ->where('is_internal', false)
                 ->value('created_by');
             if ($createdBy) {
-                Cache::forget("customer_dashboard_counts_{$createdBy}");
-                // The ticket list too, for the page sizes the customer screens request
-                // (dashboard 5, My Tickets 100), so the next realtime refresh is fresh.
-                foreach ([5, 10, 20, 50, 100, 200] as $limit) {
-                    Cache::forget("customer_dashboard_recent_{$createdBy}_{$limit}");
+                $scopeKeys = ["client_{$createdBy}"];
+                $orgId = app(HospitalScope::class)->organizationId((int) $createdBy);
+                if ($orgId !== null) {
+                    $scopeKeys[] = "org_{$orgId}";
+                }
+                foreach ($scopeKeys as $scopeKey) {
+                    Cache::forget("customer_dashboard_counts_{$scopeKey}");
+                    // The ticket list too, for the page sizes the customer screens request
+                    // (dashboard 5, My Tickets 100), so the next realtime refresh is fresh.
+                    foreach ([5, 10, 20, 50, 100, 200] as $limit) {
+                        Cache::forget("customer_dashboard_recent_{$scopeKey}_{$limit}");
+                    }
                 }
             }
         } catch (\Throwable $e) {

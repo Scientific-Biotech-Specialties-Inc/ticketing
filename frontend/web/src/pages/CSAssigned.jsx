@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
+import { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 
 const getDisplayStatus = (ticket) => ticket.status;
 
@@ -816,6 +817,7 @@ export default function CSAssigned() {
                     <TableCell className="font-medium text-foreground max-w-[18rem]">
                       <div className="flex flex-col gap-1">
                         <span className="truncate">{t.title}</span>
+                        <ExpiredAtOpenBadge ticket={t} />
                         {t.status === 'Pending Evaluation' && !isReassignmentReq && (
                           <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-accent/15 text-accent w-fit">
                             Pending Evaluation

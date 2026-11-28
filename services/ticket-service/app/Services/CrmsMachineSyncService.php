@@ -36,14 +36,14 @@ class CrmsMachineSyncService
      * @param  object|null  $branch  resolved SBSI branch; null leaves the machine without a branch
      * @param  array<string, mixed>  $extra  more machines columns to write (CMS keys, model, contract data)
      * @param  string|null  $equipmentUid  CMS equipment_uid, matched before serial_number when given
-     * @return array{status:string, machine_ID:int, client_ID:int, customer_status:string, branch_id:?string, serial_number:string}
+     * @return array{status:string, machine_ID:int, client_ID:int, customer_status:string, organization_id:?int, branch_id:?string, serial_number:string}
      *
      * @throws CustomerProvisioningException when customer-service cannot provision the customer
      */
     public function sync(array $record, ?object $branch, array $extra = [], ?string $equipmentUid = null): array
     {
         $serial = trim($record['serial_number']);
-        [$clientId, $customerStatus] = $this->provisionCustomer(
+        [$clientId, $customerStatus, $organizationId] = $this->provisionCustomer(
             trim($record['customer_name']),
             strtolower(trim($record['customer_email'])),
             array_filter([
@@ -118,6 +118,7 @@ class CrmsMachineSyncService
             'machine_ID' => $machineId,
             'client_ID' => $clientId,
             'customer_status' => $customerStatus,
+            'organization_id' => $organizationId,
             'branch_id' => $branch?->slug,
             'serial_number' => $serial,
         ];
@@ -162,7 +163,7 @@ class CrmsMachineSyncService
     }
 
     /**
-     * @return array{0:int, 1:string} client id and "created" or "exists"
+     * @return array{0:int, 1:string, 2:?int} client id, "created" or "exists", and the hospital id
      */
     private function provisionCustomer(string $name, string $email, array $contact = []): array
     {
@@ -190,7 +191,15 @@ class CrmsMachineSyncService
             throw new CustomerProvisioningException('Customer provisioning failed.', $response->status());
         }
 
-        return [$id, (string) $response->json('status', 'exists')];
+        $status = (string) $response->json('status', 'exists');
+        $organizationId = $response->json('organization_id');
+
+        // A new account joins its hospital, so its colleagues' cached hospital scope is stale.
+        if ($status === 'created') {
+            app(HospitalScope::class)->forgetHospitalOf($id);
+        }
+
+        return [$id, $status, $organizationId !== null ? (int) $organizationId : null];
     }
 
     public function defaultCategoryId(): int

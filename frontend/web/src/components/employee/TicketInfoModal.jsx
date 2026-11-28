@@ -13,6 +13,7 @@ import { getTicketDetails } from '@/services/ticketService';
 import TicketFeedbackSection from '@/components/feedback/TicketFeedbackSection';
 import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
+import ContractInfoCard, { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 
 export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) {
   const navigate = useNavigate();
@@ -98,6 +99,7 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
                 Escalated
               </span>
             )}
+            <ExpiredAtOpenBadge ticket={currentTicket} size="default" />
             {(currentTicket.proofRejected || currentTicket.rejectionReason) && (
               <span className="text-xs font-bold px-3 py-1 bg-rose-100 text-rose-800 rounded-full border border-rose-200">
                 Proof Rejected
@@ -166,6 +168,8 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
               <p className="text-sm font-normal text-slate-600">{ticket.lastUpdate ? formatDisplayDate(ticket.lastUpdate) : '—'}</p>
             </div>
           </div>
+
+          <ContractInfoCard contract={currentTicket.contract} variant="staff" />
 
           {/* SLA Target Resolution */}
           {(currentTicket.resolution_due_at || currentTicket.due_at || currentTicket.sla_due_date || currentTicket.sla?.resolution?.target) && (

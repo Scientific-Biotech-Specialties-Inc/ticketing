@@ -74,7 +74,7 @@ class CrmsMachineSyncController extends Controller
         $branches = DB::table('branches')
             ->where('is_active', true)
             ->orderBy('name')
-            ->get(['slug', 'name', 'code', 'region']);
+            ->get(['slug', 'name', 'code']);
 
         return response()->json(['data' => $branches]);
     }

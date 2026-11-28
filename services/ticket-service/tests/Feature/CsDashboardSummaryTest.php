@@ -40,7 +40,7 @@ class CsDashboardSummaryTest extends TestCase
         foreach ([self::BRANCH => 'one', self::OTHER_BRANCH => 'two'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
                 'slug' => "csd-{$slug}-{$id}", 'name' => "CSD Branch {$slug}", 'code' => 'C' . $id,
-                'region' => 'Test', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
+                'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }
         DB::table('problem_categories')->updateOrInsert(['problem_category_ID' => 1], ['category_name' => 'Hardware', 'created_at' => now(), 'updated_at' => now()]);
@@ -172,7 +172,7 @@ class CsDashboardSummaryTest extends TestCase
         // while every other dashboard treats the main branch as owning unbranched tickets.
         DB::table('branches')->updateOrInsert(['id' => 1], [
             'slug' => 'main', 'name' => 'Main Branch', 'code' => 'MAIN',
-            'region' => 'Test', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
+            'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->agentA->update(['branch_id' => 1, 'branch' => 'main']);
         DB::table('tickets')->insert([

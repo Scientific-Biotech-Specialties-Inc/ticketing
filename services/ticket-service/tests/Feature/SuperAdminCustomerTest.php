@@ -44,7 +44,7 @@ class SuperAdminCustomerTest extends TestCase
         foreach ([[$this->branch, true], [$this->otherBranch, true], ["sac-off-{$this->uid}", false]] as $i => [$slug, $active]) {
             DB::table('branches')->insert([
                 'slug' => $slug, 'name' => "SAC Branch {$i} {$this->uid}", 'code' => "S{$i}" . substr($this->uid, -4),
-                'region' => 'NCR', 'is_active' => $active, 'created_at' => now(), 'updated_at' => now(),
+                'is_active' => $active, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }
 
@@ -274,10 +274,14 @@ class SuperAdminCustomerTest extends TestCase
         $this->asSuper();
         $categoryId = app(\App\Services\CrmsMachineSyncService::class)->defaultCategoryId();
         $base = ['client_ID' => $this->existing->id, 'category_ID' => $categoryId, 'created_at' => now(), 'updated_at' => now()];
+        $contract = fn (string $code, string $end) => DB::table('contracts')->insertGetId([
+            'contract_code' => $code, 'source' => 'cms', 'cms_active' => 1, 'end_date' => $end,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
         DB::table('machines')->insert([
-            $base + ['machine_name' => "Active {$this->uid}", 'serial_number' => "L1-{$this->uid}", 'branch_id' => $this->branch, 'asset_type' => 'equipment', 'cms_contract_active' => 1, 'contract_end_date' => now()->addYear()->toDateString(), 'contract_code' => 'C-1'],
-            $base + ['machine_name' => "Expired {$this->uid}", 'serial_number' => "L2-{$this->uid}", 'branch_id' => $this->branch, 'asset_type' => 'equipment', 'cms_contract_active' => 1, 'contract_end_date' => now()->subDay()->toDateString(), 'contract_code' => null],
-            $base + ['machine_name' => "Soft {$this->uid}", 'serial_number' => "SW-X-{$this->uid}", 'branch_id' => $this->otherBranch, 'asset_type' => 'software', 'cms_contract_active' => null, 'contract_end_date' => null, 'contract_code' => null],
+            $base + ['machine_name' => "Active {$this->uid}", 'serial_number' => "L1-{$this->uid}", 'branch_id' => $this->branch, 'asset_type' => 'equipment', 'contract_id' => $contract("C-1-{$this->uid}", now()->addYear()->toDateString())],
+            $base + ['machine_name' => "Expired {$this->uid}", 'serial_number' => "L2-{$this->uid}", 'branch_id' => $this->branch, 'asset_type' => 'equipment', 'contract_id' => $contract("C-2-{$this->uid}", now()->subDay()->toDateString())],
+            $base + ['machine_name' => "Soft {$this->uid}", 'serial_number' => "SW-X-{$this->uid}", 'branch_id' => $this->otherBranch, 'asset_type' => 'software', 'contract_id' => null],
         ]);
 
         $res = $this->getJson("/api/superadmin/customers?branch_id={$this->branch}&search={$this->uid}")->assertOk();

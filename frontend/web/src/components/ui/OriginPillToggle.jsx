@@ -12,13 +12,14 @@ export function OriginPillToggle({
   onChange,
   className = '',
   options = ['ALL', 'EXTERNAL', 'INTERNAL'],
+  ariaLabel = 'Filter tickets by origin',
 }) {
   const normalizedValue = String(value || 'all').toUpperCase();
 
   return (
     <div
       role="tablist"
-      aria-label="Filter tickets by origin"
+      aria-label={ariaLabel}
       className={`inline-flex items-center border border-gray-200 dark:border-border rounded-full overflow-hidden bg-white dark:bg-card shrink-0 shadow-xs ${className}`}
     >
       {options.map((option) => {

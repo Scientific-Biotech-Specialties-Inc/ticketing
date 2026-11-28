@@ -26,9 +26,9 @@ INSERT INTO ticket_priorities (priority_ID, priority_name, created_at, updated_a
 (3, 'High', '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
 (4, 'Critical', '2026-01-01 00:00:00', '2026-01-01 00:00:00');
 
-INSERT INTO branches (id, slug, name, code, region, is_active, created_at, updated_at) VALUES
-(1, 'main', 'Main Branch', 'MAIN', 'NCR', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
-(2, 'north', 'North Branch', 'NORTH', 'Luzon', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+INSERT INTO branches (id, slug, name, code, is_active, created_at, updated_at) VALUES
+(1, 'main', 'Main Branch', 'MAIN', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+(2, 'north', 'North Branch', 'NORTH', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
 
 -- Service and IT are active (the technical departments); Finance is inactive and must never appear.
 INSERT INTO departments (id, name, code, is_active, created_at, updated_at) VALUES

@@ -49,7 +49,7 @@ class CmsEquipmentSyncTest extends TestCase
         if (!DB::table('branches')->where('slug', 'sbsi-makati-branch')->exists()) {
             DB::table('branches')->insert([
                 'slug' => 'sbsi-makati-branch', 'name' => 'SBSI Makati Branch', 'code' => 'MKT',
-                'region' => 'NCR', 'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
+                'is_active' => true, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }
     }
@@ -100,6 +100,22 @@ class CmsEquipmentSyncTest extends TestCase
         return DB::table('machines')->where('serial_number', "SN-{$this->uid}")->first();
     }
 
+    private function contract(string $code): ?object
+    {
+        return DB::table('contracts')->where('contract_code', $code)->first();
+    }
+
+    /** Fakes customer-service provisioning that answers with this hospital id. */
+    private function fakeCmsWithHospital(array $rows, ?int $organizationId): void
+    {
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake([
+            'cms.test/*' => Http::response(['data' => $rows, 'meta' => ['current_page' => 1, 'last_page' => 1]], 200),
+            'customer-service.test/*' => Http::response(['id' => $this->client->id, 'status' => 'exists', 'organization_id' => $organizationId], 200),
+            '*' => Http::response(['status' => 'success'], 200),
+        ]);
+    }
+
     public function test_sync_creates_a_machine_keyed_by_equipment_uid_with_the_shared_key_header(): void
     {
         $this->fakeCms([$this->row()]);
@@ -117,7 +133,12 @@ class CmsEquipmentSyncTest extends TestCase
         $this->assertSame($this->client->id, (int) $machine->client_ID);
         $this->assertSame('sbsi-makati-branch', $machine->branch_id);
         $this->assertSame("BP-{$this->uid}", $machine->cms_customer_uid);
-        $this->assertEquals(1, $machine->cms_contract_active);
+        $contract = $this->contract("CTR-{$this->uid}");
+        $this->assertSame((int) $contract->id, (int) $machine->contract_id);
+        $this->assertEquals(1, $contract->cms_active);
+        $this->assertSame('cms', $contract->source);
+        $this->assertSame('sbsi-makati-branch', $contract->branch_id);
+        $this->assertSame(now()->addYear()->toDateString(), $contract->end_date);
 
         Http::assertSent(fn (HttpRequest $r) => str_starts_with($r->url(), self::BASE . '/sync')
             && $r->method() === 'GET'
@@ -175,7 +196,7 @@ class CmsEquipmentSyncTest extends TestCase
         $categoryId = DB::table('machine_categories')->insertGetId(['category_name' => "Cat {$this->uid}", 'created_at' => now(), 'updated_at' => now()]);
         $id = DB::table('machines')->insertGetId([
             'category_ID' => $categoryId, 'client_ID' => $this->client->id, 'machine_name' => 'Old name',
-            'serial_number' => "SN-{$this->uid}", 'created_at' => now(), 'updated_at' => now(),
+            'serial_number' => "SN-{$this->uid}", 'branch_id' => 'sbsi-makati-branch', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->fakeCms([$this->row()]);
 
@@ -221,9 +242,9 @@ class CmsEquipmentSyncTest extends TestCase
         Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'customer-service.test'));
     }
 
-    public function test_full_sync_marks_machines_the_cms_no_longer_lists_inactive_and_hides_them_from_customers(): void
+    public function test_full_sync_expires_contracts_the_cms_no_longer_lists_and_keeps_their_items_pickable(): void
     {
-        $other = $this->row(['equipment_uid' => "EQP-B-{$this->uid}"], ['equipment_uid' => "EQP-B-{$this->uid}", 'serial_number' => "SN-B-{$this->uid}"]);
+        $other = $this->row(['equipment_uid' => "EQP-B-{$this->uid}", 'contract_code' => "CTR-B-{$this->uid}"], ['equipment_uid' => "EQP-B-{$this->uid}", 'serial_number' => "SN-B-{$this->uid}"]);
         $this->fakeCms([$this->row(), $other]);
         app(CmsEquipmentSyncService::class)->run();
 
@@ -231,11 +252,68 @@ class CmsEquipmentSyncTest extends TestCase
         $result = app(CmsEquipmentSyncService::class)->run(full: true);
 
         $this->assertGreaterThanOrEqual(1, $result['summary']['deactivated']);
-        $this->assertEquals(0, $this->machine()->cms_contract_active);
+        $this->assertNotNull($this->contract("CTR-{$this->uid}"), 'contracts are never deleted');
+        $this->assertEquals(0, $this->contract("CTR-{$this->uid}")->cms_active);
+        $this->assertEquals(1, $this->contract("CTR-B-{$this->uid}")->cms_active);
 
-        $labels = collect($this->actingAs($this->client, 'api')->getJson('/api/ticket-form-options')->json('equipment_options'))->pluck('label')->all();
-        $this->assertNotContains("Sysmex XN-1000 Analyzer - SN-{$this->uid}", $labels);
-        $this->assertContains("Sysmex XN-1000 Analyzer - SN-B-{$this->uid}", $labels);
+        $options = collect($this->actingAs($this->client, 'api')->getJson('/api/ticket-form-options')->json('assets'))->keyBy('serial_number');
+        $this->assertSame('expired', $options["SN-{$this->uid}"]['contract_status']);
+        $this->assertSame('Expired contract', $options["SN-{$this->uid}"]['contract_note']);
+        $this->assertSame('active', $options["SN-B-{$this->uid}"]['contract_status']);
+        $this->assertNull($options["SN-B-{$this->uid}"]['contract_note']);
+    }
+
+    public function test_rows_sharing_a_code_keep_the_latest_end_and_earliest_start(): void
+    {
+        $a = $this->row(['start_date' => '2026-03-01', 'end_date' => '2027-01-31']);
+        $b = $this->row(
+            ['equipment_uid' => "EQP-B-{$this->uid}", 'start_date' => '2026-01-15', 'end_date' => '2026-12-31'],
+            ['equipment_uid' => "EQP-B-{$this->uid}", 'serial_number' => "SN-B-{$this->uid}"]
+        );
+        $this->fakeCms([$a, $b]);
+
+        app(CmsEquipmentSyncService::class)->run();
+
+        $contract = $this->contract("CTR-{$this->uid}");
+        $this->assertSame('2027-01-31', $contract->end_date);
+        $this->assertSame('2026-01-15', $contract->start_date);
+        $this->assertSame(2, DB::table('machines')->where('contract_id', $contract->id)->count());
+    }
+
+    public function test_an_unapproved_row_gives_an_inactive_contract(): void
+    {
+        $this->fakeCms([$this->row(['approval_status' => 'Pending'])]);
+
+        app(CmsEquipmentSyncService::class)->run();
+
+        $this->assertEquals(0, $this->contract("CTR-{$this->uid}")->cms_active);
+    }
+
+    public function test_a_row_with_no_code_but_an_end_date_gets_its_own_contract(): void
+    {
+        $this->fakeCms([$this->row(['contract_code' => null])]);
+
+        app(CmsEquipmentSyncService::class)->run();
+
+        $machine = $this->machine();
+        $contract = $this->contract('CMS-M' . $machine->machine_ID);
+        $this->assertNotNull($contract);
+        $this->assertSame((int) $contract->id, (int) $machine->contract_id);
+    }
+
+    public function test_the_contract_hospital_is_set_once_and_never_cleared_or_overwritten(): void
+    {
+        $this->fakeCmsWithHospital([$this->row()], 501);
+        app(CmsEquipmentSyncService::class)->run();
+        $this->assertSame(501, (int) $this->contract("CTR-{$this->uid}")->organization_id);
+
+        $this->fakeCmsWithHospital([$this->row()], null);
+        app(CmsEquipmentSyncService::class)->run(full: true);
+        $this->assertSame(501, (int) $this->contract("CTR-{$this->uid}")->organization_id);
+
+        $this->fakeCmsWithHospital([$this->row()], 777);
+        app(CmsEquipmentSyncService::class)->run(full: true);
+        $this->assertSame(501, (int) $this->contract("CTR-{$this->uid}")->organization_id);
     }
 
     public function test_an_empty_full_read_deactivates_nothing(): void
@@ -247,7 +325,7 @@ class CmsEquipmentSyncTest extends TestCase
         $result = app(CmsEquipmentSyncService::class)->run(full: true);
 
         $this->assertSame(0, $result['summary']['deactivated']);
-        $this->assertEquals(1, $this->machine()->cms_contract_active);
+        $this->assertEquals(1, $this->contract("CTR-{$this->uid}")->cms_active);
     }
 
     /**

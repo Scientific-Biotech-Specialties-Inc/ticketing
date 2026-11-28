@@ -682,6 +682,8 @@ services:
       REVERB_HOST: messaging-reverb
       REVERB_PORT: 6002
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
       MAIL_MAILER: smtp
       MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
       MAIL_PORT: ${MAIL_PORT:-587}

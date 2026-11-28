@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { downloadAttachment } from '@/utils/attachmentFiles';
 import { useLocation } from 'react-router-dom';
 import { useAuth, checkIsServiceManager, checkIsItManager } from '@/context/AuthContext';
@@ -564,6 +565,7 @@ export default function MessagingPage() {
             ticket_id: e.ticket_id,
             sender_id: e.sender_id,
             sender_name: e.sender_name,
+            sender_email: e.sender_email,
             sender_type: e.sender_type,
             event: e.event,
             joined_emp_id: e.joined_emp_id,
@@ -1372,7 +1374,7 @@ export default function MessagingPage() {
                         <div className={`flex ${isMine ? 'justify-end' : 'justify-start'} group/msg`}>
                           <div className="max-w-[75%] flex flex-col">
                           <div className={`text-[10px] text-slate-muted mb-0.5 px-1 flex items-center gap-1.5 flex-wrap ${isMine ? 'justify-end' : 'justify-start'}`}>
-                            <span className="font-semibold text-slate-700">{msg.sender_name}</span>
+                            <span className="font-semibold text-slate-700">{chatSenderLabel(msg)}</span>
                             {renderRoleBadge(msg)}
                           </div>
                           

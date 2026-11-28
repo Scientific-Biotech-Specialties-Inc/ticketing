@@ -36,15 +36,8 @@ class BranchCategoryController extends Controller
         $branches = DB::table('branches')
             ->where('is_active', true)
             ->orderBy('id')
-            ->get(['slug as id', 'name', 'code', 'region'])
+            ->get(['slug as id', 'name', 'code'])
             ->toArray();
-
-        array_unshift($branches, (object) [
-            'id' => 'system',
-            'name' => 'System-wide (Global)',
-            'code' => 'SYS',
-            'region' => 'All Regions',
-        ]);
 
         return response()->json(['branches' => $branches]);
     }

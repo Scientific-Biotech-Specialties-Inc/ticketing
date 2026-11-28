@@ -52,7 +52,6 @@ class TicketTimelineTest extends TestCase
                 'slug' => 'branch-931',
                 'name' => 'Branch 931',
                 'code' => 'B931',
-                'region' => 'East',
                 'is_active' => 1,
                 'created_at' => now(),
                 'updated_at' => now(),

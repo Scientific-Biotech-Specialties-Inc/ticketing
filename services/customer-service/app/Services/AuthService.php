@@ -52,7 +52,8 @@
 
             $credential = $client->credential;
 
-            if (!$credential) {
+            // A deactivated account gets the same generic reply, so the response never reveals it exists.
+            if (!$credential || self::isDeactivated($client)) {
                 return [
                     'success' => false,
                     'message' => 'Wrong username or password',
@@ -327,11 +328,17 @@
             EmployeeStatusChanged::dispatch($employee->refresh());
         }
 
+        /** clients.status = false marks an account a superadmin deactivated; null is treated as active. */
+        public static function isDeactivated(Client $client): bool
+        {
+            return $client->status === false;
+        }
+
         public function requestPasswordResetOtp($email)
         {
             $client = Client::where('email', $email)->first();
 
-            if (!$client) {
+            if (!$client || self::isDeactivated($client)) {
                 return [
                     'success' => true,
                     'message' => 'If the email exists, a reset code has been sent.',
@@ -419,6 +426,13 @@
             $client = Client::with('credential')->where('email', $email)->first();
             $employee = Employee::where('email', $email)->first();
 
+            if (!$employee && $client && self::isDeactivated($client)) {
+                return [
+                    'success' => false,
+                    'message' => 'Invalid or expired verification code.',
+                ];
+            }
+
             if ($employee && $employee->locked_until && $employee->locked_until->isFuture()) {
                 return [
                     'success' => false,
@@ -486,7 +500,7 @@
         {
             $client = Client::with('credential')->where('email', $email)->first();
 
-            if (!$client || !$client->credential) {
+            if (!$client || !$client->credential || self::isDeactivated($client)) {
                 return [
                     'success' => false,
                     'message' => 'Invalid or expired verification code.',

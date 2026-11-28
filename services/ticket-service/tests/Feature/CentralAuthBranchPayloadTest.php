@@ -60,7 +60,6 @@ class CentralAuthBranchPayloadTest extends TestCase
                         'id' => 1,
                         'name' => 'Cebu Testing Branch',
                         'code' => 'TEST_CEB',
-                        'region' => 'Visayas',
                         'address' => 'Test Cebu Blvd',
                         'is_active' => true,
                     ],
@@ -90,7 +89,6 @@ class CentralAuthBranchPayloadTest extends TestCase
             [
                 'slug' => 'test-ceb',
                 'name' => 'Cebu Testing Branch',
-                'region' => 'Visayas',
                 'address' => 'Test Cebu Blvd',
                 'is_active' => true,
                 'created_at' => now(),
@@ -119,7 +117,6 @@ class CentralAuthBranchPayloadTest extends TestCase
                 $table->id();
                 $table->string('name');
                 $table->string('code')->unique();
-                $table->string('region')->nullable();
                 $table->text('address')->nullable();
                 $table->boolean('is_active')->default(true);
                 $table->timestamps();
@@ -172,10 +169,13 @@ class CentralAuthBranchPayloadTest extends TestCase
         $response->assertStatus(200);
         $response->assertJsonStructure([
             'branches' => [
-                '*' => ['id', 'name', 'code', 'region', 'address', 'is_active'],
+                '*' => ['id', 'name', 'code', 'address', 'is_active'],
             ],
             'count',
         ]);
+        foreach ($response->json('branches') as $branch) {
+            $this->assertArrayNotHasKey('region', $branch);
+        }
     }
 
     public function test_superadmin_branches_endpoint_accessible_by_superadmin(): void
@@ -365,7 +365,6 @@ class CentralAuthBranchPayloadTest extends TestCase
             [
                 'slug' => 'test-makati-branch',
                 'name' => 'Test Makati Branch',
-                'region' => 'NCR',
                 'is_active' => true,
                 'created_at' => now(),
                 'updated_at' => now(),

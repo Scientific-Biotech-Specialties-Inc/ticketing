@@ -14,6 +14,7 @@ class Message extends Model
         'sender_id',
         'sender_name',
         'sender_type', // 'customer', 'employee', 'cs'
+        'sender_email', // Customer messages only: the login that posted (a hospital has several)
         'sender_role', // Snapshot of sender role at time of send (e.g. 'Customer', 'Customer Support', 'Service Engineer')
         'message',
         'attachments', // Array of attachment metadata: [{ id, name, url, file_path, file_size, file_type, scan_status }]

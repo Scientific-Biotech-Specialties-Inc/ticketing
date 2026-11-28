@@ -7,6 +7,7 @@ use App\Events\MessageUpdated;
 use App\Events\MessageDeleted;
 use App\Models\Message;
 use App\Services\EscalationAccess;
+use App\Services\HospitalScope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -23,6 +24,45 @@ class MessageController extends Controller
     /**
      * Get parsed messaging configuration from MySQL ticket_configurations.
      */
+    protected function hospital(): HospitalScope
+    {
+        return app(HospitalScope::class);
+    }
+
+    /**
+     * Customer recipients of a chat message on an external ticket: the creator plus every account
+     * of the creator's hospital that has posted in this chat. Inactive accounts are skipped; the
+     * sender is removed later with the other recipients.
+     *
+     * @return array<int, array{id:int, type:string}>
+     */
+    protected function chatClientRecipients(int $ticketId, int $creatorId): array
+    {
+        $active = $this->hospital()->activeMemberIds($creatorId);
+
+        $ids = [$creatorId];
+        try {
+            $posters = Message::where('ticket_id', $ticketId)
+                ->where('sender_type', 'customer')
+                ->whereNotNull('sender_id')
+                ->get(['sender_id']);
+            foreach ($posters as $poster) {
+                $ids[] = (int) $poster->sender_id;
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Could not read chat posters for recipients: ' . $e->getMessage());
+        }
+
+        $recipients = [];
+        foreach (array_unique($ids) as $id) {
+            if ($id > 0 && in_array($id, $active, true)) {
+                $recipients[] = ['id' => $id, 'type' => 'client'];
+            }
+        }
+
+        return $recipients;
+    }
+
     protected function getMessagingConfig(): array
     {
         $defaultConfig = [
@@ -184,7 +224,7 @@ class MessageController extends Controller
             if ($isInternal) {
                 return response()->json(['message' => 'Customers cannot access internal ticket threads.'], 403);
             }
-            if (!empty($ticketRecord->created_by) && (int)$ticketRecord->created_by !== (int)$user->id) {
+            if (!empty($ticketRecord->created_by) && !$this->hospital()->sharesHospital((int)$user->id, (int)$ticketRecord->created_by)) {
                 return response()->json(['message' => 'You do not have access to this ticket thread.'], 403);
             }
         }
@@ -513,7 +553,7 @@ class MessageController extends Controller
             if ($isInternalTicket) {
                 return response()->json(['message' => 'Customers cannot access internal ticket threads.'], 403);
             }
-            if (!empty($ticketRecord->created_by) && (int)$ticketRecord->created_by !== (int)$user->id) {
+            if (!empty($ticketRecord->created_by) && !$this->hospital()->sharesHospital((int)$user->id, (int)$ticketRecord->created_by)) {
                 return response()->json(['message' => 'You do not have access to this ticket thread.'], 403);
             }
             $senderId = $user->id;
@@ -524,7 +564,7 @@ class MessageController extends Controller
             if ($isInternalTicket) {
                 return response()->json(['message' => 'Customers cannot access internal ticket threads.'], 403);
             }
-            if (!empty($ticketRecord->created_by) && (int)$ticketRecord->created_by !== (int)$user->id) {
+            if (!empty($ticketRecord->created_by) && !$this->hospital()->sharesHospital((int)$user->id, (int)$ticketRecord->created_by)) {
                 return response()->json(['message' => 'You do not have access to this ticket thread.'], 403);
             }
             $senderId = $user->id;
@@ -626,6 +666,9 @@ class MessageController extends Controller
             'sender_name' => $senderName,
             'sender_type' => $senderType,
             'sender_role' => $senderRole,
+            // Set from the authenticated account, never from the request, so a hospital colleague
+            // cannot post under another login's email.
+            'sender_email' => ($senderType === 'customer' && $user instanceof \App\Models\Client) ? ($user->email ?? null) : null,
             'message' => $rawMessage ? trim($rawMessage) : '',
             'attachments' => $processedAttachments,
             'is_internal' => (bool)$isInternalTicket,
@@ -670,7 +713,7 @@ class MessageController extends Controller
                 if (!empty($ticket->is_internal) && !empty($ticket->requested_by)) {
                     $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
                 } elseif (!empty($ticket->created_by)) {
-                    $recipients[] = ['id' => (int)$ticket->created_by, 'type' => 'client'];
+                    array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
                 }
 
                 // 2. Thread participant: Currently Assigned Employee(s) from MySQL at send-time
@@ -740,7 +783,7 @@ class MessageController extends Controller
                         if ($ticket->is_internal) {
                             $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
                         } else {
-                            $recipients[] = ['id' => (int)$ticket->created_by, 'type' => 'client'];
+                            array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
                         }
                     } elseif ($token === 'role_cs') {
                         $csIds = \Illuminate\Support\Facades\DB::connection('mysql')
@@ -801,7 +844,7 @@ class MessageController extends Controller
                     if ($ticket->is_internal) {
                         $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
                     } else {
-                        $recipients[] = ['id' => (int)$ticket->created_by, 'type' => 'client'];
+                        array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
                     }
                 }
 

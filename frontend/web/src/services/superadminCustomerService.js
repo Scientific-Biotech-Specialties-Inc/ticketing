@@ -37,3 +37,67 @@ export const createCustomerItem = async (payload) => {
   const response = await ticketClient.post('/superadmin/customers', payload);
   return response.data;
 };
+
+/** One page of hospitals (one row per hospital). Params: search, branch_id, page, per_page. */
+export const listDirectory = async (params = {}) => {
+  const clean = Object.fromEntries(
+    Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '' && v !== 'all')
+  );
+  const response = await ticketClient.get('/superadmin/customers/directory', { params: clean });
+  return {
+    rows: response.data?.data || [],
+    meta: response.data?.meta || { total: 0, page: 1, per_page: clean.per_page || 10 },
+  };
+};
+
+/** Drawer header for one hospital. */
+export const getOrganization = async (organizationId) => {
+  const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}`);
+  return response.data;
+};
+
+/** Every item of the hospital. Returns { data, directory_available }. */
+export const getOrganizationEquipment = async (organizationId) => {
+  const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}/equipment`);
+  return { data: response.data?.data || [], directoryAvailable: response.data?.directory_available !== false };
+};
+
+/** Contracts the hospital owns or that cover its items. */
+export const getOrganizationContracts = async (organizationId) => {
+  const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}/contracts`);
+  return response.data?.data || [];
+};
+
+/** Every login of the hospital with its ticket count. */
+export const getOrganizationUsers = async (organizationId) => {
+  const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}/users`);
+  return response.data?.data || [];
+};
+
+/** Create a manual contract. Body: organization_id, contract_code, branch_id, start_date, end_date, machine_ids. */
+export const createContract = async (payload) => {
+  const response = await ticketClient.post('/superadmin/contracts', payload);
+  return response.data;
+};
+
+/** Edit a manual contract (CMS contracts answer 409 cms_contract_read_only). */
+export const updateContract = async (contractId, payload) => {
+  const response = await ticketClient.patch(`/superadmin/contracts/${contractId}`, payload);
+  return response.data;
+};
+
+export const deleteContract = async (contractId) => {
+  await ticketClient.delete(`/superadmin/contracts/${contractId}`);
+};
+
+/** Replace the full set of items a manual contract covers. */
+export const setContractItems = async (contractId, machineIds) => {
+  const response = await ticketClient.put(`/superadmin/contracts/${contractId}/items`, { machine_ids: machineIds });
+  return response.data;
+};
+
+/** Deactivate (active=false) or reactivate one customer login. */
+export const setAccountStatus = async (clientId, active) => {
+  const response = await ticketClient.patch(`/superadmin/customers/accounts/${clientId}/status`, { active });
+  return response.data;
+};

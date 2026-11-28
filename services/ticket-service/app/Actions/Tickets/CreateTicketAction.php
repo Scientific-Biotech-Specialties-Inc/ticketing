@@ -80,6 +80,10 @@ class CreateTicketAction
             $ticketData = [
                 'ticket_number' => $ticketNumber,
                 'machine_ID' => !empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null,
+                // The machine's contract status at this moment, kept even if the contract changes later.
+                'contract_status_at_open' => app(\App\Services\ContractService::class)->statusForMachine(
+                    !empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null
+                ),
                 'problem_category_ID' => $validated['problem_category_ID'] ?? null,
                 'created_by' => $clientId,
                 'requested_by' => null,

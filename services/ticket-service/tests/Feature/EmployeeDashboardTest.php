@@ -50,7 +50,6 @@ class EmployeeDashboardTest extends TestCase
                 'slug' => 'branch-921',
                 'name' => 'Branch 921',
                 'code' => 'B921',
-                'region' => 'Central',
                 'is_active' => 1,
                 'created_at' => now(),
                 'updated_at' => now(),

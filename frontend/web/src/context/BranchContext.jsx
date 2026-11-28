@@ -13,7 +13,6 @@ export const GLOBAL_BRANCH = {
   slug: 'all',
   name: 'All Branches (Global Scope)',
   code: 'ALL',
-  region: 'Global',
   description: 'System-wide configuration and ticket scope across all physical facilities',
 };
 
@@ -177,7 +176,6 @@ export function BranchProvider({ children }) {
           id: authUser.branch_id || null,
           name: authUser.branch,
           code: authUser.branch_code || (authUser.branch || '').substring(0, 3).toUpperCase(),
-          region: 'Local',
         };
       }
     }

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { useNavigate } from 'react-router-dom';
 import {
   X,
@@ -43,6 +44,7 @@ import { getTicketMessages } from '@/services/messagingService';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useLiveTicket from '@/hooks/useLiveTicket';
+import ContractInfoCard from '@/components/ticket-modal/ContractInfoCard';
 
 const checkUserIsCS = (u) => {
   if (!u) return false;
@@ -363,7 +365,7 @@ export default function CustomerTicketDetailModal({
                   id: att.id || att.attachment_id || `msg-att-${m._id || m.id || 'm'}-${attIdx}`,
                   source: 'message',
                   is_from_message: true,
-                  sender_name: m.sender_name || (m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
+                  sender_name: chatSenderLabel(m, m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
                   sender_role: m.sender_role || (m.sender_type === 'customer' ? 'Customer' : 'Staff'),
                   created_at: att.created_at || m.created_at || m.timestamp,
                 });
@@ -775,6 +777,8 @@ export default function CustomerTicketDetailModal({
               department={effectiveTicket.department || null}
               dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date ? formatPHT(effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date) : null}
             />
+
+            <ContractInfoCard contract={effectiveTicket.contract} variant="customer" />
 
             {/* Hidden timeline container for test assertions and screen-reader accessibility */}
             <div className="sr-only" aria-hidden="true">
