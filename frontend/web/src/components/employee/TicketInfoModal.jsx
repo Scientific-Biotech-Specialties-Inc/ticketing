@@ -2,7 +2,8 @@ import { safeUrl } from '@/utils/safeUrl';
 import React, { useState, useEffect } from 'react';
 import { ShieldAlert, AlertTriangle, Clock, Bell, MessageCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { statusColors, priorityColors } from '@/constants/employeeTickets';
+import { statusColors } from '@/constants/employeeTickets';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import InternalNotesSection from '@/components/InternalNotesSection';
@@ -93,7 +94,7 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
           <div className="flex flex-wrap items-center gap-2 mt-2 pr-8">
             <span className="text-xs font-bold text-[#252578] bg-blue-50 px-3 py-1 rounded-full">{ticket.id}</span>
             <span className={`text-xs font-semibold px-3 py-1 rounded-full ${statusColors[ticket.status] ?? 'bg-gray-100 text-gray-700'}`}>{ticket.status}</span>
-            <span className={`text-xs font-semibold px-3 py-1 rounded-full ${priorityColors[ticket.priority] ?? 'bg-gray-100 text-gray-700'}`}>{ticket.priority}</span>
+            <PriorityBadge priority={ticket.priority} color={ticket.priority_color} />
             {ticket.escalated && (
               <span className="text-xs font-bold px-3 py-1 bg-orange-100 text-orange-800 rounded-full border border-orange-200">
                 Escalated

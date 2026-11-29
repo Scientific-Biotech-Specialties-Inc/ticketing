@@ -265,6 +265,7 @@ class EmployeeReassignmentService
                         ->value('ticket_status_ID') ?? 2;
                     $updateData['assigned_to'] = $newEmpId;
                     $updateData['ticket_status_ID'] = $inProgressId;
+                    $updateData['custom_status_id'] = null;
                     $updateData['in_progress_owner'] = 'employee';
                 } else {
                     $inProgressId = DB::table('ticket_statuses')
@@ -272,6 +273,7 @@ class EmployeeReassignmentService
                         ->value('ticket_status_ID') ?? 2;
                     $updateData['assigned_to'] = null;
                     $updateData['ticket_status_ID'] = $inProgressId;
+                    $updateData['custom_status_id'] = null;
                     $updateData['in_progress_owner'] = 'cs';
                 }
 
@@ -353,6 +355,8 @@ class EmployeeReassignmentService
                     ->update([
                         'assigned_to' => $targetEmpId,
                         'ticket_status_ID' => $inProgressId,
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
                         'in_progress_owner' => 'employee',
                         'updated_at' => now(),
                     ]);

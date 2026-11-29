@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { formatPHT } from './ticketModalUtils';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 
 /**
  * TicketTitleBlock component
@@ -9,6 +10,7 @@ import { formatPHT } from './ticketModalUtils';
 export default function TicketTitleBlock({
   title,
   priority,
+  priorityColor = null,
   status,
   department,
   category,
@@ -23,14 +25,6 @@ export default function TicketTitleBlock({
 }) {
   const [descExpanded, setDescExpanded] = useState(false);
 
-  const getPriorityBadgeClass = (pri) => {
-    const norm = String(pri || '').toLowerCase();
-    if (norm === 'critical') return 'bg-[#B42318] text-white';
-    if (norm === 'high') return 'bg-amber-600 text-white';
-    if (norm === 'medium') return 'bg-blue-600 text-white';
-    return 'bg-[#5A6178] text-white';
-  };
-
   return (
     <div className="space-y-2">
       {/* Title scaled proportionally to AssignModal standard */}
@@ -44,13 +38,11 @@ export default function TicketTitleBlock({
       {/* Badges row */}
       <div className="flex flex-wrap items-center gap-2">
         {priority && (
-          <span
-            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${getPriorityBadgeClass(
-              priority
-            )}`}
-          >
-            {priority}
-          </span>
+          <PriorityBadge
+            priority={priority}
+            color={priorityColor}
+            className="h-auto px-2.5 py-0.5 text-xs"
+          />
         )}
 
         {statusPill && (

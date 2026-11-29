@@ -37,7 +37,6 @@ class SuperAdminDashboardService
         array $filters = [],
         string $sortBy = 'total_tickets',
         string $sortDir = 'desc',
-        int $activityLimit = 15,
         bool $forceRefresh = false,
         ?string $branchFilter = null
     ): array {
@@ -52,8 +51,6 @@ class SuperAdminDashboardService
         $sortDir = strtolower(trim($sortDir));
         $sortDir = in_array($sortDir, ['asc', 'desc'], true) ? $sortDir : 'desc';
 
-        $activityLimit = min(50, max(1, $activityLimit));
-
         // Resolve date boundaries
         [$dateFrom, $dateTo, $presetName] = $this->resolveDateRange($filters);
 
@@ -67,7 +64,6 @@ class SuperAdminDashboardService
             'preset' => $presetName,
             'sort_by' => $sortBy,
             'sort_dir' => $sortDir,
-            'activity_limit' => $activityLimit,
             'branch' => $branch ? (int) $branch->id : 'all',
         ]));
 
@@ -81,7 +77,6 @@ class SuperAdminDashboardService
             $presetName,
             $sortBy,
             $sortDir,
-            $activityLimit,
             $branch
         ) {
             return $this->computeSystemDashboardData(
@@ -90,7 +85,6 @@ class SuperAdminDashboardService
                 $presetName,
                 $sortBy,
                 $sortDir,
-                $activityLimit,
                 $branch
             );
         });
@@ -105,7 +99,6 @@ class SuperAdminDashboardService
         string $presetName,
         string $sortBy,
         string $sortDir,
-        int $activityLimit,
         ?object $branch = null
     ): array {
         $now = Carbon::now();
@@ -239,9 +232,6 @@ class SuperAdminDashboardService
         // 4. Branch Comparisons
         $branchComparisons = $this->getBranchComparisons($dateFrom, $dateTo, $sortBy, $sortDir, $csat['ticket_ratings']);
 
-        // 5. Recent Activity Feed from ticket_audit_logs
-        $recentActivity = $this->getRecentActivity($activityLimit, $branch);
-
         return [
             'summary' => [
                 'total_tickets' => (int) $totalTickets,
@@ -264,7 +254,6 @@ class SuperAdminDashboardService
                 'csat_response_rate' => $csatResponseRate,
             ],
             'branch_comparisons' => $branchComparisons,
-            'recent_activity' => $recentActivity,
             'meta' => [
                 'cached' => true,
                 'generated_at' => $now->toIso8601String(),
@@ -274,7 +263,6 @@ class SuperAdminDashboardService
                     'date_to' => $dateTo ? $dateTo->toDateString() : null,
                     'sort_by' => $sortBy,
                     'sort_dir' => $sortDir,
-                    'activity_limit' => $activityLimit,
                     'branch' => $branch ? (string) ($branch->slug ?? $branch->id) : 'all',
                 ],
                 'previous_period' => [
@@ -458,82 +446,6 @@ class SuperAdminDashboardService
         });
 
         return $results;
-    }
-
-    /**
-     * Fetch recent activity feed from ticket_audit_logs.
-     */
-    public function getRecentActivity(int $limit = 15, ?object $branch = null): array
-    {
-        $records = DB::table('ticket_audit_logs as tal')
-            ->leftJoin('employees as e', function ($join) {
-                $join->on('e.emp_id', '=', 'tal.action_by_ID')
-                    ->whereIn('tal.actor_type', ['employee', 'superadmin', 'admin', 'cs', 'systemadministrator', 'itadmin']);
-            })
-            ->leftJoin('clients as c', function ($join) {
-                $join->on('c.id', '=', 'tal.action_by_ID')
-                    ->where('tal.actor_type', '=', 'customer');
-            })
-            ->leftJoin('tickets as t', 't.ticket_ID', '=', 'tal.ticket_ID')
-            ->leftJoin('branches as br', 'br.id', '=', 't.branch_id')
-            ->select(
-                'tal.log_ID as log_id',
-                'tal.ticket_ID as ticket_id',
-                't.ticket_number',
-                't.title as ticket_title',
-                'br.name as branch_name',
-                'tal.action_type',
-                'tal.event_type',
-                'tal.action_by_ID as actor_id',
-                'tal.actor_type',
-                'tal.actor_role',
-                'tal.details',
-                'tal.is_system',
-                'tal.is_internal',
-                'tal.created_at',
-                DB::raw("TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) as employee_name"),
-                'c.client_name as customer_name'
-            )
-            ->when($branch, function ($q) use ($branch) {
-                $q->where(function ($b) use ($branch) {
-                    $b->where('t.branch_id', (int) $branch->id)
-                        ->orWhere('t.branch_id', $branch->slug ?? (string) $branch->id);
-                });
-            })
-            ->orderByDesc('tal.created_at')
-            ->orderByDesc('tal.log_ID')
-            ->limit($limit)
-            ->get();
-
-        return $records->map(function ($row) {
-            $actorName = 'System';
-            if ((bool) $row->is_system || strtolower((string) $row->actor_type) === 'system') {
-                $actorName = 'System';
-            } elseif ($row->actor_type === 'customer' && !empty($row->customer_name)) {
-                $actorName = $row->customer_name;
-            } elseif (!empty($row->employee_name)) {
-                $actorName = $row->employee_name;
-            } elseif ($row->actor_id > 0) {
-                $actorName = 'User #' . $row->actor_id;
-            }
-
-            return [
-                'log_id' => (int) $row->log_id,
-                'ticket_id' => (int) $row->ticket_id,
-                'ticket_number' => $row->ticket_number,
-                'ticket_title' => $row->ticket_title,
-                'branch_name' => $row->branch_name,
-                'action_type' => $row->action_type,
-                'event_type' => $row->event_type ?: $row->action_type,
-                'actor_id' => (int) $row->actor_id,
-                'actor_name' => $actorName,
-                'actor_role' => $row->actor_role ?: $row->actor_type,
-                'details' => $row->details,
-                'is_system' => (bool) $row->is_system || strtolower((string) $row->actor_type) === 'system',
-                'is_internal' => (bool) $row->is_internal,
-                'created_at' => Carbon::parse($row->created_at)->toIso8601String(),
-            ];
-        })->values()->all();
     }
 
     /**

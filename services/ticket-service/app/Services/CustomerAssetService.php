@@ -165,8 +165,9 @@ class CustomerAssetService
             ->whereRaw('LOWER(category_name) = ?', [$name])
             ->where('is_active', true);
 
-        $id = (clone $base)->whereNull('branch_id')->value('problem_category_ID')
-            ?? $base->value('problem_category_ID');
+        // Prefer the system default row: it is always visible to every branch.
+        $id = (clone $base)->where('is_system_default', true)->orderBy('problem_category_ID')->value('problem_category_ID')
+            ?? $base->orderBy('problem_category_ID')->value('problem_category_ID');
 
         return $id !== null ? (int) $id : null;
     }

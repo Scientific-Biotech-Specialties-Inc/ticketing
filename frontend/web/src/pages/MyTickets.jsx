@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MoreVertical, Filter, RotateCcw, Trash2, Edit3, FileText, X, Plus, Search, Calendar, User, Tag, AlertCircle, CheckCircle2, MessageCircle } from 'lucide-react';
@@ -1342,9 +1343,7 @@ export default function MyTickets({ mode = 'all' }) {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
-                          <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                            {ticket.status}
-                          </Badge>
+                          <TicketStatusBadge ticket={ticket} />
                           {(hasFeedbackBeenSubmitted(ticket.id) || hasFeedbackBeenSubmitted(ticket.ticket_ID)) && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
                               ★ Rated

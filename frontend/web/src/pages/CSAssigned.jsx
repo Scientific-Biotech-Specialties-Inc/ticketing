@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, Loader2, Filter, RotateCcw, X, AlertTriangle, Clock, CheckCircle2, PauseCircle, HelpCircle, ArrowUpDown, Bell, UserCog } from 'lucide-react';
 import Pagination from '@/components/Pagination';
@@ -22,6 +23,7 @@ import { formatDisplayDate, parseUTCDate } from '@/utils/dateUtils';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
@@ -826,9 +828,7 @@ export default function CSAssigned() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority || 'Medium')}>
-                        {t.priority || 'Medium'}
-                      </Badge>
+                      <PriorityBadge priority={t.priority || 'Medium'} color={t.priority_color} />
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {t.category}
@@ -841,6 +841,10 @@ export default function CSAssigned() {
                           ? PROOF_REJECTED_LABEL
                           : holdRequestDisplayStatus(t, t.status === 'Reopen' ? 'Reopened' : t.status);
                         const reason = label === PROOF_REJECTED_LABEL ? (t.rejectionReason || t.rejection_reason) : '';
+                        // A custom status label wins over the plain status (pending requests still show).
+                        if (t.custom_status && label === (t.status === 'Reopen' ? 'Reopened' : t.status)) {
+                          return <TicketStatusBadge ticket={t} />;
+                        }
                         return (
                           <Badge
                             variant={getStatusBadgeVariant(label)}

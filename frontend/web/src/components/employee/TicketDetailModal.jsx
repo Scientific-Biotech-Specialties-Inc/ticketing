@@ -402,6 +402,7 @@ export default function TicketDetailModal({
         <TicketTitleBlock
           title={currentTicket.title}
           priority={currentTicket.priority || 'Low'}
+          priorityColor={currentTicket.priority_color}
           statusPill={canPerformTechnicianActions && !isAccepted ? 'Awaiting your acceptance' : null}
           hideStatusBadge={canPerformTechnicianActions && !isAccepted}
           subtitle={subtitle}

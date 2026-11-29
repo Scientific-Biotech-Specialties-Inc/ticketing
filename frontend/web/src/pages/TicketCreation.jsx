@@ -66,7 +66,9 @@ export default function TicketCreation() {
     machine_ID: incomingPrefill?.machine_ID || '',
     problem_category_ID: incomingPrefill?.problem_category_ID || '',
     description: incomingPrefill?.description || incomingPrefill?.conversationSummary || '',
-    priority_ID: 1, // default to Low (1)
+    // No priority selector on this form: leave priority unset so ticket-service applies
+    // the SuperAdmin's configured Baseline Priority.
+    priority_ID: '',
     origin: isFromAi ? 'ai_chatbot' : undefined,
     conversation_id: location.state?.conversationId || location.state?.conversation_id || location.state?.fromConversationId || undefined,
   });
@@ -215,12 +217,6 @@ export default function TicketCreation() {
       try {
         const data = await getTicketFormOptions({ forceRefresh: true });
         setOptions(data);
-        if (data.ticket_priorities?.length > 0) {
-          setFormData((prev) => ({
-            ...prev,
-            priority_ID: data.ticket_priorities[0].priority_ID,
-          }));
-        }
       } catch (err) {
         setError('Failed to load ticket configuration options. Please refresh the page.');
         console.error(err);
@@ -245,7 +241,7 @@ export default function TicketCreation() {
               machine_ID: draft.machine_ID || '',
               problem_category_ID: draft.problem_category_ID || '',
               description: draft.description || '',
-              priority_ID: draft.priority_ID || 1,
+              priority_ID: draft.priority_ID || '',
             }));
             if (draft.attachments && Array.isArray(draft.attachments)) {
               setExistingDraftAttachments(draft.attachments);
@@ -402,9 +398,11 @@ export default function TicketCreation() {
         machine_ID: formData.machine_ID ? Number(formData.machine_ID) : null,
         problem_category_ID: formData.problem_category_ID ? Number(formData.problem_category_ID) : null,
         description: formData.description || '',
-        priority_ID: formData.priority_ID ? Number(formData.priority_ID) : (options.ticket_priorities?.[0]?.priority_ID || 1),
         attachments: allDraftAttachments,
       };
+      if (formData.priority_ID) {
+        payload.priority_ID = Number(formData.priority_ID);
+      }
       if (draftId) {
         payload.id = draftId;
       }
@@ -619,7 +617,9 @@ export default function TicketCreation() {
       // Category and department are set by the server from the item (spec 0047 AC-5).
       payload.append('machine_ID', formData.machine_ID);
       payload.append('description', normalizedDesc);
-      payload.append('priority_ID', formData.priority_ID || options.ticket_priorities?.[0]?.priority_ID || 1);
+      if (formData.priority_ID) {
+        payload.append('priority_ID', formData.priority_ID);
+      }
       if (draftId) {
         payload.append('draft_id', draftId);
       }
@@ -661,7 +661,10 @@ export default function TicketCreation() {
         ticket_ID: newTicketId,
         title: finalTitle.trim(),
         description: normalizedDesc.trim(),
-        priority: options.ticket_priorities?.find(p => String(p.priority_ID || p.id) === String(formData.priority_ID))?.priority_name || 'Low',
+        priority: newTicket?.priority_name
+          || (typeof newTicket?.priority === 'string' ? newTicket.priority : newTicket?.priority?.priority_name)
+          || options.ticket_priorities?.find(p => String(p.priority_ID || p.id) === String(newTicket?.priority_ID ?? formData.priority_ID))?.priority_name
+          || 'Low',
         category: derivedCategoryName || 'General',
         equipment: selectedAsset?.name || 'Equipment',
         status: 'Open',
@@ -752,7 +755,7 @@ export default function TicketCreation() {
               type="button"
               onClick={() => {
                 setDraftId(null);
-                setFormData({ title: '', machine_ID: '', problem_category_ID: '', description: '', priority_ID: 1 });
+                setFormData({ title: '', machine_ID: '', problem_category_ID: '', description: '', priority_ID: '' });
                 setExistingDraftAttachments([]);
                 setFiles([]);
               }}

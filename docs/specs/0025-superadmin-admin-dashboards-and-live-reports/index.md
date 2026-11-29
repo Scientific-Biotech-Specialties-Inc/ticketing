@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-01
 **Status**: Implemented
+**Amended by**: [0055](../0055-superadmin-dashboard-chart-subset.md) for the `/superadmin/dashboard` composition (AC-12): the SuperAdmin page keeps its own view and shows four shared charts instead of mounting `AdminDashboard`.
 
 ## Summary
 

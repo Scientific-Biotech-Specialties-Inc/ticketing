@@ -59,8 +59,9 @@ class BranchCategoryController extends Controller
 
         $data = $request->validate([
             'category_name' => ['required', 'string', 'min:1', 'max:100', 'regex:/^[\pL\pN\s\-_.\/()&]+$/u'],
-            'description' => ['nullable', 'string', 'max:255'],
             'is_active' => ['nullable', 'boolean'],
+            'branch_ids' => ['sometimes', 'nullable', 'array'],
+            'branch_ids.*' => ['string', 'max:64'],
         ]);
 
         return $this->guard(function () use ($request, $branchId, $data) {
@@ -82,8 +83,9 @@ class BranchCategoryController extends Controller
 
         $data = $request->validate([
             'category_name' => ['sometimes', 'required', 'string', 'min:1', 'max:100', 'regex:/^[\pL\pN\s\-_.\/()&]+$/u'],
-            'description' => ['nullable', 'string', 'max:255'],
             'is_active' => ['nullable', 'boolean'],
+            'branch_ids' => ['sometimes', 'nullable', 'array'],
+            'branch_ids.*' => ['string', 'max:64'],
         ]);
 
         return $this->guard(function () use ($request, $branchId, $id, $data) {

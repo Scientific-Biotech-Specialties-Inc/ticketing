@@ -176,3 +176,59 @@ describe('Ticketing Access: confirm before turning a department off (spec 0045)'
     expect(screen.getByText('TKT-7')).toBeInTheDocument();
   });
 });
+
+describe('Ticketing Access: toggling a ticketing employee off keeps them visible as Requestor', () => {
+  beforeEach(() => {
+    Object.values(svc).forEach((fn) => fn.mockReset());
+    toast.success.mockReset();
+    toast.error.mockReset();
+    svc.getTicketingDepartments.mockResolvedValue(after);
+  });
+
+  it('keeps the employee row visible with switch off and Requestor status during background refresh', async () => {
+    const initialRow = {
+      emp_id: 42,
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+      department: 'Finance',
+      branch: 'Main Branch',
+      ticketing_role: 'Technician',
+      is_ticketing_employee: true,
+      designation_status: 'designated',
+    };
+    const updatedRow = {
+      ...initialRow,
+      is_ticketing_employee: false,
+      designation_status: 'requestor',
+    };
+
+    let resolveRefresh;
+    svc.getTicketingEmployees
+      .mockResolvedValueOnce({ data: [initialRow], total: 1, last_page: 1, pending_count: 0 })
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveRefresh = resolve; })
+      );
+    svc.setTicketingEmployee.mockResolvedValue(updatedRow);
+
+    render(<TicketingAccessPanel isSuperAdmin />);
+
+    const empSwitch = await screen.findByRole('switch', { name: /ada lovelace is a ticketing employee/i });
+    expect(empSwitch).toBeChecked();
+
+    fireEvent.click(empSwitch);
+
+    await waitFor(() => expect(svc.setTicketingEmployee).toHaveBeenCalledWith(42, false));
+
+    // Even before the background refresh finishes, the row remains visible with its switch off and Requestor badge.
+    const row = screen.getByText('Ada Lovelace').closest('tr');
+    expect(row).not.toBeNull();
+    expect(within(row).getByRole('switch', { name: /ada lovelace is a ticketing employee/i })).not.toBeChecked();
+    expect(within(row).getByText('Requestor')).toBeInTheDocument();
+
+    resolveRefresh?.({ data: [updatedRow], total: 1, last_page: 1, pending_count: 0 });
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: /ada lovelace is a ticketing employee/i })).not.toBeChecked()
+    );
+    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();
+  });
+});

@@ -18,6 +18,7 @@ import {
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
@@ -556,9 +557,7 @@ export default function ITManagerTickets() {
 
                     {/* Priority */}
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority)} size="sm">
-                        {t.priority}
-                      </Badge>
+                      <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" />
                     </TableCell>
 
                     {/* Status */}

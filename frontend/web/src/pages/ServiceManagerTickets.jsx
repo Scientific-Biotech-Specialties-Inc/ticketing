@@ -15,6 +15,7 @@ import {
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
@@ -419,9 +420,7 @@ export default function ServiceManagerTickets() {
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority)} className="text-[10px]">
-                        {t.priority}
-                      </Badge>
+                      <PriorityBadge priority={t.priority} color={t.priority_color} className="text-[10px]" />
                     </TableCell>
 
                     <TableCell>

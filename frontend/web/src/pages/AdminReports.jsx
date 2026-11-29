@@ -106,70 +106,6 @@ const BRANCH_BREAKDOWN_HEADERS = [
 
 const PAGE_SIZE = 25;
 
-function buildSummaryKpis(reportType, summary) {
-  if (!summary || typeof summary !== 'object') return [];
-  const items = [];
-  const add = (label, value, tone = 'default') => {
-    if (value !== undefined && value !== null && value !== '') {
-      items.push({ label, value, tone });
-    }
-  };
-
-  if (reportType === 'branch_performance') {
-    add('Branches', summary.total_branches);
-    add('Total Tickets', summary.total_tickets);
-    add('Open', summary.open_tickets);
-    add('Unassigned', summary.unassigned_tickets, Number(summary.unassigned_tickets) > 0 ? 'warn' : 'default');
-    if (summary.compliance_rate !== undefined && summary.compliance_rate !== null) {
-      add('SLA Compliance', `${summary.compliance_rate}%`, Number(summary.compliance_rate) < 85 ? 'danger' : 'success');
-    }
-    return items;
-  }
-
-  if (reportType === 'sla_compliance') {
-    add('Evaluated', summary.total_tickets);
-    add('SLA Met', summary.sla_met, 'success');
-    add('SLA Breached', summary.sla_breached, Number(summary.sla_breached) > 0 ? 'danger' : 'default');
-    if (summary.compliance_rate !== undefined && summary.compliance_rate !== null) {
-      add('Compliance Rate', `${summary.compliance_rate}%`, Number(summary.compliance_rate) < 85 ? 'danger' : 'success');
-    }
-    return items;
-  }
-
-  if (reportType === 'department_performance') {
-    add('Departments', summary.total_departments);
-    add('Total Tickets', summary.total_tickets);
-    add('Resolved', summary.resolved_tickets, 'success');
-    return items;
-  }
-
-  if (reportType === 'employee_performance') {
-    add('Employees', summary.total_employees);
-    add('Pending', summary.pending_count);
-    add('Assigned', summary.tickets_assigned);
-    add('Resolved', summary.tickets_resolved, 'success');
-    return items;
-  }
-
-  if (reportType === 'csat_satisfaction') {
-    add('Total Tickets', summary.total_tickets);
-    add('Rated Tickets', summary.rated_tickets, 'success');
-    return items;
-  }
-
-  // ticket_volume & fallback
-  add('Total Tickets', summary.total_tickets);
-  add('Open', summary.open_tickets);
-  add('Unassigned', summary.unassigned_tickets, Number(summary.unassigned_tickets) > 0 ? 'warn' : 'default');
-  add('Resolved', summary.resolved_tickets, 'success');
-  if (summary.compliance_rate !== undefined && summary.compliance_rate !== null) {
-    add('SLA Compliance', `${summary.compliance_rate}%`, Number(summary.compliance_rate) < 85 ? 'danger' : 'success');
-  } else {
-    add('SLA Breached', summary.sla_breached, Number(summary.sla_breached) > 0 ? 'danger' : 'default');
-  }
-  return items;
-}
-
 export default function AdminReports() {
   const { selectedBranch, selectedBranchId, isSuperAdmin, branches = [], setSelectedBranchId } = useBranch();
   const branchName = selectedBranch?.name || (isSuperAdmin ? 'All Branches' : 'Main Branch');
@@ -191,7 +127,6 @@ export default function AdminReports() {
   // ─── Preview Display State ────────────────────────────────────────────────
   const [previewData, setPreviewData] = useState([]);
   const [previewHeaders, setPreviewHeaders] = useState(REPORT_TYPES[0].headers);
-  const [previewSummary, setPreviewSummary] = useState(null);
   const [branchBreakdown, setBranchBreakdown] = useState([]);
   const [viewMode, setViewMode] = useState('details');
   const [currentPage, setCurrentPage] = useState(1);
@@ -310,7 +245,6 @@ export default function AdminReports() {
 
       setPreviewHeaders(headers);
       setPreviewData(rows);
-      setPreviewSummary(res?.summary || null);
       setBranchBreakdown(breakdown);
       setViewMode(isSuperAdmin && !selectedBranchId && breakdown.length > 1 ? 'summary' : 'details');
       setCurrentPage(1);
@@ -329,7 +263,6 @@ export default function AdminReports() {
           'Failed to retrieve and compile live report data. Please check your connection or try again.'
       );
       setPreviewData([]);
-      setPreviewSummary(null);
       setBranchBreakdown([]);
     } finally {
       if (!isStale()) {
@@ -679,76 +612,45 @@ export default function AdminReports() {
           </div>
         )}
 
-        {/* KPI Summary Strip & View Mode Toggle */}
-        {!isGenerating && previewData && previewData.length > 0 && (() => {
-          const kpiCards = buildSummaryKpis(selectedReportType, previewSummary);
-          const hasBreakdown = branchBreakdown.length > 0;
-          if (kpiCards.length === 0 && !hasBreakdown) return null;
-          const toneClass = {
-            default: 'text-foreground',
-            success: 'text-emerald-700',
-            warn: 'text-amber-700',
-            danger: 'text-rose-700',
-          };
-          return (
-            <div className="space-y-3">
-              {kpiCards.length > 0 && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5" data-testid="report-kpi-strip">
-                  {kpiCards.map((item) => (
-                    <div
-                      key={item.label}
-                      className="rounded-lg border border-border/80 bg-muted/20 px-3.5 py-2.5"
-                    >
-                      <p className="text-[11px] font-medium text-muted-foreground">{item.label}</p>
-                      <p className={`text-lg font-bold tracking-tight mt-0.5 ${toneClass[item.tone] || 'text-foreground'}`}>
-                        {item.value}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {hasBreakdown && (
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="inline-flex rounded-lg border border-border bg-muted/30 p-0.5" role="tablist" aria-label="Report preview view">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={viewMode === 'summary'}
-                      onClick={() => {
-                        setViewMode('summary');
-                        setCurrentPage(1);
-                      }}
-                      className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                        viewMode === 'summary'
-                          ? 'bg-card text-primary shadow-xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      Summary by Branch ({branchBreakdown.length})
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={viewMode === 'details'}
-                      onClick={() => {
-                        setViewMode('details');
-                        setCurrentPage(1);
-                      }}
-                      className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                        viewMode === 'details'
-                          ? 'bg-card text-primary shadow-xs'
-                          : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      Detailed Records ({previewData.length})
-                    </button>
-                  </div>
-                </div>
-              )}
+        {/* View Mode Toggle */}
+        {!isGenerating && previewData && previewData.length > 0 && branchBreakdown.length > 0 && (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="inline-flex rounded-lg border border-border bg-muted/30 p-0.5" role="tablist" aria-label="Report preview view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'summary'}
+                onClick={() => {
+                  setViewMode('summary');
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  viewMode === 'summary'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Summary by Branch ({branchBreakdown.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'details'}
+                onClick={() => {
+                  setViewMode('details');
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  viewMode === 'details'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Detailed Records ({previewData.length})
+              </button>
             </div>
-          );
-        })()}
+          </div>
+        )}
 
         {/* Data Table Preview */}
         {isGenerating ? (

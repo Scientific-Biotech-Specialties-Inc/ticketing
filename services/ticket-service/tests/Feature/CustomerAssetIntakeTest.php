@@ -47,11 +47,11 @@ class CustomerAssetIntakeTest extends TestCase
     private function category(string $name): int
     {
         DB::table('problem_categories')->updateOrInsert(
-            ['category_name' => $name, 'branch_id' => null],
+            ['category_name' => $name],
             ['is_active' => 1, 'updated_at' => now()]
         );
 
-        return (int) DB::table('problem_categories')->where('category_name', $name)->whereNull('branch_id')->value('problem_category_ID');
+        return (int) DB::table('problem_categories')->where('category_name', $name)->value('problem_category_ID');
     }
 
     private function client(): Client

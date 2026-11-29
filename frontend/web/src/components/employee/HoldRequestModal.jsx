@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { PauseCircle, AlertCircle } from 'lucide-react';
 import { FormModal } from '@/components/ui/form-modal';
 import { requestHoldTicket } from '@/services/ticketService';
+import CustomStatusSelect from '@/components/CustomStatusSelect';
+import { ticketMatrixState } from '@/services/customStatusService';
 
 export const HOLD_REMARKS_MIN = 3;
 export const HOLD_REMARKS_MAX = 250;
@@ -15,11 +17,13 @@ export default function HoldRequestModal({ isOpen, ticket, onClose, onSubmitted 
   const [remarks, setRemarks] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [customStatusId, setCustomStatusId] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setRemarks('');
       setError('');
+      setCustomStatusId('');
     }
   }, [isOpen]);
 
@@ -40,7 +44,7 @@ export default function HoldRequestModal({ isOpen, ticket, onClose, onSubmitted 
     setError('');
     try {
       const numericId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
-      const result = await requestHoldTicket(numericId, trimmed);
+      const result = await requestHoldTicket(numericId, trimmed, customStatusId || null);
       onSubmitted?.(result?.hold_request ?? null);
     } catch (err) {
       setError(err?.response?.data?.message || 'Failed to send the On Hold request. Please try again.');
@@ -73,6 +77,17 @@ export default function HoldRequestModal({ isOpen, ticket, onClose, onSubmitted 
             <span>{error}</span>
           </div>
         )}
+
+        {/* Optional custom On Hold status (e.g. Pending Parts), applied when CS approves. */}
+        <CustomStatusSelect
+          id="hold-request-status"
+          label="Requested status"
+          fromState={ticketMatrixState(ticket) || 'In Progress (Employee-owned)'}
+          baseState="on_hold"
+          value={customStatusId}
+          onChange={setCustomStatusId}
+          disabled={isSubmitting}
+        />
 
         <div>
           <label htmlFor="hold-request-remarks" className="block text-xs font-semibold text-muted-foreground mb-2">

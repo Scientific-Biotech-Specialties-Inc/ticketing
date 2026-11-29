@@ -406,6 +406,20 @@ class AuditTimelineService
                 return 'Ticket cancelled';
             case 'status_change':
                 return 'Status changed';
+            case 'custom_status_change':
+                // Names were stored at write time, so renames and archives do not rewrite history.
+                $from = $details['from_label'] ?? null;
+                $to = $details['to_label'] ?? null;
+                if ($from && $to) {
+                    return "Status changed from {$from} to {$to}" . ($reason ? " ({$reason})" : '');
+                }
+                return 'Status changed' . ($to ? " to {$to}" : '');
+            case 'hold':
+                $label = $details['to_label'] ?? null;
+                $note = $details['custom_status_note'] ?? null;
+                return ($label ? "Put on hold as {$label}" : 'Put on hold')
+                    . ($reason ? ": {$reason}" : '')
+                    . ($note ? " ({$note})" : '');
             default:
                 return ucfirst(str_replace('_', ' ', $eventType));
         }

@@ -37,7 +37,7 @@ class TicketBranchAssignmentTest extends TestCase
         DB::table('ticket_statuses')->updateOrInsert(['ticket_status_ID' => 1], ['status_name' => 'Open']);
         DB::table('ticket_types')->updateOrInsert(['ticket_type_ID' => 2], ['type_name' => 'External', 'created_at' => now(), 'updated_at' => now()]);
         DB::table('problem_categories')->updateOrInsert(
-            ['category_name' => 'Software', 'branch_id' => null],
+            ['category_name' => 'Software'],
             ['is_active' => 1, 'updated_at' => now()]
         );
 

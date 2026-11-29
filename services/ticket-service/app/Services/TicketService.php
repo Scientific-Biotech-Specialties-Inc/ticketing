@@ -120,6 +120,7 @@ class TicketService
                 DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 'e.department',
                 't.created_at',
                 'c.client_name',
@@ -139,6 +140,7 @@ class TicketService
                 't.hold_reason',
                 't.escalation_reason'
             )
+            ->tap(fn ($q) => CustomStatusLabel::joinOnto($q))
             ->where('t.ticket_ID', $ticketId)
             ->first();
 
@@ -176,7 +178,9 @@ class TicketService
             'title' => $row->title,
             'category' => $row->category_name,
             'status' => $row->status_name,
+            'custom_status' => CustomStatusLabel::fromJoinedRow($row),
             'priority' => $row->priority_name,
+            'priority_color' => $row->priority_color ?? null,
             'department' => $row->department,
             'equipment' => $row->machine_name
                 ? $row->machine_name . ' - ' . $row->serial_number
@@ -208,7 +212,7 @@ class TicketService
      */
     public function getFormOptions(): array
     {
-        return \Illuminate\Support\Facades\Cache::remember('ticket_form_options_cache_v2', 3600, function () {
+        return \Illuminate\Support\Facades\Cache::remember(TicketCacheService::FORM_OPTIONS_KEY, 3600, function () {
             $machines = DB::table('machines')
                 ->select('machine_ID', 'machine_name', 'serial_number')
                 ->orderBy('machine_name')
@@ -220,13 +224,21 @@ class TicketService
                 ->orderBy('category_name')
                 ->get();
 
+            // Branch visibility per category (empty array = every branch). The intake forms filter
+            // on this; ticket create re-checks it on the server.
+            $branchIds = app(CategoryVisibilityService::class)->branchIdsFor($problemCategories->pluck('problem_category_ID')->all());
+            $problemCategories = $problemCategories->map(function ($row) use ($branchIds) {
+                $row->branch_ids = $branchIds[(int) $row->problem_category_ID] ?? [];
+                return $row;
+            });
+
             $ticketTypes = DB::table('ticket_types')
                 ->select('ticket_type_ID', 'type_name')
                 ->orderBy('type_name')
                 ->get();
 
             $priorities = DB::table('ticket_priorities')
-                ->select('priority_ID', 'priority_name')
+                ->select('priority_ID', 'priority_name', 'color_code')
                 ->orderBy('priority_ID')
                 ->get();
 
@@ -248,10 +260,13 @@ class TicketService
                     'value' => $row->problem_category_ID,
                     'label' => $row->category_name,
                     'track' => app(CategoryTrack::class)->forName((string) $row->category_name),
+                    'branch_ids' => $row->branch_ids,
                 ])->values()->all(),
+                'default_branch_id' => app(TicketBranchResolver::class)->toSlug(config('services.tickets.default_branch')),
                 'priority_options' => $priorities->map(fn ($row) => [
                     'value' => $row->priority_ID,
                     'label' => $row->priority_name,
+                    'color' => $row->color_code,
                 ])->values()->all(),
                 'ticket_type_options' => $ticketTypes->map(fn ($row) => [
                     'value' => $row->ticket_type_ID,
@@ -286,11 +301,23 @@ class TicketService
 
         $externalTypeId = DB::table('ticket_types')->where('type_name', 'External')->value('ticket_type_ID') ?? 2;
 
+        // Every ticket gets a branch (request, then equipment, then the default), so branch staff see it.
+        // Resolved before the number so the branch code segment and the visibility check use it.
+        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
+            $validated['branch_id'] ?? null,
+            $validated['machine_ID'] ?? null
+        );
+        app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
+
         // Spec 0043 (AC-7): the department segment is the department's own code.
         $deptCodeParam = $departmentId
             ? (DB::table('departments')->where('id', $departmentId)->value('code') ?: null)
             : null;
-        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber($deptCodeParam);
+        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
+            $deptCodeParam,
+            null,
+            $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
+        );
 
         $defaults = TicketConfigurationService::getDefaultsConfig();
 
@@ -310,12 +337,6 @@ class TicketService
                 ->whereRaw('LOWER(status_name) = ?', [strtolower(trim($defaultStatusName))])
                 ->value('ticket_status_ID') ?: 1;
         }
-
-        // Every ticket gets a branch (request, then equipment, then the default), so branch staff see it.
-        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
-            $validated['branch_id'] ?? null,
-            $validated['machine_ID'] ?? null
-        );
 
         $ticketData = [
             'ticket_number' => $ticketNumber,
@@ -518,6 +539,27 @@ class TicketService
     }
 
     /**
+     * The 422 response used when a reclassification picks a category hidden from the ticket's branch,
+     * or null when the category is visible there.
+     */
+    protected function categoryVisibilityError(int $categoryId, ?string $branchSlug): ?array
+    {
+        if (app(CategoryVisibilityService::class)->visibleTo($categoryId, $branchSlug)) {
+            return null;
+        }
+
+        $message = CategoryVisibilityService::NOT_AVAILABLE_MESSAGE;
+
+        return [
+            'status' => 422,
+            'data' => [
+                'message' => $message,
+                'errors' => ['problem_category_ID' => [$message]],
+            ],
+        ];
+    }
+
+    /**
      * Create internal ticket submitted by an employee.
      */
     public function createInternalTicket(array $validated, $user, ?int $requestedDepartmentId = null): array
@@ -535,11 +577,24 @@ class TicketService
             $validated['branch_id'] = $this->requesterBranchSlug($empId);
         }
 
+        // Internal tickets: request, then equipment, then the requesting employee's branch, then the default.
+        // Resolved before the number so the branch code segment and the visibility check use it.
+        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
+            $validated['branch_id'] ?? null,
+            $validated['machine_ID'] ?? null,
+            $user->branch_id ?? $user->branch ?? null
+        );
+        app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
+
         // Spec 0043 (AC-7): use the requester department's own code.
         $deptCodeParam = !empty($user->department)
             ? (DB::table('departments')->whereRaw('LOWER(name) = ?', [strtolower(trim((string) $user->department))])->value('code') ?: null)
             : null;
-        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber($deptCodeParam);
+        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
+            $deptCodeParam,
+            null,
+            $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
+        );
 
         $defaults = TicketConfigurationService::getDefaultsConfig();
 
@@ -559,13 +614,6 @@ class TicketService
                 ->whereRaw('LOWER(status_name) = ?', [strtolower(trim($defaultStatusName))])
                 ->value('ticket_status_ID') ?: 1;
         }
-
-        // Internal tickets: request, then equipment, then the requesting employee's branch, then the default.
-        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
-            $validated['branch_id'] ?? null,
-            $validated['machine_ID'] ?? null,
-            $user->branch_id ?? $user->branch ?? null
-        );
 
         $ticketId = $this->ticketLimitService->createWithinLimit(
             $empId,
@@ -786,6 +834,7 @@ class TicketService
                 DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 't.created_at',
                 't.updated_at',
                 'm.machine_name',
@@ -820,6 +869,7 @@ class TicketService
                 't.escalation_reason',
                 't.contract_status_at_open'
             )
+            ->tap(fn ($q) => CustomStatusLabel::joinOnto($q))
             ->where('t.ticket_ID', $ticketId)
             ->first();
 
@@ -1452,11 +1502,13 @@ class TicketService
             ),
             'contract_status_at_open' => $isCustomer ? null : ($ticket->contract_status_at_open ?? null),
             'status' => $ticket->status_name,
+            'custom_status' => CustomStatusLabel::fromJoinedRow($ticket),
             'ticket_status_ID' => (int) $ticket->ticket_status_ID,
             'in_progress_owner' => $ticket->in_progress_owner,
             'state' => $this->stateMachine->resolveState($ticket),
             'allowed_transitions' => $this->stateMachine->getAllowedTransitions($this->stateMachine->resolveState($ticket)),
             'priority' => $ticket->priority_name,
+            'priority_color' => $ticket->priority_color ?? null,
             'date' => $createdAtIso,
             'lastUpdate' => $updatedAtIso,
             'created_at' => $createdAtIso,
@@ -1744,6 +1796,11 @@ class TicketService
                     ],
                 ];
             }
+        }
+
+        // A new category must be visible to the ticket's own branch (its stored branch_id).
+        if ($attemptsCategoryChange && ($visibilityError = $this->categoryVisibilityError((int) $validated['problem_category_ID'], $ticket->branch_id ?? null))) {
+            return $visibilityError;
         }
 
         // Spec 0043 (AC-20): nobody is assigned to a ticket that still needs classification.
@@ -2392,12 +2449,35 @@ class TicketService
     }
 
     /**
+     * Whether an On Hold based custom status can still be applied to this ticket: active, with the
+     * On Hold base, and allowed by the live matrix from the ticket's current state. Used when a
+     * hold request is approved, where an unavailable status falls back to plain On Hold.
+     */
+    protected function customHoldStillAvailable(object $ticket, int $customStatusId): bool
+    {
+        $row = app(CustomTicketStatusService::class)->findActive($customStatusId);
+        if (!$row || $row['base_state'] !== CustomStatusLabel::BASE_ON_HOLD) {
+            return false;
+        }
+        try {
+            $this->stateMachine->assertCustomAllowed($ticket, $this->stateMachine->resolveState($ticket), $customStatusId);
+            return true;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
      * Put an in-progress ticket on hold.
      *
      * Spec 0048 $options (used when CS approves an employee hold request):
      *   hold_request_id             the request being approved, closed in the hold transaction
      *   hold_request_note           the optional CS approval note
      *   skip_assignee_notify_emp_id the requester, who gets "Hold request approved" instead (AC-12)
+     *   custom_status_id            an On Hold based custom status to show instead of plain On Hold
+     *   custom_status_fallback      true when approving a hold request: if the requested status was
+     *                               archived or is no longer allowed, hold as plain On Hold and note
+     *                               "requested status no longer available" instead of refusing
      */
     public function holdTicket(int $ticketId, $user, ?string $reason = null, array $options = []): array
     {
@@ -2442,6 +2522,19 @@ class TicketService
             if (!empty($options['hold_request_id'])) {
                 $holdContext['hold_request_id'] = (int) $options['hold_request_id'];
                 $holdContext['hold_request_note'] = $options['hold_request_note'] ?? null;
+            }
+            if (!empty($options['custom_status_id'])) {
+                $customId = (int) $options['custom_status_id'];
+                if (!empty($options['custom_status_fallback'])) {
+                    $holdContext['custom_status_fallback'] = true;
+                    if (!$this->customHoldStillAvailable($ticket, $customId)) {
+                        $customId = 0;
+                        $holdContext['custom_status_note'] = 'requested status no longer available';
+                    }
+                }
+                if ($customId > 0) {
+                    $holdContext['custom_status_id'] = $customId;
+                }
             }
             $result = $this->stateMachine->applyTransition($ticketId, 'hold', $holdContext, $user);
 
@@ -2974,6 +3067,12 @@ class TicketService
         $newCategory = array_key_exists('problem_category_ID', $validated) && $validated['problem_category_ID'] !== null
             ? (int) $validated['problem_category_ID']
             : $oldCategory;
+
+        // A new category must be visible to the ticket's own branch (its stored branch_id).
+        if ($newCategory !== null && $newCategory !== $oldCategory
+            && ($visibilityError = $this->categoryVisibilityError($newCategory, $ticket->branch_id ?? null))) {
+            return $visibilityError;
+        }
 
         // Spec 0043 (AC-20): Service needs one of the customer's registered machines; Software clears it.
         $resolver = app(CategoryDepartmentResolver::class);

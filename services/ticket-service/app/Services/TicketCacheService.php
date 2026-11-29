@@ -8,6 +8,22 @@ use Illuminate\Support\Facades\Redis;
 
 class TicketCacheService
 {
+    /** Cache key for the intake form options (categories with their branch visibility). */
+    public const FORM_OPTIONS_KEY = 'ticket_form_options_cache_v3';
+
+    /**
+     * Drop the cached intake form options so a new or rescoped category shows on the next request.
+     * Never throws: a cache outage must not fail the category write that triggered it.
+     */
+    public function forgetFormOptions(): void
+    {
+        try {
+            Cache::forget(self::FORM_OPTIONS_KEY);
+        } catch (\Throwable $e) {
+            Log::warning('Form options cache invalidation failed: ' . $e->getMessage());
+        }
+    }
+
     /**
      * Clear all cached ticket statistics, dashboard feeds, and form options.
      *
@@ -22,7 +38,7 @@ class TicketCacheService
 
         try {
             Cache::forget('cs_dashboard_counts');
-            Cache::forget('ticket_form_options_cache_v2');
+            Cache::forget(self::FORM_OPTIONS_KEY);
 
             $redis = Redis::connection('cache');
             $prefix = config('cache.prefix') ?? 'laravel_cache';

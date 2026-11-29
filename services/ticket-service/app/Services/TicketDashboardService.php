@@ -130,6 +130,8 @@ class TicketDashboardService
                 ->leftJoin('employees as e_ta', 'e_ta.emp_id', '=', 'ta.employee_ID')
                 ->select(
                     't.ticket_ID',
+                    't.ticket_status_ID as cs_label_status_ID',
+                    't.custom_status_id',
                     't.ticket_number',
                     't.machine_ID',
                     't.title',
@@ -143,6 +145,7 @@ class TicketDashboardService
                     't.assigned_to',
                     DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                     'tp.priority_name',
+                    'tp.color_code as priority_color',
                     DB::raw("COALESCE(CONCAT(e.first_name, ' ', e.last_name), CONCAT(e_ta.first_name, ' ', e_ta.last_name)) as assigned_employee_name"),
                     't.created_by'
                 )
@@ -214,7 +217,9 @@ class TicketDashboardService
                     'category' => $row->category_name,
                     'equipment' => $row->machine_name . ' - ' . $row->serial_number,
                     'status' => $row->status_name,
+                    'custom_status' => CustomStatusLabel::forTicket((object) ['custom_status_id' => $row->custom_status_id ?? null, 'ticket_status_ID' => $row->cs_label_status_ID ?? 0]),
                     'priority' => $row->priority_name ?? 'Low',
+                    'priority_color' => $row->priority_color ?? null,
                     'date_created' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
                     'last_updated' => ($row->updated_at ?? $row->created_at) ? Carbon::parse($row->updated_at ?? $row->created_at)->toIso8601String() : null,
                     'created_at' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
@@ -273,7 +278,7 @@ class TicketDashboardService
             ->get();
 
         $priorities = DB::table('ticket_priorities')
-            ->select('priority_ID', 'priority_name')
+            ->select('priority_ID', 'priority_name', 'color_code')
             ->get();
 
         $employees = DB::table('employees')
@@ -358,6 +363,7 @@ class TicketDashboardService
                 ->where('ts.status_name', '!=', 'Discarded')
                 ->select(
                     't.ticket_ID',
+                    't.custom_status_id',
                     't.ticket_number',
                     't.title',
                     't.is_internal',
@@ -375,6 +381,7 @@ class TicketDashboardService
                     'm.serial_number',
                     'ts.status_name',
                     'tp.priority_name',
+                    'tp.color_code as priority_color',
                     't.created_at',
                     't.updated_at',
                     't.requested_by',
@@ -400,7 +407,9 @@ class TicketDashboardService
                             : ($row->client_email ?: null),
                         'equipment' => $row->machine_name . ' - ' . $row->serial_number,
                         'status' => $row->status_name,
+                        'custom_status' => CustomStatusLabel::forTicket($row),
                         'priority' => $row->priority_name,
+                        'priority_color' => $row->priority_color ?? null,
                         'sla' => $slaMetrics['status'],
                         'sla_status' => $slaMetrics['status'],
                         'slaStatus' => $slaMetrics['status'],
@@ -450,6 +459,8 @@ class TicketDashboardService
                 ->where('ts.status_name', '!=', 'Discarded')
                 ->select(
                     't.ticket_ID',
+                    't.custom_status_id',
+                    't.in_progress_owner',
                     't.ticket_number',
                     't.title',
                     't.description',
@@ -476,6 +487,7 @@ class TicketDashboardService
                     DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                     'ts.status_name',
                     'tp.priority_name',
+                    'tp.color_code as priority_color',
                     'e.department',
                     't.created_at',
                     't.updated_at',
@@ -754,7 +766,11 @@ class TicketDashboardService
                     'needs_classification' => $row->problem_category_ID === null,
                     'machine_ID' => $row->machine_ID !== null ? (int) $row->machine_ID : null,
                     'status' => $row->status_name,
+                    'custom_status' => CustomStatusLabel::forTicket($row),
+                    'ticket_status_ID' => (int) $row->ticket_status_ID,
+                    'in_progress_owner' => $row->in_progress_owner ?? null,
                     'priority' => $row->priority_name,
+                    'priority_color' => $row->priority_color ?? null,
                     'department' => $row->department,
                     'equipment' => $equipment,
                     'equipment_type' => $row->equipment_type ?: 'Medical Equipment',

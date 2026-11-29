@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, RotateCcw, Loader2, AlertTriangle, Clock, CheckCircle2, PauseCircle, ArrowUpDown } from 'lucide-react';
 import Pagination from '@/components/Pagination';
@@ -11,6 +12,7 @@ import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
@@ -80,7 +82,8 @@ const buildTicketSearchString = (t) => {
     getDisplayStatus(t) === 'Reopen' ? 'Reopened' : (getDisplayStatus(t) || '')
   );
   const reassignmentBadge = t.reassignmentRequested ? 'pending reassignment' : '';
-  const statusStr = `${rawStatus} ${displayStatus} ${reassignmentBadge}`;
+  const customStatusName = t.custom_status?.name ? String(t.custom_status.name) : '';
+  const statusStr = `${rawStatus} ${displayStatus} ${customStatusName} ${reassignmentBadge}`;
   const dept = String(t.department || '');
   const equip = String(t.equipment || t.machine_name || '');
   const facility = String(t.facility || '');
@@ -991,17 +994,19 @@ export default function CSIncoming() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority || 'Medium')}>
-                        {t.priority || 'Medium'}
-                      </Badge>
+                      <PriorityBadge priority={t.priority || 'Medium'} color={t.priority_color} />
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {t.category}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(getDisplayStatus(t))}>
-                        {getDisplayStatus(t) === 'Reopen' ? 'Reopened' : getDisplayStatus(t)}
-                      </Badge>
+                      {t.custom_status ? (
+                        <TicketStatusBadge ticket={t} />
+                      ) : (
+                        <Badge variant={getStatusBadgeVariant(getDisplayStatus(t))}>
+                          {getDisplayStatus(t) === 'Reopen' ? 'Reopened' : getDisplayStatus(t)}
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell>
                       <SlaStatusBadge ticket={t} showDueDate={false} />

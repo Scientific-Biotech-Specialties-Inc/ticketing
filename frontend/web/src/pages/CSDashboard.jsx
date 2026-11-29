@@ -34,6 +34,7 @@ import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
 import { DashboardHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton } from '@/components/ui/data-table';
@@ -646,9 +647,7 @@ export default function CSDashboard() {
                           <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>{holdRequestDisplayStatus(t)}</Badge>
                         </TableCell>
                         <TableCell>
-                          <Badge variant={t.priority === 'Critical' ? 'destructive' : t.priority === 'High' ? 'warning' : 'secondary'}>
-                            {t.priority}
-                          </Badge>
+                          <PriorityBadge priority={t.priority} color={t.priority_color} />
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                           {t.updated}

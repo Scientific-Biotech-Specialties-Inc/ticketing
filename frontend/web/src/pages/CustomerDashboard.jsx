@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { Link, useNavigate } from 'react-router-dom';
 import { Inbox, Clock, CheckCircle2, Archive, Bot, ArrowRight, MessageCircle, ChevronLeft, ChevronRight } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
@@ -509,9 +510,7 @@ export default function CustomerDashboard() {
                       )}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.status)}>
-                        {t.status}
-                      </Badge>
+                      <TicketStatusBadge ticket={t} />
                     </TableCell>
                   </TableRow>
                 ))}

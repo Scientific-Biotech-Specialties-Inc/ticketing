@@ -63,7 +63,7 @@ class TicketDraftService
             $draft->problem_category_ID = !empty($data['problem_category_ID']) ? (int) $data['problem_category_ID'] : null;
         }
         if (array_key_exists('priority_ID', $data)) {
-            $draft->priority_ID = !empty($data['priority_ID']) ? (int) $data['priority_ID'] : 1;
+            $draft->priority_ID = !empty($data['priority_ID']) ? (int) $data['priority_ID'] : null;
         }
         if (array_key_exists('attachments', $data)) {
             $draft->attachments = is_array($data['attachments']) ? $data['attachments'] : [];
@@ -132,7 +132,7 @@ class TicketDraftService
             'machine_ID' => $draft->machine_ID,
             'equipment_name' => $draft->equipment_name,
             'problem_category_ID' => $draft->problem_category_ID,
-            'priority_ID' => $draft->priority_ID ?? 1,
+            'priority_ID' => $draft->priority_ID,
             'attachments' => $draft->attachments ?? [],
             'created_at' => optional($draft->created_at)->toIso8601String(),
             'updated_at' => optional($draft->updated_at)->toIso8601String(),

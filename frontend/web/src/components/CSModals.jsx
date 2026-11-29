@@ -1,4 +1,8 @@
 import { safeUrl } from '@/utils/safeUrl';
+import CustomStatusSelect from '@/components/CustomStatusSelect';
+import TicketStatusPicker from '@/components/ticket-modal/TicketStatusPicker';
+import { customStatusBadgeStyle } from '@/utils/ticketStatusLabel';
+import { ticketMatrixState } from '@/services/customStatusService';
 import { attachmentUrl } from '@/utils/attachmentFiles';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { chatSenderLabel } from '@/utils/chatSender';
@@ -92,6 +96,7 @@ import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useLiveTicket from '@/hooks/useLiveTicket';
 import { priorityColors } from '@/constants/employeeTickets';
+import { getPriorityBadgeProps } from '@/utils/priorityColor';
 import { Button } from '@/components/ui/button';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -255,9 +260,11 @@ export function ConfirmDialog({ onConfirm, onCancel, isSaving = false, title = "
 /* ─────────────────────────────────────────────
    HOLD TICKET DIALOG
 ───────────────────────────────────────────── */
-export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false }) {
+export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false, ticketState = null }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
+  // An optional On Hold based custom status (e.g. Pending Parts); '' keeps plain On Hold.
+  const [customStatusId, setCustomStatusId] = useState('');
   useLockBodyScroll(isOpen);
 
   if (!isOpen) return null;
@@ -270,7 +277,7 @@ export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false 
       return;
     }
     setError('');
-    onConfirm(trimmed);
+    onConfirm(trimmed, customStatusId || null);
   };
 
   return (
@@ -293,6 +300,17 @@ export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false 
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {ticketState && (
+            <CustomStatusSelect
+              id="hold-status"
+              label="Status"
+              fromState={ticketState}
+              baseState="on_hold"
+              value={customStatusId}
+              onChange={setCustomStatusId}
+              disabled={isSaving}
+            />
+          )}
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1.5">
               Reason for Hold <span className="text-red-500">*</span>
@@ -524,13 +542,27 @@ export function ReclassifyConfirmModal({
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-gray-600">Priority</span>
             <div className="flex items-center gap-3">
-              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${priorityColors[oldPriority] ?? 'bg-gray-100 text-gray-700'}`}>
-                {oldPriority || '—'}
-              </span>
-              <span className="text-gray-400">➔</span>
-              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${priorityChanged ? (priorityColors[newPriority] ?? 'bg-blue-100 text-blue-800') + ' ring-2 ring-blue-400' : (priorityColors[newPriority] ?? 'bg-gray-100 text-gray-700')}`}>
-                {newPriority || '—'}
-              </span>
+              {(() => {
+                const oldP = getPriorityBadgeProps(oldPriority);
+                const newP = getPriorityBadgeProps(newPriority);
+                return (
+                  <>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-xs font-semibold ${oldP.className}`}
+                      style={oldP.style}
+                    >
+                      {oldPriority || '—'}
+                    </span>
+                    <span className="text-gray-400">➔</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-xs font-semibold ${newP.className} ${priorityChanged ? 'ring-2 ring-blue-400' : ''}`}
+                      style={newP.style}
+                    >
+                      {newPriority || '—'}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -830,6 +862,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const [currentCategory, setCurrentCategory] = useState(ticket?.category || '');
   const [currentPriority, setCurrentPriority] = useState(ticket?.priority || 'Low');
   const [currentStatus, setCurrentStatus] = useState(ticket?.status || 'Pending');
+  // Custom status label (e.g. Pending Parts) shown on top of the system status, or null.
+  const [currentCustomStatus, setCurrentCustomStatus] = useState(ticket?.custom_status || null);
   // The Transition Matrix only allows Escalated from these states (not On Hold, Pending
   // Evaluation, Reopened, Resolved, Closed, or an already Escalated ticket).
   const canEscalateFromStatus = ['Open', 'Pending Assignment', 'Assigned', 'In Progress'].includes(currentStatus);
@@ -934,6 +968,11 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   useEffect(() => {
     if (ticket?.status) setCurrentStatus(ticket.status);
   }, [ticket?.status]);
+
+  // Live label changes arrive with the ticket changed broadcast (custom_status on the ticket).
+  useEffect(() => {
+    setCurrentCustomStatus(ticket?.custom_status || null);
+  }, [ticket?.custom_status?.id, ticket?.custom_status?.name, ticket?.custom_status?.color_code, ticket?.status]);
 
   // Load available form options
   useEffect(() => {
@@ -1067,7 +1106,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     const list = ticket?.proofAttachments || ticket?.proofFiles || [];
     return Array.isArray(list) ? list.map((item, idx) => ({
       ...(typeof item === 'string' ? { name: item, url: item } : item),
-      id: item?.id || `proof-${idx}`,
+      id: item?.id || item?.attachment_id || item?.attachment_ID || `proof-${idx}`,
       source: 'proof',
       created_at: item?.created_at || item?.uploaded_at || ticket?.updated_at || ticket?.last_updated,
     })) : [];
@@ -1350,11 +1389,15 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   };
 
   // Hold & Resume Handlers
-  const handleConfirmHold = async (reason) => {
+  const handleConfirmHold = async (reason, customStatusId = null) => {
     setIsHolding(true);
     try {
       const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      await holdTicket(ticketId, reason);
+      const holdResult = await holdTicket(ticketId, reason, customStatusId);
+      // The server sends the label only when it applied one (custom_status: {id, name, color_code}).
+      const appliedLabel = holdResult?.custom_status || null;
+      ticket.custom_status = appliedLabel;
+      setCurrentCustomStatus(appliedLabel);
       const timestamp = new Date().toISOString();
       const holdTimelineEvent = {
         id: `hold-${Date.now()}`,
@@ -1375,6 +1418,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       const updated = {
         ...ticket,
         status: 'On Hold',
+        custom_status: appliedLabel,
         hold_reason: reason,
         timeline: [...ticket.timeline],
       };
@@ -1873,6 +1917,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         <TicketTitleBlock
           title={ticket.title}
           priority={currentPriority}
+          priorityColor={currentPriority === ticket.priority ? ticket.priority_color : null}
           department={ticket.department}
           category={currentCategory}
           dateFiled={ticket.date || ticket.date_created || ticket.created_at}
@@ -1880,6 +1925,16 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           pendingReassignment={Boolean(ticket.reassignmentRequested)}
           customBadges={
             <>
+              {currentCustomStatus && (
+                <span
+                  className="inline-flex items-center rounded-full border px-2 py-1 text-xs font-semibold"
+                  style={customStatusBadgeStyle(currentCustomStatus.color_code)}
+                  data-testid="ticket-custom-status-badge"
+                  title={`Works like ${currentStatus}`}
+                >
+                  {currentCustomStatus.name}
+                </span>
+              )}
               <ExpiredAtOpenBadge ticket={ticket} size="default" />
               {ticket.pending_hold_request ? (
                 <Badge variant={getStatusBadgeVariant('Pending On Hold')}>Pending On Hold</Badge>
@@ -1897,6 +1952,21 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
             isAssigned={isTicketAssigned}
           />
         </div>
+
+        {/* Status picker: plain base or an allowed custom status with the same base. */}
+        {!readOnly && (currentStatus === 'In Progress' || currentStatus === 'On Hold') && (
+          <TicketStatusPicker
+            ticket={{ ...ticket, status: currentStatus }}
+            currentCustomStatus={currentCustomStatus}
+            onChanged={(label) => {
+              setCurrentCustomStatus(label);
+              ticket.custom_status = label;
+              if (typeof onStatusUpdate === 'function') {
+                onStatusUpdate({ ...ticket, status: currentStatus, custom_status: label });
+              }
+            }}
+          />
+        )}
 
         {/* 3. SLA AlertBanner */}
         {isBreached && (
@@ -2105,7 +2175,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                       <AttachmentCard
                         key={file.id || idx}
                         file={file}
-                        onPreview={openProofPreview}
+                        onPreview={() => openProofPreview(file)}
                       />
                     ))}
                   </div>
@@ -2382,7 +2452,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                     <AttachmentCard
                       key={file.id || fIdx}
                       file={file}
-                      onPreview={setPreviewFile}
+                      onPreview={(previewArg) => (file.source === 'proof' ? openProofPreview(file) : setPreviewFile(previewArg))}
                     />
                   ))}
                 </div>
@@ -2432,6 +2502,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           onClose={() => setShowHoldModal(false)}
           onConfirm={handleConfirmHold}
           isSaving={isHolding}
+          ticketState={ticketMatrixState(ticket)}
         />
       )}
 

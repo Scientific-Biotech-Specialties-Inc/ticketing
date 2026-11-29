@@ -16,6 +16,7 @@ import {
   deleteContract,
   setContractItems,
 } from '@/services/superadminCustomerService';
+import { peekOrganizationSection } from '@/services/organizationDetailCache';
 import { contractStatusLabel, contractStatusVariant, formatContractDate } from '@/utils/contractStatus';
 
 const emptyForm = { contractCode: '', branchId: '', startDate: '', endDate: '' };
@@ -35,8 +36,9 @@ export function deleteContractMessage(contract) {
  */
 export default function ContractsTab({ organizationId, branches = [], reloadKey = 0, onChanged }) {
   const toast = useToast();
-  const [contracts, setContracts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const cachedContracts = peekOrganizationSection('contracts', organizationId);
+  const [contracts, setContracts] = useState(cachedContracts || []);
+  const [loading, setLoading] = useState(!cachedContracts);
   const [failed, setFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const [expanded, setExpanded] = useState({});
@@ -53,13 +55,28 @@ export default function ContractsTab({ organizationId, branches = [], reloadKey 
   const [equipment, setEquipment] = useState([]);
   const [equipmentLoading, setEquipmentLoading] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
+  // Client side branch filter over the loaded contracts: 'all', a branch slug, or 'none'.
+  const [branchFilter, setBranchFilter] = useState('all');
 
   const branchOptions = useMemo(
     () => (branches || []).filter((b) => b && b.is_active !== false && b.is_active !== 0).map((b) => ({ slug: String(b.slug || b.id), name: b.name })),
     [branches]
   );
 
+  const visibleContracts = useMemo(() => {
+    if (branchFilter === 'all') return contracts;
+    if (branchFilter === 'none') return contracts.filter((c) => !c.branch_id);
+    return contracts.filter((c) => String(c.branch_id || '') === branchFilter);
+  }, [contracts, branchFilter]);
+
   useEffect(() => {
+    const hit = peekOrganizationSection('contracts', organizationId);
+    if (hit) {
+      setContracts(hit);
+      setFailed(false);
+      setLoading(false);
+      return undefined;
+    }
     let cancelled = false;
     setLoading(true);
     setFailed(false);
@@ -235,7 +252,21 @@ export default function ContractsTab({ organizationId, branches = [], reloadKey 
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="relative">
+          <label htmlFor="contracts-branch-filter" className="sr-only">Filter contracts by branch</label>
+          <select
+            id="contracts-branch-filter"
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            className="h-8 appearance-none rounded-lg border border-slate-200 bg-white pl-2 pr-8 text-xs font-medium text-dark-slate outline-none focus:ring-2 focus:ring-accent cursor-pointer"
+          >
+            <option value="all">All branches</option>
+            {branchOptions.map((b) => <option key={b.slug} value={b.slug}>{b.name}</option>)}
+            <option value="none">No branch</option>
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        </div>
         <Button size="sm" onClick={openCreate} className="h-8 px-4 gap-2 text-xs">
           <Plus className="w-4 h-4" />
           Add Manual Contract
@@ -247,9 +278,14 @@ export default function ContractsTab({ organizationId, branches = [], reloadKey 
           <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
           <p className="text-sm text-muted-slate">No contracts yet.</p>
         </div>
+      ) : visibleContracts.length === 0 ? (
+        <div className="py-12 text-center">
+          <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+          <p className="text-sm text-muted-slate">No contracts for this branch.</p>
+        </div>
       ) : (
         <ul className="space-y-2">
-          {contracts.map((c) => {
+          {visibleContracts.map((c) => {
             const isCms = c.source === 'cms';
             const editable = !isCms && !c.shared_with_other_hospital;
             const open = !!expanded[c.id];

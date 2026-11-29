@@ -242,4 +242,41 @@ describe('PredictiveAnalytics Component Tests', () => {
     expect(issueValue.className).toContain('break-words');
     expect(issueValue.className).not.toContain('truncate');
   });
+
+  it('uses live volume_forecast entries for projected totals, peak, and underlying data when provided', () => {
+    const livePayload = {
+      predictive: {
+        status: 'success',
+        historical_basis: {
+          days_used: 45,
+          minimum_days_required: 14,
+          model: '7-day Weighted Moving Average with Day-of-Week Seasonality (Global)',
+        },
+        volume_forecast: [
+          { date: '2026-12-01', day_of_week: 'Tue', predicted_volume: 18, lower_bound: 14, upper_bound: 22 },
+          { date: '2026-12-02', day_of_week: 'Wed', predicted_volume: 27, lower_bound: 21, upper_bound: 33 },
+        ],
+        recurring_issues: { categories: [], machines: [] },
+      },
+      dashboard: {
+        trends: { labels: ['Nov 29', 'Nov 30'], new: [15, 19] },
+      },
+    };
+
+    render(
+      <PredictiveAnalytics
+        selectedPreset="Last 7 Days"
+        analyticsData={livePayload}
+        branch={{ id: 'all', name: 'All Branches' }}
+      />
+    );
+
+    expect(screen.getByText('All Branches')).toBeInTheDocument();
+    expect(screen.getByText('45')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-02 (Wed)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /view underlying data/i }));
+    expect(screen.getByText('14 – 22')).toBeInTheDocument();
+    expect(screen.getByText('21 – 33')).toBeInTheDocument();
+  });
 });

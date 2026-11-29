@@ -688,6 +688,7 @@ export default function CustomerTicketDetailModal({
         <TicketTitleBlock
           title={effectiveTicket.title}
           priority={effectiveTicket.priority}
+          priorityColor={effectiveTicket.priority_color}
           dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date}
           hideDateBadge={true}
           customBadges={

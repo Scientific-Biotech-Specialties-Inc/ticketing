@@ -192,6 +192,8 @@ class DepartmentRoutingService
                 'assigned_to' => $managerIds[0],
                 'assigned_department_id' => (int) $department->id,
                 'ticket_status_ID' => $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT),
+                // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                'custom_status_id' => null,
                 'in_progress_owner' => null,
                 'priority_ID' => $priorityChanged ? (int) $priorityId : $ticket->priority_ID,
                 'updated_at' => now(),
@@ -301,7 +303,7 @@ class DepartmentRoutingService
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->where('t.assigned_department_id', (int) $department->id)
             ->where('t.ticket_status_ID', $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT))
-            ->select('t.*', 'pc.category_name', 'tp.priority_name')
+            ->select('t.*', 'pc.category_name', 'tp.priority_name', 'tp.color_code as priority_color')
             ->distinct()
             ->orderBy('t.ticket_ID')
             ->get();
@@ -326,6 +328,7 @@ class DepartmentRoutingService
                 'title' => (string) $t->title,
                 'category' => $t->category_name,
                 'priority' => $t->priority_name,
+                'priority_color' => $t->priority_color ?? null,
                 'sla_label' => $this->assignments->slaLabel($t->created_at, $t),
                 'routed_by_id' => (int) $event->action_by_ID,
                 'routed_by' => $routers[(int) $event->action_by_ID] ?? 'Customer Service',
@@ -499,6 +502,8 @@ class DepartmentRoutingService
 
             DB::table('tickets')->where('ticket_ID', $ticketId)->update([
                 'ticket_status_ID' => $this->statusId('open', TicketStateMachine::STATUS_ID_OPEN),
+                // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                'custom_status_id' => null,
                 'assigned_to' => null,
                 'assigned_department_id' => null,
                 'in_progress_owner' => null,
@@ -589,6 +594,8 @@ class DepartmentRoutingService
 
                 DB::table('tickets')->where('ticket_ID', $ticketId)->update([
                     'ticket_status_ID' => $this->statusId('open', TicketStateMachine::STATUS_ID_OPEN),
+                    // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                    'custom_status_id' => null,
                     'assigned_to' => null,
                     'assigned_department_id' => null,
                     'in_progress_owner' => null,

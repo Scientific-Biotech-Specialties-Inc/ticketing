@@ -45,11 +45,14 @@ class TicketNumberGeneratorService
      * Generate the next unique ticket number based on active format configuration.
      * Guaranteed to be concurrency-safe via pessimistic row locking in a dedicated sequence table.
      *
-     * @param string|null $departmentCode Optional departmental or branch identifier
+     * Format: PREFIX[-BRANCHCODE][-DEPTCODE][-DATE]-SEQ. A segment whose value is missing is left out.
+     *
+     * @param string|null $departmentCode The ticket's department code (departments.code)
      * @param DateTimeInterface|null $date Reference creation date (defaults to now)
+     * @param string|null $branchCode The resolved branch's code (branches.code), used when includeBranchCode is on
      * @return string
      */
-    public function generateNextTicketNumber(?string $departmentCode = null, ?DateTimeInterface $date = null): string
+    public function generateNextTicketNumber(?string $departmentCode = null, ?DateTimeInterface $date = null, ?string $branchCode = null): string
     {
         $config = TicketConfigurationService::getNumberFormatConfig();
 
@@ -57,6 +60,9 @@ class TicketNumberGeneratorService
         if (empty($prefix)) {
             $prefix = 'TKT';
         }
+
+        $includeBranch = (bool) ($config['includeBranchCode'] ?? false);
+        $branch = $includeBranch ? $this->sanitizeSegment($branchCode) : null;
 
         $includeDept = (bool) ($config['includeDeptCode'] ?? false);
         $dept = null;
@@ -90,7 +96,8 @@ class TicketNumberGeneratorService
                 $dateSegment,
                 $digitLength,
                 $sequenceNumber,
-                $date
+                $date,
+                $branch
             );
 
             if (!DB::table('tickets')->where('ticket_number', $candidate)->exists()) {
@@ -121,9 +128,14 @@ class TicketNumberGeneratorService
         string $dateSegment,
         int $digitLength,
         int $sequence,
-        DateTimeInterface $date
+        DateTimeInterface $date,
+        ?string $branchCode = null
     ): string {
         $parts = [$prefix];
+
+        if (!empty($branchCode)) {
+            $parts[] = $branchCode;
+        }
 
         if (!empty($deptCode)) {
             $parts[] = $deptCode;
@@ -140,6 +152,28 @@ class TicketNumberGeneratorService
         $parts[] = str_pad((string) $sequence, $digitLength, '0', STR_PAD_LEFT);
 
         return implode('-', $parts);
+    }
+
+    /**
+     * The uppercase branches.code for a branch slug, or null when the branch has no code.
+     */
+    public function branchCodeFor(?string $branchSlug): ?string
+    {
+        if ($branchSlug === null || $branchSlug === '') {
+            return null;
+        }
+
+        $code = DB::table('branches')->where('slug', $branchSlug)->value('code');
+
+        return $this->sanitizeSegment($code);
+    }
+
+    /** Uppercase, strip anything but letters, digits, dash and underscore, cap at 16 chars; null when empty. */
+    private function sanitizeSegment(?string $value): ?string
+    {
+        $sanitized = strtoupper(preg_replace('/[^A-Za-z0-9_-]/', '', (string) $value) ?? '');
+
+        return $sanitized !== '' ? substr($sanitized, 0, 16) : null;
     }
 
     /**

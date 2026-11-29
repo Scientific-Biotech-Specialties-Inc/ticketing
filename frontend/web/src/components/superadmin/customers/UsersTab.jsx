@@ -8,6 +8,7 @@ import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@/components/ui/table';
 import { useToast } from '@/context/ToastContext';
 import { getOrganizationUsers, setAccountStatus } from '@/services/superadminCustomerService';
+import { peekOrganizationSection } from '@/services/organizationDetailCache';
 
 function formatDate(value) {
   if (!value) return '—';
@@ -27,14 +28,22 @@ export function deactivateMessage(user, users, hospitalName) {
 /** Every login of the hospital, with Deactivate or Reactivate behind a confirmation. */
 export default function UsersTab({ organizationId, organizationName, reloadKey = 0, onChanged }) {
   const toast = useToast();
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const cachedUsers = peekOrganizationSection('users', organizationId);
+  const [users, setUsers] = useState(cachedUsers || []);
+  const [loading, setLoading] = useState(!cachedUsers);
   const [failed, setFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const [pending, setPending] = useState(null); // { user, activate }
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    const hit = peekOrganizationSection('users', organizationId);
+    if (hit) {
+      setUsers(hit);
+      setFailed(false);
+      setLoading(false);
+      return undefined;
+    }
     let cancelled = false;
     setLoading(true);
     setFailed(false);

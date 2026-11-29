@@ -232,7 +232,6 @@ class SuperAdminDashboardTest extends TestCase
                         'csat_score',
                     ],
                 ],
-                'recent_activity',
                 'meta' => [
                     'cached',
                     'generated_at',

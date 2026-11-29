@@ -1,44 +1,25 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler,
-} from 'chart.js';
-import { Bar } from 'react-chartjs-2';
 import {
   Inbox,
   Layers,
   ShieldCheck,
   Clock,
   Smile,
-  Activity,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
   Search,
   RefreshCw,
   Building2,
-  TrendingUp,
   FileText,
-  Printer,
   Download,
   ChevronDown,
   FileSpreadsheet,
-  FileCode,
-  SlidersHorizontal,
   RotateCcw,
 } from 'lucide-react';
 
 import { PageHeader } from '@/components/ui/page-header';
-import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useEtlSyncStatus from '@/hooks/useEtlSyncStatus';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Button } from '@/components/ui/button';
@@ -47,7 +28,6 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
 import { Badge } from '@/components/ui/badge';
 import { InfoTooltip } from '@/components/ui/tooltip';
@@ -55,19 +35,34 @@ import DataSyncStatus from '@/components/superadmin/DataSyncStatus';
 import BranchScopeSelect from '@/components/superadmin/BranchScopeSelect';
 import DateRangeSegmented from '@/components/superadmin/DateRangeSegmented';
 import { useAuth } from '@/context/AuthContext';
-import { triggerPdfPrint, downloadPdfFromElement, exportAnalyticsToCsv, exportAnalyticsToExcel } from '@/utils/reportExportUtils';
+import {
+  exportSuperAdminDashboardPdf,
+  exportAdminDashboardPdf,
+  exportAnalyticsToExcel,
+  exportPredictiveToExcel,
+  PDF_EXPORT_ERROR,
+} from '@/utils/reportExportUtils';
+import { useToast } from '@/context/ToastContext';
 import {
   adaptSystemDashboard,
   METRIC_DEFINITIONS,
 } from '@/services/dashboardAnalyticsService';
-import { getSystemDashboard, getBranches } from '@/services/ticketService';
-import { formatRelativeTime, formatDisplayDate } from '@/utils/dateUtils';
+import {
+  getSystemDashboard,
+  getBranches,
+  getAdminDashboard,
+  getAdminPredictiveInsights,
+} from '@/services/ticketService';
+import OperationalChartsGrid from '@/components/admin/OperationalChartsGrid';
+import PredictiveAnalytics from './PredictiveAnalytics';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   readDashboardParams,
   writeDashboardParams,
   toDashboardApiParams,
   describeRange,
   previousPeriodLabel,
+  getRangeOption,
 } from '@/utils/dashboardRange';
 import {
   compareBranchesByHealth,
@@ -78,20 +73,12 @@ import {
 } from '@/utils/branchHealth';
 import { cn } from '@/lib/utils';
 
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler
-);
-
 const REFRESH_INTERVAL_MS = 60000;
 const UNAVAILABLE_MESSAGE = 'Data unavailable. This section could not be loaded.';
+
+// The organization level charts. Employee Performance and Workload are left out: across every branch they
+// become long technician lists, and both have their own pages under /superadmin/employees and /departments.
+const SUPERADMIN_CHART_SECTIONS = ['trends', 'sla', 'csat', 'recurring'];
 
 const DEFAULT_SORT = Object.freeze({ field: 'health', direction: 'asc' });
 
@@ -150,27 +137,61 @@ function TotalTicketsSubtitle({ data, range }) {
   return parts.reduce((acc, part, i) => (i === 0 ? [part] : [...acc, <span key={`sep-${i}`} aria-hidden="true"> · </span>, part]), []);
 }
 
-export default function SuperAdminDashboard() {
+class PredictiveErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error, errorInfo) {
+    console.error('PredictiveAnalytics error caught by ErrorBoundary:', error, errorInfo);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="bg-card rounded-xl border border-destructive/20 p-6 text-center space-y-3">
+          <p className="text-sm font-semibold text-destructive">Unable to load Predictive Analytics view.</p>
+          <Button variant="default" size="sm" onClick={() => this.setState({ hasError: false })}>
+            Retry Analytics View
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function SuperAdminDashboard({ initialTab = 'overview' }) {
   const { user } = useAuth() || {};
   const canChangeScope = isSuperAdminRole(user?.role);
 
   const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const activeTab =
+    tabParam === 'predictive'
+      ? 'predictive'
+      : tabParam === 'overview'
+      ? 'overview'
+      : initialTab === 'predictive'
+      ? 'predictive'
+      : 'overview';
   const range = useMemo(() => readDashboardParams(searchParams), [searchParams]);
   const { rangeId, from, to } = range;
   const selectedBranches = useMemo(() => (canChangeScope ? range.branches : []), [canChangeScope, range.branches]);
   const branchKey = selectedBranches.join(',');
+  const horizonDays = rangeId === '30d' || rangeId === '90d' ? 30 : 7;
 
   const [branchOptions, setBranchOptions] = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
   const [sort, setSort] = useState(DEFAULT_SORT);
-  const [selectedTicket, setSelectedTicket] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const toast = useToast();
 
   const { status: syncStatus, error: syncError, reload: reloadSyncStatus } = useEtlSyncStatus({ refreshMs: REFRESH_INTERVAL_MS });
-
-  useLockBodyScroll(Boolean(selectedTicket));
 
   // Write the resolved defaults into the URL once, so the address bar always shows a shareable view.
   useEffect(() => {
@@ -181,6 +202,18 @@ export default function SuperAdminDashboard() {
 
   const updateView = useCallback((patch) => {
     setSearchParams((current) => writeDashboardParams(current, { ...readDashboardParams(current), ...patch }));
+  }, [setSearchParams]);
+
+  const setActiveTab = useCallback((nextTab) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (nextTab === 'predictive') {
+        next.set('tab', 'predictive');
+      } else {
+        next.delete('tab');
+      }
+      return next;
+    });
   }, [setSearchParams]);
 
   useEffect(() => {
@@ -207,38 +240,71 @@ export default function SuperAdminDashboard() {
 
   const exportLabel = `${describeRange(range)} · ${selectedBranchName}`;
 
-  const handleExportPdf = async () => {
-    setIsGeneratingPdf(true);
-    try {
-      await downloadPdfFromElement('superadmin-system-dashboard', 'Organization_Overview.pdf');
-    } finally {
-      setIsGeneratingPdf(false);
-    }
-  };
-
-  const handleExportExcel = () => {
-    exportAnalyticsToExcel(dashboardData, exportLabel);
-  };
-
-  const handleExportCsv = () => {
-    exportAnalyticsToCsv(dashboardData, exportLabel);
-  };
-
   // Section-level failure state
   const [sectionErrors, setSectionErrors] = useState({
     kpis: null,
     branchComparison: null,
-    activity: null,
-    charts: null,
   });
 
   const [dashboardData, setDashboardData] = useState(() => adaptSystemDashboard(null, describeRange(range)));
   const [isLoaded, setIsLoaded] = useState(false);
 
+  // Operational charts (ticket trends, SLA, CSAT, recurring issues) come from the
+  // same endpoint the Branch Admin dashboard uses, so both roles see identical formulas; here they are
+  // combined across all branches or narrowed to the picked one. Loaded separately so a failure there
+  // never blanks the KPI strip or branch comparison above.
+  const [operationalData, setOperationalData] = useState(null);
+  const [operationalError, setOperationalError] = useState(null);
+  const operationalSeq = useRef(0);
+
+  const [predictiveData, setPredictiveData] = useState(null);
+  const [predictiveError, setPredictiveError] = useState(false);
+  const [predictiveLoading, setPredictiveLoading] = useState(false);
+  const predictiveSeq = useRef(0);
+
+  const loadPredictive = useCallback(async ({ forceRefresh = false } = {}) => {
+    const seq = ++predictiveSeq.current;
+    setPredictiveLoading(true);
+    try {
+      const params = { horizon_days: horizonDays };
+      if (canChangeScope) {
+        params.branch_id = branchKey ? branchKey.split(',')[0] : 'all';
+      }
+      if (forceRefresh) params.force_refresh = true;
+      const data = await getAdminPredictiveInsights(params);
+      if (seq !== predictiveSeq.current) return;
+      setPredictiveData(data || null);
+      setPredictiveError(false);
+    } catch (err) {
+      if (seq !== predictiveSeq.current) return;
+      console.error('Failed to load predictive insights', err);
+      setPredictiveError(true);
+    } finally {
+      if (seq === predictiveSeq.current) {
+        setPredictiveLoading(false);
+      }
+    }
+  }, [canChangeScope, branchKey, horizonDays]);
+
   // Loads real figures from the ticket service for the selected range and branch. A failed request marks
   // every section unavailable but keeps the last good data on screen.
   // Pass { forceRefresh: true } to bypass the server cache. Also used as a click handler, so the argument
   // may be a click event; only an explicit forceRefresh: true counts.
+  const loadOperational = useCallback(async (params) => {
+    const seq = ++operationalSeq.current;
+    try {
+      const data = await getAdminDashboard(params);
+      // A newer range or branch was picked while this was in flight: keep the newer answer.
+      if (seq !== operationalSeq.current) return;
+      setOperationalData(data || null);
+      setOperationalError(null);
+    } catch (err) {
+      if (seq !== operationalSeq.current) return;
+      console.error('Failed to load operational charts', err);
+      setOperationalError(UNAVAILABLE_MESSAGE);
+    }
+  }, []);
+
   const loadData = useCallback(async (options) => {
     const forceRefresh = options?.forceRefresh === true;
     const view = { rangeId, from, to, branches: branchKey ? branchKey.split(',') : [] };
@@ -247,22 +313,21 @@ export default function SuperAdminDashboard() {
       const params = toDashboardApiParams(view);
       // force_refresh is the only spelling SuperAdminDashboardController reads.
       if (forceRefresh) params.force_refresh = true;
+      loadOperational({ ...params });
       const api = await getSystemDashboard(params);
       setDashboardData(adaptSystemDashboard(api, describeRange(view)));
-      setSectionErrors({ kpis: null, branchComparison: null, activity: null, charts: null });
+      setSectionErrors({ kpis: null, branchComparison: null });
       setIsLoaded(true);
     } catch (err) {
       console.error('Failed to load system dashboard data', err);
       setSectionErrors({
         kpis: UNAVAILABLE_MESSAGE,
         branchComparison: UNAVAILABLE_MESSAGE,
-        activity: UNAVAILABLE_MESSAGE,
-        charts: UNAVAILABLE_MESSAGE,
       });
     } finally {
       setIsRefreshing(false);
     }
-  }, [rangeId, from, to, branchKey]);
+  }, [rangeId, from, to, branchKey, loadOperational]);
 
   useEffect(() => {
     loadData();
@@ -274,9 +339,17 @@ export default function SuperAdminDashboard() {
     return () => clearInterval(timer);
   }, [loadData]);
 
+  useEffect(() => {
+    if (activeTab !== 'predictive') return;
+    loadPredictive();
+  }, [activeTab, loadPredictive]);
+
   const handleRefresh = () => {
     loadData();
     reloadSyncStatus();
+    if (activeTab === 'predictive') {
+      loadPredictive();
+    }
   };
 
   const handleSort = (field) => {
@@ -306,42 +379,46 @@ export default function SuperAdminDashboard() {
 
   const isHighlighted = (b) => selectedBranches.length > 0 && selectedBranches.includes(String(b.slug));
 
-  // Branch tickets & SLA comparison chart data
-  const branchChartData = useMemo(() => {
-    if (!dashboardData?.branchComparison) return null;
-    const labels = dashboardData.branchComparison.map((b) => b.code);
-    return {
-      labels,
-      datasets: [
-        {
-          type: 'bar',
-          label: 'Total Tickets',
-          data: dashboardData.branchComparison.map((b) => b.totalTickets),
-          backgroundColor: 'rgba(37, 37, 120, 0.85)',
-          borderRadius: 6,
-          yAxisID: 'y',
-        },
-        {
-          type: 'bar',
-          label: 'Resolved Tickets',
-          data: dashboardData.branchComparison.map((b) => b.resolvedTickets),
-          backgroundColor: 'rgba(16, 185, 129, 0.85)',
-          borderRadius: 6,
-          yAxisID: 'y',
-        },
-        {
-          type: 'line',
-          label: 'SLA Compliance (%)',
-          data: dashboardData.branchComparison.map((b) => b.slaCompliance),
-          borderColor: 'rgba(245, 158, 11, 1)',
-          backgroundColor: 'rgba(245, 158, 11, 0.1)',
-          borderWidth: 2,
-          pointRadius: 4,
-          yAxisID: 'y1',
-        },
-      ],
-    };
-  }, [dashboardData]);
+  const handleExportPdf = async () => {
+    setIsGeneratingPdf(true);
+    try {
+      if (activeTab === 'predictive') {
+        await exportAdminDashboardPdf({
+          activeTab: 'predictive',
+          analyticsData: { predictive: predictiveData, dashboard: operationalData },
+          branchName: selectedBranchName,
+          period: getRangeOption(rangeId).longLabel,
+          dateFrom: from,
+          dateTo: to,
+          user,
+          containerId: 'predictive-analytics-report',
+        });
+      } else {
+        await exportSuperAdminDashboardPdf({
+          dashboardData,
+          operationalData,
+          sortedBranches,
+          range,
+          branchName: selectedBranchName,
+          syncStatus,
+          user,
+          containerId: 'superadmin-system-dashboard',
+        });
+      }
+    } catch {
+      toast.error(PDF_EXPORT_ERROR, 'Export failed');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (activeTab === 'predictive') {
+      exportPredictiveToExcel(predictiveData, exportLabel);
+      return;
+    }
+    exportAnalyticsToExcel(dashboardData, exportLabel);
+  };
 
   const kpis = dashboardData.systemKpis;
   const csatValue = !kpis.csatAvailable
@@ -374,10 +451,15 @@ export default function SuperAdminDashboard() {
                 variant="outline"
                 size="sm"
                 onClick={handleRefresh}
-                disabled={isRefreshing}
+                disabled={isRefreshing || (activeTab === 'predictive' && predictiveLoading)}
                 className="text-xs"
               >
-                <RefreshCw className={cn('w-3.5 h-3.5 mr-1.5 text-accent', isRefreshing && 'animate-spin')} />
+                <RefreshCw
+                  className={cn(
+                    'w-3.5 h-3.5 mr-1.5 text-accent',
+                    (isRefreshing || (activeTab === 'predictive' && predictiveLoading)) && 'animate-spin'
+                  )}
+                />
                 Refresh
               </Button>
 
@@ -397,39 +479,52 @@ export default function SuperAdminDashboard() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-56 p-1">
                   <DropdownMenuItem onClick={handleExportPdf} className="cursor-pointer gap-2 py-2">
-                    <FileText className="w-4 h-4 text-rose-600 shrink-0" />
-                    <div className="flex flex-col">
-                      <span className="font-semibold text-xs text-foreground">Export as PDF</span>
-                      <span className="text-[10px] text-muted-foreground">Download visual PDF report</span>
-                    </div>
+                    <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span className="text-xs text-foreground">Export as PDF</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={handleExportExcel} className="cursor-pointer gap-2 py-2">
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <div className="flex flex-col">
-                      <span className="font-semibold text-xs text-foreground">Export as Excel (.xlsx)</span>
-                      <span className="text-[10px] text-muted-foreground">Download workbook format</span>
-                    </div>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={handleExportCsv} className="cursor-pointer gap-2 py-2">
-                    <FileCode className="w-4 h-4 text-sky-600 shrink-0" />
-                    <div className="flex flex-col">
-                      <span className="font-semibold text-xs text-foreground">Export as CSV</span>
-                      <span className="text-[10px] text-muted-foreground">Download raw table data</span>
-                    </div>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={triggerPdfPrint} className="cursor-pointer gap-2 py-2">
-                    <Printer className="w-4 h-4 text-slate-500 shrink-0" />
-                    <div className="flex flex-col">
-                      <span className="font-semibold text-xs text-foreground">Print View</span>
-                      <span className="text-[10px] text-muted-foreground">Direct printer / system print dialog</span>
-                    </div>
+                    <FileSpreadsheet className="w-4 h-4 text-muted-foreground shrink-0" />
+                    <span className="text-xs text-foreground">Export as Excel (.xlsx)</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
           }
         />
+
+        {/* Tab Switcher */}
+        <div className="pt-2 border-b border-slate-200 print:hidden">
+          <div role="tablist" aria-label="Dashboard views" className="flex items-center gap-2 sm:gap-8 overflow-x-auto no-scrollbar -mb-px">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'overview'}
+              onClick={() => setActiveTab('overview')}
+              className={cn(
+                'px-3 py-2 sm:px-1 sm:pb-3 sm:pt-1 text-xs sm:text-sm transition-all relative cursor-pointer border-b-2 font-medium shrink-0 whitespace-nowrap',
+                activeTab === 'overview'
+                  ? 'border-[#252578] text-[#252578] font-semibold'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
+              )}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'predictive'}
+              onClick={() => setActiveTab('predictive')}
+              className={cn(
+                'px-3 py-2 sm:px-1 sm:pb-3 sm:pt-1 text-xs sm:text-sm transition-all relative cursor-pointer border-b-2 font-medium shrink-0 whitespace-nowrap',
+                activeTab === 'predictive'
+                  ? 'border-[#252578] text-[#252578] font-semibold'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
+              )}
+            >
+              Predictive Analytics
+            </button>
+          </div>
+        </div>
 
         {/* Filter bar: branch scope (left) and date range (right) */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 bg-card rounded-xl shadow-xs border border-border p-2 print:hidden">
@@ -454,6 +549,22 @@ export default function SuperAdminDashboard() {
         </div>
       </div>
 
+      {activeTab === 'predictive' ? (
+        <PredictiveErrorBoundary>
+          <PredictiveAnalytics
+            selectedPreset={getRangeOption(rangeId).longLabel}
+            analyticsData={{
+              predictive: predictiveData,
+              predictive_error: predictiveError,
+              predictive_loading: predictiveLoading,
+              dashboard: operationalData,
+            }}
+            branch={{ id: selectedBranches[0] || 'all', name: selectedBranchName }}
+            onRetry={() => loadPredictive()}
+          />
+        </PredictiveErrorBoundary>
+      ) : (
+        <>
       {/* KPI Summary Cards */}
       {sectionErrors.kpis ? (
         <div className="bg-card rounded-xl border border-destructive/30 p-4 text-center">
@@ -664,196 +775,31 @@ export default function SuperAdminDashboard() {
         </div>
       </div>
 
-      {/* 2-Column Grid: Multi-Branch Chart Comparison & Recent Activity Feed */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Multi-Branch Volume Comparison Chart */}
-        <div className="bg-card rounded-xl shadow-xs border border-border p-4">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                <TrendingUp className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-dark">Branch Volume vs. SLA Target</h3>
-                <p className="text-[11px] text-slate-muted">Direct comparison of branch throughput and compliance.</p>
-              </div>
-            </div>
-          </div>
-          {branchChartData && (
-            <div className="h-[220px]">
-              <Bar
-                data={branchChartData}
-                options={{
-                  responsive: true,
-                  maintainAspectRatio: false,
-                  plugins: {
-                    legend: {
-                      position: 'top',
-                      labels: { usePointStyle: true, pointStyle: 'circle', font: { family: 'Poppins', size: 10 } },
-                    },
-                  },
-                  scales: {
-                    x: { grid: { display: false }, ticks: { font: { family: 'Poppins', size: 10 } } },
-                    y: {
-                      type: 'linear',
-                      position: 'left',
-                      title: { display: true, text: 'Tickets', font: { size: 10 } },
-                      ticks: { font: { size: 10 } },
-                    },
-                    y1: {
-                      type: 'linear',
-                      position: 'right',
-                      grid: { display: false },
-                      min: 70,
-                      max: 100,
-                      title: { display: true, text: 'SLA %', font: { size: 10 } },
-                      ticks: { font: { size: 10 } },
-                    },
-                  },
-                }}
-              />
-            </div>
-          )}
+      {/* Operational analytics shared with the Branch Admin dashboard */}
+      <section aria-labelledby="operational-analytics-heading" className="space-y-4">
+        <div>
+          <h2 id="operational-analytics-heading" className="text-base font-bold text-slate-dark">Operational Analytics</h2>
+          <p className="text-xs text-slate-muted">
+            Ticket trends, SLA, customer satisfaction, and recurring issues for the selected range and branch.
+          </p>
         </div>
-
-        {/* Section 3: Recent Activity Feed (with clickable ticket links) */}
-        <div className="bg-card rounded-xl shadow-xs border border-border p-4 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                  <Activity className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-dark">Live Recent Activity Feed</h3>
-                  <p className="text-[11px] text-slate-muted">Real-time creations, escalations, and status updates.</p>
-                </div>
-              </div>
-              <Badge variant="medium-info" size="sm" className="text-[10px]">
-                Live Stream
-              </Badge>
-            </div>
-
-            <div className="divide-y divide-border/60">
-              {sectionErrors.activity ? (
-                <div className="py-6 text-center">
-                  <p className="text-xs font-semibold text-destructive mb-2">{sectionErrors.activity}</p>
-                  <Button size="sm" variant="outline" onClick={loadData}>Retry</Button>
-                </div>
-              ) : dashboardData.recentActivity.length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-muted">No recent activity recorded.</p>
-              ) : dashboardData.recentActivity.map((evt) => (
-                <div
-                  key={evt.id}
-                  className="py-2.5 flex items-start justify-between gap-3 hover:bg-slate-50/50 p-1.5 rounded-lg transition-colors group"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-slate-dark">{evt.eventType}</span>
-                      <span className="text-[10px] text-slate-muted">• {evt.branch}</span>
-                      {evt.priority && (
-                        <Badge
-                          variant={
-                            evt.priority === 'Critical'
-                              ? 'medium-destructive'
-                              : evt.priority === 'High'
-                              ? 'medium-warning'
-                              : 'medium-info'
-                          }
-                          size="sm"
-                          className="text-[9px] py-0 px-1.5"
-                        >
-                          {evt.priority}
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-muted line-clamp-1">
-                      <strong className="text-slate-dark font-mono text-[11px] mr-1">{evt.ticketId}:</strong>
-                      {evt.ticketSubject || evt.details}
-                    </p>
-                    <p className="text-[10px] text-slate-muted">
-                      By <strong className="text-slate-dark">{evt.actor}</strong> • {formatRelativeTime(evt.timestamp)}
-                    </p>
-                  </div>
-
-                  {/* Clickable ticket inspection trigger */}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSelectedTicket(evt)}
-                    className="shrink-0 h-7 px-2 text-xs text-accent hover:bg-blue-50"
-                    title={`Inspect details for ${evt.ticketId}`}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 mr-1" />
-                    Inspect
-                  </Button>
-                </div>
-              ))}
-            </div>
+        {operationalError && !operationalData ? (
+          <div role="alert" className="bg-card rounded-xl border border-border p-6 text-center text-sm text-slate-muted">
+            {operationalError}
           </div>
-        </div>
-      </div>
-
-      {/* Ticket Inspection Modal */}
-      {selectedTicket && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 overscroll-none">
-          <div className="bg-card rounded-2xl border border-border shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto overscroll-contain p-6 space-y-4 font-sans animate-in fade-in-0 zoom-in-95">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-accent" />
-                <h3 className="text-base font-bold text-slate-dark">Ticket Activity Detail</h3>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setSelectedTicket(null)}
-                className="h-8 w-8 p-0 rounded-full text-slate-muted"
-              >
-                ✕
-              </Button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between bg-page p-3 rounded-lg border border-border">
-                <span className="text-slate-muted font-medium">Ticket Reference</span>
-                <span className="font-mono font-bold text-accent">{selectedTicket.ticketId}</span>
-              </div>
-              <div>
-                <p className="text-slate-muted mb-1 font-medium">Subject</p>
-                <p className="text-sm font-semibold text-slate-dark">{selectedTicket.ticketSubject}</p>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="bg-page p-2.5 rounded-lg border border-border">
-                  <span className="text-slate-muted block text-[10px]">Branch Location</span>
-                  <span className="font-semibold text-slate-dark">{selectedTicket.branch}</span>
-                </div>
-                <div className="bg-page p-2.5 rounded-lg border border-border">
-                  <span className="text-slate-muted block text-[10px]">Event Action</span>
-                  <span className="font-semibold text-slate-dark">{selectedTicket.eventType}</span>
-                </div>
-                <div className="bg-page p-2.5 rounded-lg border border-border">
-                  <span className="text-slate-muted block text-[10px]">Actor / Trigger</span>
-                  <span className="font-semibold text-slate-dark">{selectedTicket.actor}</span>
-                </div>
-                <div className="bg-page p-2.5 rounded-lg border border-border">
-                  <span className="text-slate-muted block text-[10px]">Event Recorded At</span>
-                  <span className="font-semibold text-slate-dark">{formatDisplayDate(selectedTicket.timestamp)}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-border">
-              <Button
-                variant="default"
-                size="sm"
-                onClick={() => setSelectedTicket(null)}
-              >
-                Close Inspection
-              </Button>
-            </div>
+        ) : !operationalData ? (
+          <div data-testid="operational-charts-skeleton" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {SUPERADMIN_CHART_SECTIONS.map((key) => (
+              <Skeleton key={key} className="h-[300px] w-full rounded-xl" />
+            ))}
           </div>
-        </div>
+        ) : (
+          <OperationalChartsGrid dashboardData={operationalData} sections={SUPERADMIN_CHART_SECTIONS} />
+        )}
+      </section>
+        </>
       )}
+
     </div>
   );
 }

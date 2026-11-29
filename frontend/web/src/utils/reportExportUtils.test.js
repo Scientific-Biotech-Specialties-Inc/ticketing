@@ -1,13 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import html2canvas from 'html2canvas-pro';
+import * as exportUtils from './reportExportUtils';
 import {
-  downloadCsv,
-  exportStructuredCsv,
   exportStructuredExcel,
   exportStructuredPdf,
-  exportMasterReportToCsv,
   exportAnalyticsToExcel,
   exportPredictiveToExcel,
+  downloadPdfFromElement,
+  PDF_EXPORT_ERROR,
 } from './reportExportUtils';
+
+vi.mock('html2canvas-pro', () => ({ default: vi.fn() }));
 
 // Mock jsPDF module with constructor function
 const mockSave = vi.fn();
@@ -22,6 +25,7 @@ const mockRect = vi.fn();
 const mockLine = vi.fn();
 const mockAddPage = vi.fn();
 const mockSetPage = vi.fn();
+const mockAddImage = vi.fn();
 
 vi.mock('jspdf', () => {
   function MockJsPDF() {
@@ -37,6 +41,7 @@ vi.mock('jspdf', () => {
     this.line = mockLine;
     this.addPage = mockAddPage;
     this.setPage = mockSetPage;
+    this.addImage = mockAddImage;
     this.internal = {
       getNumberOfPages: () => 2,
     };
@@ -73,60 +78,6 @@ describe('reportExportUtils', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('covers AC-16: triggers a hidden anchor download when downloadCsv is invoked', () => {
-    const filename = 'test_report.csv';
-    const content = 'col1,col2\nval1,val2';
-
-    downloadCsv(filename, content);
-
-    expect(globalThis.URL.createObjectURL).toHaveBeenCalledTimes(1);
-    expect(createdLinks.length).toBe(1);
-    expect(createdLinks[0].getAttribute('download')).toBe(filename);
-    expect(createdLinks[0].getAttribute('href')).toBe('blob:mocked-url-1234');
-    expect(clickedElements.length).toBe(1);
-    expect(globalThis.URL.revokeObjectURL).toHaveBeenCalledWith('blob:mocked-url-1234');
-  });
-
-  it('covers AC-16 and AC-17: generates structured CSV with headers, filter summaries, and row values', () => {
-    const filename = 'sla_report.csv';
-    const headers = ['Ticket ID', 'Technician', 'Status'];
-    const rows = [
-      { 'Ticket ID': 'TCK-001', Technician: 'Alice', Status: 'Resolved' },
-      { 'Ticket ID': 'TCK-002', Technician: 'Bob', Status: 'Open' },
-    ];
-    const filterSummary = {
-      reportType: 'SLA Performance',
-      dateRange: 'Last 30 Days',
-      branch: 'Main Branch',
-      department: 'Support',
-    };
-
-    let generatedBlob = null;
-    globalThis.URL.createObjectURL = vi.fn((blob) => {
-      generatedBlob = blob;
-      return 'blob:csv-output';
-    });
-
-    exportStructuredCsv(filename, headers, rows, filterSummary);
-
-    expect(createdLinks.length).toBe(1);
-    expect(createdLinks[0].getAttribute('download')).toBe('sla_report.csv');
-    expect(generatedBlob).not.toBeNull();
-  });
-
-  it('covers AC-16 and AC-17: escapes quotes and commas correctly in structured CSV exports', () => {
-    const filename = 'quotes_test.csv';
-    const headers = ['Subject', 'Notes'];
-    const rows = [
-      { Subject: 'Issue with "Server" reboot', Notes: 'Comma, separated, value' },
-    ];
-
-    exportStructuredCsv(filename, headers, rows);
-
-    expect(createdLinks.length).toBe(1);
-    expect(createdLinks[0].getAttribute('download')).toBe('quotes_test.csv');
   });
 
   it('covers AC-16 and AC-17: generates structured Excel XML workbook with styles and clean column values', () => {
@@ -179,27 +130,6 @@ describe('reportExportUtils', () => {
     expect(mockText).toHaveBeenCalled();
   });
 
-  it('covers AC-16: exports the operational analytics report as a CSV with a header row', () => {
-    const sampleData = {
-      trends: { open: 10, inProgress: 14, resolved: 25, closed: 8 },
-      sla: { overall_compliance: 95.2, sla_met: 50, sla_breached: 2 },
-      employees: [
-        { name: 'Diana Prince', dept: 'Support', resolved: 30, resp: '8 mins', res: '1.2 hrs', sla: '98%' },
-      ],
-      csat: { average_score: 4.85, total_surveys: 92, retention_rate: 98.1 },
-      workload: { active_technicians: 8, utilization: 82 },
-      departments: [{ name: 'IT Helpdesk', active: 18, escalated: 1 }],
-      equipment: [{ name: 'Dell Server R740', fRate: 4.2, rLevel: 'Low' }],
-      predictive: { categories: ['Network Latency'], recFreq: { 'Next 7 Days': [15] } },
-      period: 'Next 7 Days',
-    };
-
-    exportMasterReportToCsv(sampleData);
-
-    expect(createdLinks.length).toBe(1);
-    expect(createdLinks[0].getAttribute('download')).toContain('Operational_Analytics_');
-  });
-
   it('covers AC-16: exports operational analytics and predictive metrics into structured Excel workbook', () => {
     const analyticsData = {
       trends: { open: 12, inProgress: 9, resolved: 30, closed: 15 },
@@ -224,5 +154,33 @@ describe('reportExportUtils', () => {
     expect(createdLinks.length).toBe(2);
     expect(createdLinks[1].getAttribute('download')).toContain('Predictive_Analytics_');
     expect(createdLinks[1].getAttribute('download')).toMatch(/\.xlsx$/);
+  });
+  it('captures the dashboard with html2canvas-pro and saves a real PDF', async () => {
+    const el = document.createElement('div');
+    el.id = 'pdf-target';
+    document.body.append(el);
+    html2canvas.mockResolvedValueOnce({ width: 1000, height: 500, toDataURL: () => 'data:image/png;base64,AAA' });
+
+    await downloadPdfFromElement('pdf-target', 'Dashboard.pdf');
+
+    expect(html2canvas).toHaveBeenCalledWith(el, expect.any(Object));
+    expect(mockAddImage).toHaveBeenCalled();
+    expect(mockSave).toHaveBeenCalledWith('Dashboard.pdf');
+    el.remove();
+  });
+
+  it('throws the export error instead of saving a placeholder PDF when the capture fails', async () => {
+    const el = document.createElement('div');
+    el.id = 'pdf-broken';
+    document.body.append(el);
+    html2canvas.mockRejectedValueOnce(new Error('unsupported color function oklch'));
+
+    await expect(downloadPdfFromElement('pdf-broken', 'Dashboard.pdf')).rejects.toThrow(PDF_EXPORT_ERROR);
+    expect(mockSave).not.toHaveBeenCalled();
+    el.remove();
+  });
+
+  it('no longer exposes any CSV export helper', () => {
+    expect(Object.keys(exportUtils).filter((k) => /csv/i.test(k))).toEqual([]);
   });
 });

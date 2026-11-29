@@ -18,7 +18,7 @@ class BusinessHoursCalculator
 {
     public const DEFAULT_BUSINESS_HOURS = [
         'enabled' => true,
-        'timezone' => 'UTC',
+        'timezone' => 'Asia/Manila',
         'startTime' => '08:00',
         'endTime' => '17:00',
         'workingDays' => [1, 2, 3, 4, 5],
@@ -78,9 +78,9 @@ class BusinessHoursCalculator
 
                 $json = $response->json();
                 $val = (array) ($json['value'] ?? $json);
-                $timezone = (string) ($val['timezone'] ?? 'UTC');
+                $timezone = (string) ($val['timezone'] ?? self::DEFAULT_BUSINESS_HOURS['timezone']);
                 if (!in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
-                    $timezone = 'UTC';
+                    $timezone = self::DEFAULT_BUSINESS_HOURS['timezone'];
                 }
                 $days = array_values(array_filter(
                     array_map('intval', (array) ($val['workingDays'] ?? [1, 2, 3, 4, 5])),
@@ -130,7 +130,7 @@ class BusinessHoursCalculator
 
         $timezone = (string) ($config['timezone'] ?? $defaults['timezone']);
         if (!in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
-            $timezone = 'UTC';
+            $timezone = $defaults['timezone'];
         }
 
         [$startHour, $startMinute] = array_map('intval', explode(':', (string) ($config['startTime'] ?? $defaults['startTime'])) + [0, 0]);

@@ -24,6 +24,7 @@ class TicketConfigurationController extends Controller
     protected array $defaults = [
         'number_format' => [
             'prefix' => 'TKT',
+            'includeBranchCode' => false,
             'includeDeptCode' => false,
             'dateSegment' => 'none',
             'digitLength' => 4,
@@ -31,7 +32,7 @@ class TicketConfigurationController extends Controller
         'defaults' => [
             'status' => 'Open',
             'priority' => 'Low',
-            'slaPolicy' => 'dynamic',
+            'slaPolicy' => 'Standard SLA',
         ],
         'limits' => [
             'isUnlimited' => true,
@@ -103,7 +104,7 @@ class TicketConfigurationController extends Controller
         // workingDays uses ISO-8601 numbering: 1 = Monday ... 7 = Sunday.
         'business_hours' => [
             'enabled' => true,
-            'timezone' => 'UTC',
+            'timezone' => 'Asia/Manila',
             'startTime' => '08:00',
             'endTime' => '17:00',
             'workingDays' => [1, 2, 3, 4, 5],
@@ -113,6 +114,8 @@ class TicketConfigurationController extends Controller
             'reopenWindowDays' => 2,
             'autoCloseEnabled' => true,
             'autoCloseWindowDays' => 2,
+            // Locks a ticket's chat thread (read-only, Archive tab) once the ticket is Closed.
+            'archiveOnClosureEnabled' => true,
         ],
         'file_limits' => [
             'maxFileSizeMB' => 15,
@@ -422,7 +425,11 @@ class TicketConfigurationController extends Controller
      */
     public function showWindows(): JsonResponse
     {
-        $value = TicketConfiguration::getByKey('windows', $this->defaults['windows']);
+        // Merge over defaults so rows saved before a field existed still return every key.
+        $value = array_merge(
+            $this->defaults['windows'],
+            (array) TicketConfiguration::getByKey('windows', $this->defaults['windows'])
+        );
 
         return response()->json(array_merge([
             'key' => 'windows',
@@ -639,6 +646,7 @@ class TicketConfigurationController extends Controller
                         },
                     ],
                     'autoCloseEnabled' => 'sometimes|boolean',
+                    'archiveOnClosureEnabled' => 'sometimes|boolean',
                     'autoCloseWindowDays' => [
                         'sometimes',
                         'required',
@@ -662,6 +670,7 @@ class TicketConfigurationController extends Controller
                 $validator = Validator::make($payload, $rules, [
                     'reopenEnabled.boolean' => 'The reopen enabled setting must be true or false.',
                     'autoCloseEnabled.boolean' => 'The auto-close enabled setting must be true or false.',
+                    'archiveOnClosureEnabled.boolean' => 'The message archival setting must be true or false.',
                 ]);
 
                 if ($validator->fails()) {
@@ -692,11 +701,16 @@ class TicketConfigurationController extends Controller
                     ? (int) $validated['autoCloseWindowDays']
                     : (int) ($current['autoCloseWindowDays'] ?? 2);
 
+                $archiveOnClosureEnabled = array_key_exists('archiveOnClosureEnabled', $validated)
+                    ? (bool) $validated['archiveOnClosureEnabled']
+                    : (bool) ($current['archiveOnClosureEnabled'] ?? true);
+
                 $value = [
                     'reopenEnabled' => $reopenEnabled,
                     'reopenWindowDays' => $reopenWindowDays,
                     'autoCloseEnabled' => $autoCloseEnabled,
                     'autoCloseWindowDays' => $autoCloseWindowDays,
+                    'archiveOnClosureEnabled' => $archiveOnClosureEnabled,
                 ];
 
                 $record = TicketConfiguration::setByKey('windows', $value);
@@ -707,7 +721,8 @@ class TicketConfigurationController extends Controller
                 // Audit logging capturing the acting super admin
                 $reopenText = $reopenEnabled ? "Enabled ({$reopenWindowDays} days)" : "Disabled";
                 $autoCloseText = $autoCloseEnabled ? "Enabled ({$autoCloseWindowDays} days)" : "Disabled";
-                $auditText = "Updated ticket lifecycle windows: Customer Reopen is {$reopenText}, Auto-Close is {$autoCloseText}. Changes apply only to subsequent lifecycle actions.";
+                $archiveText = $archiveOnClosureEnabled ? 'Enabled' : 'Disabled';
+                $auditText = "Updated ticket lifecycle windows: Customer Reopen is {$reopenText}, Auto-Close is {$autoCloseText}, Message Archival on Closure is {$archiveText}. Changes apply only to subsequent lifecycle actions.";
 
                 $this->logAudit(
                     $request,
@@ -734,6 +749,7 @@ class TicketConfigurationController extends Controller
             case 'number_format':
                 $validator = Validator::make($payload, [
                     'prefix' => ['required', 'string', 'max:16', 'regex:/^[A-Za-z0-9_-]{1,16}$/'],
+                    'includeBranchCode' => 'sometimes|boolean',
                     'includeDeptCode' => 'sometimes|boolean',
                     'dateSegment' => 'required|string|in:none,YYYY,YYYYMM,YYYYMMDD',
                     'digitLength' => 'required|integer|min:3|max:8',
@@ -757,6 +773,7 @@ class TicketConfigurationController extends Controller
                 $validated = $validator->validated();
                 $value = [
                     'prefix' => strtoupper(trim($validated['prefix'])),
+                    'includeBranchCode' => (bool) ($validated['includeBranchCode'] ?? false),
                     'includeDeptCode' => (bool) ($validated['includeDeptCode'] ?? false),
                     'dateSegment' => $validated['dateSegment'],
                     'digitLength' => (int) $validated['digitLength'],
@@ -991,6 +1008,29 @@ class TicketConfigurationController extends Controller
                     'transitions' => 'sometimes|array',
                 ]);
                 $value = $request->has('transitions') ? $request->input('transitions') : $payload;
+
+                // Allowed lists may name a system state or a custom status key ("custom:<id>").
+                // Only the format is checked: custom statuses live in ticket-service, which
+                // ignores unknown or archived ids when it reads the rules.
+                if (is_array($value)) {
+                    $stateNames = array_keys($this->defaults['transitions']);
+                    $invalid = [];
+                    foreach ($value as $state => $rule) {
+                        foreach ((array) (is_array($rule) ? ($rule['allowed'] ?? []) : []) as $target) {
+                            $ok = is_string($target)
+                                && (in_array($target, $stateNames, true) || preg_match('/^custom:\d+$/', $target));
+                            if (!$ok) {
+                                $invalid[] = is_scalar($target) ? (string) $target : gettype($target);
+                            }
+                        }
+                    }
+                    if (!empty($invalid)) {
+                        return response()->json([
+                            'message' => 'Unknown status in the transition rules: ' . implode(', ', array_unique($invalid)) . '.',
+                            'errors' => ['transitions' => ['Allowed statuses must be a system status or a custom:<id> key.']],
+                        ], 422);
+                    }
+                }
                 break;
 
             case 'company_info':

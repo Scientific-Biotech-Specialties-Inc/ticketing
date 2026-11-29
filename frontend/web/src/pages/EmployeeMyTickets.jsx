@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Filter, Plus, Search, Inbox, AlertTriangle } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
@@ -787,9 +788,7 @@ export default function EmployeeMyTickets({ roleContext }) {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                          {ticket.status}
-                        </Badge>
+                        <TicketStatusBadge ticket={ticket} />
                         {(() => {
                           const rawSla = ticket.sla_status || ticket.slaStatus || (ticket.sla_breached ? 'Breached' : null);
                           const normalized = rawSla ? String(rawSla).toLowerCase().replace(/[\s_-]+/g, '') : '';

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Inbox, RefreshCw, Undo2, UserCheck, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -215,7 +216,7 @@ export function DepartmentQueuePanel({ queue }) {
                     {t.note && <p className="text-[11px] text-slate-muted italic line-clamp-2">Note: {t.note}</p>}
                   </TableCell>
                   <TableCell>
-                    {t.priority ? <Badge variant={getStatusBadgeVariant(t.priority)} size="sm">{t.priority}</Badge> : <span className="text-xs text-slate-muted">None</span>}
+                    {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" /> : <span className="text-xs text-slate-muted">None</span>}
                   </TableCell>
                   <TableCell>
                     <Badge variant={getStatusBadgeVariant(t.sla_label)} size="sm">{t.sla_label}</Badge>

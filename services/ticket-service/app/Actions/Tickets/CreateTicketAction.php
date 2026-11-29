@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use App\Models\Client;
+use App\Services\CategoryVisibilityService;
 use App\Services\SLAService;
 use App\Services\TicketCacheService;
 use App\Services\TicketLimitService;
@@ -45,20 +46,28 @@ class CreateTicketAction
 
         $externalTypeId = DB::table('ticket_types')->where('type_name', 'External')->value('ticket_type_ID') ?? 2;
 
+        // Every ticket gets a branch (request, then equipment, then the default), so branch staff see it.
+        // Resolved before the number so the branch code segment and the visibility check use it.
+        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
+            $validated['branch_id'] ?? null,
+            $validated['machine_ID'] ?? null
+        );
+
+        // A category scoped to other branches cannot be filed here (fails with a 422).
+        app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
+
         // Spec 0043 (AC-7): the department segment is the department's own code, read at creation.
         // An unclassified ticket has no department, so the segment is left out.
         $deptCodeParam = $departmentId
             ? (DB::table('departments')->where('id', $departmentId)->value('code') ?: null)
             : null;
-        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber($deptCodeParam);
+        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
+            $deptCodeParam,
+            null,
+            $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
+        );
 
         $defaults = TicketConfigurationService::getDefaultsConfig();
-
-        // Every ticket gets a branch (request, then equipment, then the default), so branch staff see it.
-        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
-            $validated['branch_id'] ?? null,
-            $validated['machine_ID'] ?? null
-        );
 
         $priorityId = $validated['priority_ID'] ?? null;
         if (empty($priorityId)) {

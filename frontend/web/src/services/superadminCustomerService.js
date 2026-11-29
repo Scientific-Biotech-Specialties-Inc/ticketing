@@ -1,4 +1,5 @@
 import { ticketClient } from '@/services/ticketService';
+import { storeOrganizationSection, clearOrganizationDetailCache } from '@/services/organizationDetailCache';
 
 /**
  * Super Admin Customers page API (ticket-service). The browser only talks to ticket-service;
@@ -35,6 +36,7 @@ export const checkCustomer = async (payload) => {
 /** Create the item, plus the account when mode is "new". Throws on 409 with `code` in the body. */
 export const createCustomerItem = async (payload) => {
   const response = await ticketClient.post('/superadmin/customers', payload);
+  clearOrganizationDetailCache();
   return response.data;
 };
 
@@ -59,46 +61,57 @@ export const getOrganization = async (organizationId) => {
 /** Every item of the hospital. Returns { data, directory_available }. */
 export const getOrganizationEquipment = async (organizationId) => {
   const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}/equipment`);
-  return { data: response.data?.data || [], directoryAvailable: response.data?.directory_available !== false };
+  const result = { data: response.data?.data || [], directoryAvailable: response.data?.directory_available !== false };
+  storeOrganizationSection('equipment', organizationId, result);
+  return result;
 };
 
 /** Contracts the hospital owns or that cover its items. */
 export const getOrganizationContracts = async (organizationId) => {
   const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}/contracts`);
-  return response.data?.data || [];
+  const rows = response.data?.data || [];
+  storeOrganizationSection('contracts', organizationId, rows);
+  return rows;
 };
 
 /** Every login of the hospital with its ticket count. */
 export const getOrganizationUsers = async (organizationId) => {
   const response = await ticketClient.get(`/superadmin/customers/organizations/${organizationId}/users`);
-  return response.data?.data || [];
+  const rows = response.data?.data || [];
+  storeOrganizationSection('users', organizationId, rows);
+  return rows;
 };
 
 /** Create a manual contract. Body: organization_id, contract_code, branch_id, start_date, end_date, machine_ids. */
 export const createContract = async (payload) => {
   const response = await ticketClient.post('/superadmin/contracts', payload);
+  clearOrganizationDetailCache();
   return response.data;
 };
 
 /** Edit a manual contract (CMS contracts answer 409 cms_contract_read_only). */
 export const updateContract = async (contractId, payload) => {
   const response = await ticketClient.patch(`/superadmin/contracts/${contractId}`, payload);
+  clearOrganizationDetailCache();
   return response.data;
 };
 
 export const deleteContract = async (contractId) => {
   await ticketClient.delete(`/superadmin/contracts/${contractId}`);
+  clearOrganizationDetailCache();
 };
 
 /** Replace the full set of items a manual contract covers. */
 export const setContractItems = async (contractId, machineIds) => {
   const response = await ticketClient.put(`/superadmin/contracts/${contractId}/items`, { machine_ids: machineIds });
+  clearOrganizationDetailCache();
   return response.data;
 };
 
 /** Deactivate (active=false) or reactivate one customer login. */
 export const setAccountStatus = async (clientId, active) => {
   const response = await ticketClient.patch(`/superadmin/customers/accounts/${clientId}/status`, { active });
+  clearOrganizationDetailCache();
   return response.data;
 };
 
@@ -109,10 +122,12 @@ export const setAccountStatus = async (clientId, active) => {
  */
 export const updateItem = async (machineId, payload) => {
   const response = await ticketClient.patch(`/superadmin/customers/items/${machineId}`, payload);
+  clearOrganizationDetailCache();
   return response.data;
 };
 
 /** Delete a hand made item with no tickets (409 item_has_tickets otherwise). */
 export const deleteItem = async (machineId) => {
   await ticketClient.delete(`/superadmin/customers/items/${machineId}`);
+  clearOrganizationDetailCache();
 };

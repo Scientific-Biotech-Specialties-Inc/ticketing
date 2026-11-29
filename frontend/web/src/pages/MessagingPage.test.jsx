@@ -89,6 +89,8 @@ vi.mock('@/services/configurationService', () => ({
   getMessagingConfiguration: vi.fn(() =>
     Promise.resolve({ allow_delegated_employee: true })
   ),
+  getWindowConfiguration: vi.fn(() => Promise.resolve({ archiveOnClosureEnabled: true })),
+  TS100_WINDOW_CONFIG_CACHE_KEY: 'ts100_ticket_window_config',
 }));
 
 // Mock axiosInstance

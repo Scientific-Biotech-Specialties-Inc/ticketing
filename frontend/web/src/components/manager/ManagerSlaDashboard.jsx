@@ -18,6 +18,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { PersistentBanner } from '@/components/ui/alert-banner';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton } from '@/components/ui/data-table';
@@ -525,9 +526,7 @@ export default function ManagerSlaDashboard({
 
                           <TableCell>
                             {row.priority_name ? (
-                              <Badge variant={getStatusBadgeVariant(row.priority_name)} className="text-[10px]">
-                                {row.priority_name}
-                              </Badge>
+                              <PriorityBadge priority={row.priority_name} color={row.priority_color} className="text-[10px]" />
                             ) : (
                               <span className="text-xs text-muted-foreground">—</span>
                             )}

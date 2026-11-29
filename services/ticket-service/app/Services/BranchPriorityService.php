@@ -302,7 +302,18 @@ class BranchPriorityService
 
     private function systemDefaultFor(object $priority): array
     {
-        return self::SYSTEM_DEFAULT_SLAS[strtolower(trim($priority->priority_name))] ?? self::FALLBACK_SLA;
+        $fallback = self::SYSTEM_DEFAULT_SLAS[strtolower(trim($priority->priority_name))] ?? self::FALLBACK_SLA;
+        $response = isset($priority->response_time_limit) && (int) $priority->response_time_limit > 0
+            ? (int) $priority->response_time_limit
+            : $fallback['responseTimeLimit'];
+        $resolution = isset($priority->resolution_time_limit) && (int) $priority->resolution_time_limit > 0
+            ? (int) $priority->resolution_time_limit
+            : $fallback['resolutionTimeLimit'];
+
+        return [
+            'responseTimeLimit' => $response,
+            'resolutionTimeLimit' => $resolution,
+        ];
     }
 
     /**

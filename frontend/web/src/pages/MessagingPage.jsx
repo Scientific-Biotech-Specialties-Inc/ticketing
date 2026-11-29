@@ -26,11 +26,12 @@ import {
   updateTicket,
   getManagerTickets,
 } from '@/services/ticketService';
-import { getMessagingConfiguration } from '@/services/configurationService';
+import { getMessagingConfiguration, getWindowConfiguration } from '@/services/configurationService';
 import axiosInstance from '@/api/axiosInstance';
 import { AI_API_URL } from '@/config/api.config';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { isMessageArchivalOnClosureEnabled } from '@/data/messageArchivalConfig';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 
 // ─── Badge Styling Helpers ──────────────────────────────────────────────────
 const statusBadges = {
@@ -41,13 +42,6 @@ const statusBadges = {
   'Reopened': 'bg-purple-50 text-purple-700 border-purple-100',
   'Pending Assignment': 'bg-indigo-50 text-indigo-700 border-indigo-100',
   'Pending': 'bg-amber-50 text-amber-700 border-amber-100',
-};
-
-const priorityBadges = {
-  'Low': 'bg-gray-50 text-gray-600 border-gray-200',
-  'Medium': 'bg-blue-50 text-blue-600 border-blue-200',
-  'High': 'bg-orange-50 text-orange-600 border-orange-200',
-  'Critical': 'bg-red-50 text-red-600 border-red-200',
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -165,13 +159,21 @@ export default function MessagingPage() {
     };
   }, [selectedContactId]);
 
-  // TS067: Message archival gate from Super Admin config
-  // TEMPORARY: localStorage is used here only as a same-session demo bridge between
-  // Super Admin and Customer/Employee/CS portals for this sprint's frontend-only scope.
-  // This must be replaced with a real backend-persisted setting, read by all portals
-  // via API, before this is production-ready — localStorage does not sync across
-  // different users/devices/browsers.
+  // Message archival gate from the Super Admin closure windows setting. Starts from the
+  // cached value, then refreshes from configuration-service so every portal follows it.
   const [archiveOnClosureEnabled, setArchiveOnClosureEnabled] = useState(() => isMessageArchivalOnClosureEnabled());
+
+  useEffect(() => {
+    let active = true;
+    getWindowConfiguration()
+      .then((cfg) => {
+        if (active && cfg && typeof cfg.archiveOnClosureEnabled !== 'undefined') {
+          setArchiveOnClosureEnabled(Boolean(cfg.archiveOnClosureEnabled));
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const handleToggleChanged = (e) => {
@@ -181,10 +183,13 @@ export default function MessagingPage() {
         setArchiveOnClosureEnabled(isMessageArchivalOnClosureEnabled());
       }
     };
+    const handleWindowConfigUpdated = () => setArchiveOnClosureEnabled(isMessageArchivalOnClosureEnabled());
     window.addEventListener('message_archival_toggle_changed', handleToggleChanged);
+    window.addEventListener('ticket_window_config_updated', handleWindowConfigUpdated);
     window.addEventListener('storage', handleToggleChanged);
     return () => {
       window.removeEventListener('message_archival_toggle_changed', handleToggleChanged);
+      window.removeEventListener('ticket_window_config_updated', handleWindowConfigUpdated);
       window.removeEventListener('storage', handleToggleChanged);
     };
   }, []);
@@ -412,8 +417,8 @@ export default function MessagingPage() {
       const statusNormalized = String(statusName).trim().toLowerCase();
       const isClosed = statusNormalized === 'closed' || Number(t.ticket_status_ID || t.status_id) === 4;
 
-      // Closed tickets route directly to the Archive tab
-      const isArchived = isClosed;
+      // Closed tickets move to the Archive tab (read-only) only while archival on closure is on.
+      const isArchived = isClosed && archiveOnClosureEnabled;
       const ticketTitle = t.title || t.subject || `Ticket #${ticketId}`;
 
       return {
@@ -437,6 +442,7 @@ export default function MessagingPage() {
         equipment: t.equipment || (t.machine_name ? `${t.machine_name} - ${t.serial_number}` : 'Unspecified equipment'),
         date: t.date_created || t.created_at || t.date || '',
         priority: t.priority || t.priority_name || 'Low',
+        priority_color: t.priority_color || null,
         // Escalated to this manager: they read the thread and join before posting.
         escalatedToMe: Boolean(t.escalated_to_me || t.can_join_conversation),
       };
@@ -769,6 +775,7 @@ export default function MessagingPage() {
               status_name: updatedStatus,
               priority: updatedPriority,
               priority_name: updatedPriority,
+              priority_color: rawTicket.priority_color !== undefined ? rawTicket.priority_color : t.priority_color,
               description: updatedDescription,
               category: updatedCategory,
               equipment: updatedEquipment,
@@ -1874,11 +1881,11 @@ export default function MessagingPage() {
                         <div className="flex-1">
                           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Priority</p>
                           <div className="mt-1">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                              priorityBadges[selectedContact.priority] || 'bg-gray-50 text-gray-700 border-gray-100'
-                            }`}>
-                              {selectedContact.priority}
-                            </span>
+                            <PriorityBadge
+                              priority={selectedContact.priority}
+                              color={selectedContact.priority_color}
+                              size="sm"
+                            />
                           </div>
                         </div>
                       </div>

@@ -193,6 +193,10 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::post('/superadmin/priority', [SuperAdminConfigController::class, 'createSuperAdminPriority']);
     Route::put('/superadmin/priority/{id}', [SuperAdminConfigController::class, 'updateSuperAdminPriority']);
     Route::delete('/superadmin/priority/{id}', [SuperAdminConfigController::class, 'deleteSuperAdminPriority']);
+    Route::get('/superadmin/priority-slas', [SuperAdminConfigController::class, 'getPrioritySlas']);
+    Route::put('/superadmin/priority-slas', [SuperAdminConfigController::class, 'bulkUpdatePrioritySlas']);
+    Route::put('/superadmin/priority-slas/{id}', [SuperAdminConfigController::class, 'updatePrioritySla'])->whereNumber('id');
+    Route::patch('/superadmin/priority-slas/{id}', [SuperAdminConfigController::class, 'updatePrioritySla'])->whereNumber('id');
 
     // ─── Branch-specific priority levels & SLA overrides ──────────────────────
     Route::get('/superadmin/branches', [BranchPriorityController::class, 'branches']);
@@ -329,8 +333,17 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::delete('/superadmin/escalation-rules/{id}', [WorkflowEscalationController::class, 'destroyEscalationRule']);
     Route::patch('/superadmin/escalation-rules/{id}/toggle', [WorkflowEscalationController::class, 'toggleEscalationRule']);
 
+    // ─── Custom ticket statuses (labels on top of a system status) ────────────
+    Route::get('/superadmin/custom-statuses', [\App\Http\Controllers\CustomTicketStatusController::class, 'index'])->middleware('no-cache');
+    Route::post('/superadmin/custom-statuses', [\App\Http\Controllers\CustomTicketStatusController::class, 'store'])->middleware('throttle:30,1');
+    Route::put('/superadmin/custom-statuses/order', [\App\Http\Controllers\CustomTicketStatusController::class, 'reorder'])->middleware('throttle:30,1');
+    Route::put('/superadmin/custom-statuses/{id}', [\App\Http\Controllers\CustomTicketStatusController::class, 'update'])->whereNumber('id')->middleware('throttle:30,1');
+    Route::delete('/superadmin/custom-statuses/{id}', [\App\Http\Controllers\CustomTicketStatusController::class, 'destroy'])->whereNumber('id')->middleware('throttle:30,1');
+    Route::get('/custom-statuses', [\App\Http\Controllers\CustomTicketStatusController::class, 'active'])->middleware('no-cache');
+    Route::post('/tickets/{ticketId}/custom-status', [\App\Http\Controllers\CustomTicketStatusController::class, 'change'])->whereNumber('ticketId')->middleware('throttle:60,1');
+
     // ─── SuperAdmin Transition Rules ──────────────────────────────────────────
-    Route::get('/superadmin/transition-rules', [SuperAdminConfigController::class, 'getTransitionRules']);
+    Route::get('/superadmin/transition-rules',[SuperAdminConfigController::class, 'getTransitionRules']);
     Route::put('/superadmin/transition-rules', [SuperAdminConfigController::class, 'updateTransitionRules']);
     Route::patch('/superadmin/transition-rules', [SuperAdminConfigController::class, 'updateTransitionRules']);
     Route::post('/superadmin/transition-rules/reset', [SuperAdminConfigController::class, 'resetTransitionRules']);

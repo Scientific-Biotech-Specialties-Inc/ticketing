@@ -22,6 +22,7 @@ export default function EmployeePerformanceView({
   selectedPeriod = 'Last 7 Days',
   dateFrom = null,
   dateTo = null,
+  onDataLoaded = null,
 }) {
   const branchCtx = useContext(BranchContext);
   // A superadmin always names the scope ('all' when no branch is picked); otherwise the server falls back to
@@ -45,13 +46,17 @@ export default function EmployeePerformanceView({
       }
       if (branchScope !== null) params.branch_id = branchScope;
       const api = await getAdminEmployeePerformance(params);
-      setRows(Array.isArray(api?.employees) ? api.employees : []);
+      const nextRows = Array.isArray(api?.employees) ? api.employees : [];
+      setRows(nextRows);
+      if (typeof onDataLoaded === 'function') {
+        onDataLoaded(nextRows);
+      }
     } catch (err) {
       setError(err?.response?.data?.message || 'Employee performance data is unavailable right now.');
     } finally {
       setLoading(false);
     }
-  }, [selectedPeriod, dateFrom, dateTo, sortBy, sortDir, branchScope]);
+  }, [selectedPeriod, dateFrom, dateTo, sortBy, sortDir, branchScope, onDataLoaded]);
 
   useEffect(() => {
     load();

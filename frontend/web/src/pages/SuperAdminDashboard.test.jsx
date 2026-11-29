@@ -7,6 +7,8 @@ import * as ticketService from '@/services/ticketService';
 
 vi.mock('@/services/ticketService', () => ({
   getSystemDashboard: vi.fn(),
+  getAdminDashboard: vi.fn(),
+  getAdminPredictiveInsights: vi.fn(),
   getBranches: vi.fn(),
   getEtlSyncStatus: vi.fn(),
 }));
@@ -27,6 +29,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 vi.mock('react-chartjs-2', () => ({
   Bar: () => <div data-testid="bar-chart" />,
   Line: () => <div data-testid="line-chart" />,
+  Doughnut: () => <div data-testid="doughnut-chart" />,
 }));
 
 const branch = (overrides) => ({
@@ -66,9 +69,6 @@ const apiPayload = {
     branch({ branch_id: 5, branch_slug: 'cebu', branch_name: 'Cebu City Office', branch_code: 'CEBU', total_tickets: 0, sla_compliance_rate: null }),
     branch({ branch_id: 4, branch_slug: 'iloilo', branch_name: 'Iloilo Office', branch_code: 'ILO', total_tickets: 10, active_tickets: 2, sla_compliance_rate: 90 }),
   ],
-  recent_activity: [
-    { log_id: 9, ticket_id: 4, ticket_number: 'TKTS-00015', ticket_title: 'Analyzer fault', branch_name: 'Main Branch', event_type: 'sla_breached', actor_name: 'Ava Santos', is_system: false, created_at: new Date().toISOString() },
-  ],
 };
 
 const branchList = [
@@ -101,6 +101,19 @@ describe('SuperAdminDashboard (Organization Overview)', () => {
     vi.resetAllMocks();
     authState.user = { role: 'superadmin' };
     ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
+    ticketService.getAdminPredictiveInsights.mockResolvedValue({
+      status: 'success',
+      branch: { id: 'all', name: 'All Branches', slug: 'all' },
+      historical_basis: { days_used: 30, minimum_days_required: 14, model: '7-day WMA' },
+      volume_forecast: [
+        { date: '2026-12-01', day_of_week: 'Tue', predicted_volume: 14, lower_bound: 10, upper_bound: 18 },
+        { date: '2026-12-02', day_of_week: 'Wed', predicted_volume: 19, lower_bound: 15, upper_bound: 23 },
+      ],
+      recurring_issues: {
+        categories: [{ item_name: 'Network Outage', recent_frequency: 11, change_percentage: 18 }],
+        machines: [{ item_name: 'MRI Scanner', recent_frequency: 7 }],
+      },
+    });
     ticketService.getBranches.mockResolvedValue(branchList);
     ticketService.getEtlSyncStatus.mockResolvedValue({
       state: 'healthy',
@@ -163,6 +176,66 @@ describe('SuperAdminDashboard (Organization Overview)', () => {
     await waitFor(() => expect(currentSearch().get('range')).toBe('7d'));
     expect(currentSearch().get('branch')).toBe('all');
     expect(screen.getByRole('button', { name: '7 Days' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows the four organization level charts for the same range and branch', async () => {
+    ticketService.getAdminDashboard.mockResolvedValue({
+      has_data: true,
+      kpis: { total_tickets: 12, sla_compliance_rate: 90 },
+      trends: { labels: ['Mon', 'Tue'], new: [3, 4], resolved: [2, 3] },
+      sla: { compliance_trend: [90, 91] },
+      csat: { average_score: 4.2, total_reviews: 5, trend: [4, 4.4] },
+      workload: { by_employee: [{ name: 'Ana Cruz', active_tickets: 2 }] },
+      employee_performance: { employees: [{ name: 'Ana Cruz', tickets_resolved: 4 }] },
+      recurring_issues: { top_categories: [{ name: 'Calibration', count: 3, percentage: 25 }] },
+    });
+    renderPage('/superadmin/dashboard?branch=cebu&range=30d');
+
+    await waitFor(() =>
+      expect(ticketService.getAdminDashboard).toHaveBeenCalledWith({ preset: 'last_30_days', branch: 'cebu' })
+    );
+    const section = screen.getByRole('heading', { name: 'Operational Analytics' }).closest('section');
+    for (const title of ['Ticket Trends', 'SLA Compliance', 'Customer Satisfaction', 'Recurring Issues']) {
+      expect(await within(section).findByRole('heading', { name: title })).toBeInTheDocument();
+    }
+    // Per technician charts stay on /superadmin/employees and /superadmin/departments.
+    expect(within(section).queryByRole('heading', { name: 'Employee Performance' })).not.toBeInTheDocument();
+    expect(within(section).queryByRole('heading', { name: 'Workload Distribution' })).not.toBeInTheDocument();
+  });
+
+  it('shows the charts for the latest range when an earlier request answers last', async () => {
+    const payload = (category) => ({
+      has_data: true,
+      kpis: { total_tickets: 5 },
+      trends: { labels: ['Mon'], new: [1], resolved: [1] },
+      recurring_issues: { top_categories: [{ name: category, count: 2, percentage: 40 }] },
+    });
+    let resolveFirst;
+    let calls = 0;
+    ticketService.getAdminDashboard.mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) return new Promise((resolve) => { resolveFirst = resolve; });
+      return Promise.resolve(payload('Latest Range Category'));
+    });
+    renderPage();
+    await waitFor(() => expect(ticketService.getAdminDashboard).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '90 Days' }));
+    expect(await screen.findByText('Latest Range Category')).toBeInTheDocument();
+
+    resolveFirst(payload('Stale Range Category'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('Stale Range Category')).not.toBeInTheDocument();
+    expect(screen.getByText('Latest Range Category')).toBeInTheDocument();
+  });
+
+  it('keeps the KPI strip when only the operational charts fail', async () => {
+    ticketService.getAdminDashboard.mockRejectedValue(new Error('boom'));
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText('16')).toBeInTheDocument());
+    const section = screen.getByRole('heading', { name: 'Operational Analytics' }).closest('section');
+    await waitFor(() => expect(within(section).getByRole('alert')).toHaveTextContent('Data unavailable'));
   });
 
   it('restores branch and range from the URL, mapping legacy range names', async () => {
@@ -331,22 +404,73 @@ describe('SuperAdminDashboard (Organization Overview)', () => {
     ticketService.getSystemDashboard.mockRejectedValue(new Error('Network Error'));
     renderPage();
 
-    await waitFor(() => expect(screen.getAllByText(/Data unavailable/i).length).toBeGreaterThanOrEqual(3));
-    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThanOrEqual(3);
+    // KPI strip and branch comparison each show their own unavailable state and Retry.
+    await waitFor(() => expect(screen.getAllByText(/Data unavailable/i).length).toBeGreaterThanOrEqual(2));
+    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('locks background scroll while the inspection modal is open', async () => {
+  it('has no activity feed or branch volume chart, which repeated the branch table and audit logs', async () => {
     renderPage();
-    await waitFor(() => expect(screen.getByText('TKTS-00015:')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('16')).toBeInTheDocument());
 
-    expect(document.body.style.overflow).toBe('');
-    fireEvent.click(screen.getByTitle('Inspect details for TKTS-00015'));
+    expect(screen.queryByText('Live Recent Activity Feed')).not.toBeInTheDocument();
+    expect(screen.queryByText('Branch Volume vs. SLA Target')).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/Inspect details for/)).not.toBeInTheDocument();
+  });
 
-    await waitFor(() => expect(screen.getByText('Ticket Activity Detail')).toBeInTheDocument());
-    expect(document.body.style.overflow).toBe('hidden');
+  it('shows a Predictive Analytics tab, loads global forecasts on click, and scopes by branch and horizon', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText('All Branches (4)')).toBeInTheDocument());
+    expect(ticketService.getAdminPredictiveInsights).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close Inspection' }));
-    await waitFor(() => expect(screen.queryByText('Ticket Activity Detail')).not.toBeInTheDocument());
-    expect(document.body.style.overflow).toBe('');
+    fireEvent.click(screen.getByRole('tab', { name: 'Predictive Analytics' }));
+
+    await waitFor(() =>
+      expect(ticketService.getAdminPredictiveInsights).toHaveBeenCalledWith({
+        branch_id: 'all',
+        horizon_days: 7,
+      })
+    );
+    expect(currentSearch().get('tab')).toBe('predictive');
+    expect(await screen.findByText('Predictive Insights & Forecasting')).toBeInTheDocument();
+    const report = document.getElementById('predictive-analytics-report');
+    expect(within(report).getByText('All Branches')).toBeInTheDocument();
+    expect(within(report).getByText('33')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Davao Hub/ }));
+    fireEvent.click(screen.getByRole('button', { name: '30 Days' }));
+
+    await waitFor(() =>
+      expect(ticketService.getAdminPredictiveInsights).toHaveBeenLastCalledWith({
+        branch_id: 'davao',
+        horizon_days: 30,
+      })
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    expect(currentSearch().get('tab')).toBeNull();
+    expect(await screen.findByText('Branch Comparison & Performance Ranking')).toBeInTheDocument();
+  });
+
+  it('supports opening ?tab=predictive directly and retries failed predictive requests', async () => {
+    ticketService.getAdminPredictiveInsights
+      .mockRejectedValueOnce(new Error('Forecast down'))
+      .mockResolvedValueOnce({
+        status: 'success',
+        branch: { id: 'all', name: 'All Branches', slug: 'all' },
+        historical_basis: { days_used: 25, minimum_days_required: 14 },
+        volume_forecast: [
+          { date: '2026-12-01', day_of_week: 'Tue', predicted_volume: 12, lower_bound: 9, upper_bound: 15 },
+        ],
+        recurring_issues: { categories: [], machines: [] },
+      });
+
+    renderPage('/superadmin/dashboard?tab=predictive');
+
+    expect(await screen.findByText('Predictive Forecast Unavailable')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /retry predictive calculation/i }));
+
+    expect(await screen.findByText('Predictive Insights & Forecasting')).toBeInTheDocument();
+    expect(ticketService.getAdminPredictiveInsights).toHaveBeenCalledTimes(2);
   });
 });

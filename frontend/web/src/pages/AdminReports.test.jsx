@@ -332,7 +332,7 @@ describe('AdminReports Component Tests', () => {
     expect(ticketService.getAdminReports).toHaveBeenCalledTimes(callsBeforeInvalid);
   });
 
-  it('renders KPI summary strip and branch breakdown toggle when provided', async () => {
+  it('renders branch breakdown toggle when provided without KPI cards', async () => {
     ticketService.getAdminReports.mockResolvedValueOnce({
       ...sampleTicketVolumeResponse,
       summary: {
@@ -366,15 +366,11 @@ describe('AdminReports Component Tests', () => {
 
     render(<AdminReports />);
 
-    const kpiStrip = await screen.findByTestId('report-kpi-strip');
-    expect(kpiStrip).toHaveTextContent('Total Tickets');
-    expect(kpiStrip).toHaveTextContent('12');
-    expect(kpiStrip).toHaveTextContent('91.7%');
-
-    const summaryTab = screen.getByRole('tab', { name: /Summary by Branch \(2\)/i });
+    const summaryTab = await screen.findByRole('tab', { name: /Summary by Branch \(2\)/i });
     const detailsTab = screen.getByRole('tab', { name: /Detailed Records \(1\)/i });
     expect(summaryTab).toBeInTheDocument();
     expect(detailsTab).toBeInTheDocument();
+    expect(screen.queryByTestId('report-kpi-strip')).not.toBeInTheDocument();
 
     fireEvent.click(summaryTab);
     expect(screen.getByText('Makati Branch')).toBeInTheDocument();

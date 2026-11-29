@@ -228,6 +228,8 @@ class EmployeeAssignmentService
                 ->update([
                     'assigned_to' => $validated['employee_ids'][0],
                     'ticket_status_ID' => $pendingAssignmentId,
+                    // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                    'custom_status_id' => null,
                     'in_progress_owner' => null,
                     'priority_ID' => $validated['priority_ID'] ?? DB::raw('priority_ID'),
                     'updated_at' => now(),
@@ -664,6 +666,8 @@ class EmployeeAssignmentService
                     ->where('ticket_ID', $ticketId)
                     ->update([
                         'ticket_status_ID' => $inProgressId,
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
                         'in_progress_owner' => 'employee',
                         'updated_at' => now(),
                     ]);
@@ -798,6 +802,8 @@ class EmployeeAssignmentService
             $update = [
                 'updated_at' => now(),
                 'ticket_status_ID' => $pendingAssignmentId,
+                // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                'custom_status_id' => null,
                 'in_progress_owner' => null,
             ];
             if ($employees->count() > 0) {
@@ -1111,6 +1117,7 @@ class EmployeeAssignmentService
                         $updateFields['in_progress_owner'] = 'employee';
                     }
                     $updateFields['ticket_status_ID'] = $statusId;
+                    $updateFields['custom_status_id'] = null;
 
                     DB::table('tickets')
                         ->where('ticket_ID', $ticketId)
@@ -1273,6 +1280,8 @@ class EmployeeAssignmentService
                         ->where('ticket_ID', $ticketId)
                         ->update([
                             'ticket_status_ID' => $pendingEvaluationId,
+                            // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                            'custom_status_id' => null,
                             'in_progress_owner' => 'employee',
                             'proof_rejected' => false,
                             'rejection_reason' => null,
@@ -1667,10 +1676,13 @@ class EmployeeAssignmentService
             ->orderByDesc('t.updated_at')
             ->select(
                 't.ticket_ID',
+                't.ticket_status_ID',
+                't.custom_status_id',
                 't.title',
                 'pc.category_name',
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 't.created_at',
                 't.updated_at',
                 't.resolution_due_at',
@@ -1810,7 +1822,9 @@ class EmployeeAssignmentService
                 'facility' => null,
                 'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : 'Unspecified Equipment',
                 'status' => $row->status_name ?? 'Open',
+                'custom_status' => CustomStatusLabel::forTicket($row),
                 'priority' => $row->priority_name ?? 'Low',
+                'priority_color' => $row->priority_color ?? null,
                 'category' => $row->category_name ?? 'General',
                 'date' => $createdAtObj ? $createdAtObj->format('Y-m-d') : now()->format('Y-m-d'),
                 'slaStatus' => $slaMetrics['status'],
@@ -1864,12 +1878,15 @@ class EmployeeAssignmentService
             ->orderByDesc('t.created_at')
             ->select(
                 't.ticket_ID',
+                't.ticket_status_ID',
+                't.custom_status_id',
                 't.title',
                 't.description',
                 't.assigned_to',
                 'pc.category_name',
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 't.created_at',
                 't.updated_at',
                 't.resolution_due_at',
@@ -1894,7 +1911,9 @@ class EmployeeAssignmentService
                 'description' => $row->description,
                 'category' => $row->category_name ?? 'General',
                 'status' => $row->status_name ?? 'Open',
+                'custom_status' => CustomStatusLabel::forTicket($row),
                 'priority' => $row->priority_name ?? 'Low',
+                'priority_color' => $row->priority_color ?? null,
                 'customer' => $row->client_name ?: 'Unknown Customer',
                 // Staff type the equipment / software name on internal tickets (tickets.equipment_name).
                 'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : ($row->equipment_name ?: 'Unspecified Equipment'),

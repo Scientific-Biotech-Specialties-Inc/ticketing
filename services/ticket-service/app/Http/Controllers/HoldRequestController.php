@@ -25,9 +25,15 @@ class HoldRequestController extends Controller
         }
         $validated = $request->validate([
             'remarks' => ['required', 'string', 'min:3', 'max:250', new NoMarkup()],
+            'custom_status_id' => ['nullable', 'integer', 'min:1'],
         ]);
 
-        return $this->respond($this->holdRequests->create($ticketId, $request->user(), trim($validated['remarks'])));
+        return $this->respond($this->holdRequests->create(
+            $ticketId,
+            $request->user(),
+            trim($validated['remarks']),
+            !empty($validated['custom_status_id']) ? (int) $validated['custom_status_id'] : null
+        ));
     }
 
     /** POST /hold-requests/{id}/cancel */

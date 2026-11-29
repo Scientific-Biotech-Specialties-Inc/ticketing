@@ -449,7 +449,7 @@ function App() {
                 <Route path="cms-integration" element={<Navigate to="/superadmin/customers" replace />} />
                 <Route path="departments" element={<AdminDashboard initialTab="departments" />} />
                 <Route path="employees" element={<AdminDashboard initialTab="employees" />} />
-                <Route path="predictive" element={<AdminDashboard initialTab="predictive" />} />
+                <Route path="predictive" element={<SuperAdminDashboard initialTab="predictive" />} />
                 <Route path="reports" element={<AdminReports />} />
                 <Route path="config" element={<SuperAdminTicketConfig />} />
                 <Route path="config/:subtab" element={<SuperAdminTicketConfig />} />

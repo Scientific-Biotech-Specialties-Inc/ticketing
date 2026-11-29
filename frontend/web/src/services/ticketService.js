@@ -3,6 +3,7 @@ import axiosInstance from '@/api/axiosInstance';
 import { TICKET_API_URL, EMPLOYEE_API_URL, AUTH_ENDPOINTS, AI_API_URL, NOTIFICATION_API_URL, ANALYTICS_API_URL } from '@/config/api.config';
 import tokenStore from '@/auth/tokenStore';
 import { refreshAccessToken } from '@/auth/refreshSession';
+import { syncPriorityColorMap } from '@/utils/priorityColor';
 
 const ticketClient = axios.create({
   baseURL: TICKET_API_URL,
@@ -449,6 +450,9 @@ const fetchTicketFormOptions = async () => {
   const response = await ticketClient.get('/ticket-form-options');
   optionsCache = response.data;
   optionsCacheAt = Date.now();
+  if (Array.isArray(response.data?.ticket_priorities)) {
+    syncPriorityColorMap(response.data.ticket_priorities);
+  }
   return response.data;
 };
 
@@ -529,6 +533,9 @@ export const getCustomerFilterOptions = async (createdBy = 1) => {
   const response = await ticketClient.get('/customer/filter-options', {
     params: { created_by: createdBy },
   });
+  if (Array.isArray(response.data?.priorities)) {
+    syncPriorityColorMap(response.data.priorities);
+  }
   return response.data;
 };
 
@@ -556,7 +563,7 @@ export const saveTicketDraft = async (data) => {
     description: data.description ?? '',
     machine_ID: data.machine_ID || undefined,
     problem_category_ID: data.problem_category_ID || undefined,
-    priority_ID: data.priority_ID || 1,
+    priority_ID: data.priority_ID || undefined,
     attachments: uploadedAttachments,
   };
 
@@ -1065,10 +1072,12 @@ export const closeTicket = async (ticketId, remarks) => {
   return response.data;
 };
 
-export const holdTicket = async (ticketId, reason) => {
+export const holdTicket = async (ticketId, reason, customStatusId = null) => {
   const numericId = Number(String(ticketId).replace(/\D/g, ''));
   const response = await ticketClient.post(`/tickets/${numericId}/hold`, {
     reason: String(reason || '').trim(),
+    // An On Hold based custom status (e.g. Pending Parts) shown instead of plain On Hold.
+    ...(customStatusId ? { custom_status_id: Number(customStatusId) } : {}),
   });
   clearCustomerDashboardCache();
   clearIncomingTicketsCache();
@@ -1121,10 +1130,11 @@ export const submitTicketReimbursement = async (ticketId, fields, receipts) => {
 };
 
 /** Employee asks CS to put an assigned ticket On Hold (remarks 3 to 250 characters). */
-export const requestHoldTicket = async (ticketId, remarks) => {
+export const requestHoldTicket = async (ticketId, remarks, customStatusId = null) => {
   const numericId = Number(String(ticketId).replace(/\D/g, ''));
   const response = await ticketClient.post(`/tickets/${numericId}/hold-requests`, {
     remarks: String(remarks || '').trim(),
+    ...(customStatusId ? { custom_status_id: Number(customStatusId) } : {}),
   });
   afterHoldRequestChange(numericId);
   return response.data;
@@ -1591,6 +1601,9 @@ export const markNotificationRead = async (id) => {
 
 export const getSuperAdminConfig = async () => {
   const response = await ticketClient.get('/superadmin/config');
+  if (Array.isArray(response.data?.priorities)) {
+    syncPriorityColorMap(response.data.priorities, { replace: true });
+  }
   return response.data;
 };
 
@@ -1656,16 +1669,25 @@ export const deleteSuperAdminTicketCategory = async (id) => {
 
 export const createSuperAdminPriority = async (payload) => {
   const response = await ticketClient.post('/superadmin/priority', payload);
+  clearTicketFormOptionsCache();
+  if (payload?.name && payload?.color) {
+    syncPriorityColorMap([{ name: payload.name, color: payload.color }]);
+  }
   return response.data;
 };
 
 export const updateSuperAdminPriority = async (id, payload) => {
   const response = await ticketClient.put(`/superadmin/priority/${id}`, payload);
+  clearTicketFormOptionsCache();
+  if (payload?.name && payload?.color) {
+    syncPriorityColorMap([{ name: payload.name, color: payload.color }]);
+  }
   return response.data;
 };
 
 export const deleteSuperAdminPriority = async (id) => {
   const response = await ticketClient.delete(`/superadmin/priority/${id}`);
+  clearTicketFormOptionsCache();
   return response.data;
 };
 
@@ -1824,6 +1846,22 @@ export const resetTicketDefaultsConfig = async () => {
 export const getBranches = async () => {
   const response = await ticketClient.get('/superadmin/branches');
   return response.data?.branches || response.data || [];
+};
+
+// System-wide Priority SLAs
+export const getPrioritySlas = async () => {
+  const response = await ticketClient.get('/superadmin/priority-slas');
+  return response.data;
+};
+
+export const updatePrioritySla = async (id, payload) => {
+  const response = await ticketClient.put(`/superadmin/priority-slas/${encodeURIComponent(id)}`, payload);
+  return response.data;
+};
+
+export const savePrioritySlas = async (payload) => {
+  const response = await ticketClient.put('/superadmin/priority-slas', payload);
+  return response.data;
 };
 
 export const getPublicBranches = async () => {

@@ -57,4 +57,15 @@ class SlaBusinessHoursTest extends TestCase
     {
         $this->assertSame('2026-11-08 01:22', $this->due('2026-11-07 21:22:00', 240, ['enabled' => false]));
     }
+
+    public function test_default_business_hours_timezone_is_asia_manila(): void
+    {
+        $this->assertSame('Asia/Manila', \App\Services\TicketConfigurationService::DEFAULT_BUSINESS_HOURS['timezone']);
+        // Monday 01:00 UTC = Monday 09:00 Asia/Manila; +2h => Monday 11:00 Asia/Manila (03:00 UTC)
+        $due = app(SLAService::class)
+            ->addBusinessHours(Carbon::parse('2026-11-09 01:00:00', 'UTC'), 120, ['enabled' => true])
+            ->setTimezone('Asia/Manila')
+            ->format('Y-m-d H:i');
+        $this->assertSame('2026-11-09 11:00', $due);
+    }
 }

@@ -101,6 +101,26 @@ class MessageController extends Controller
         return $defaultConfig;
     }
 
+    /**
+     * Whether a Closed ticket's thread is locked read-only. Super Admin controls this
+     * from the closure windows settings; defaults to locked when unset or unreadable.
+     */
+    protected function isArchiveOnClosureEnabled(): bool
+    {
+        try {
+            $row = \Illuminate\Support\Facades\DB::connection('mysql')
+                ->table('ticket_configurations')
+                ->where('key', 'windows')
+                ->value('value');
+            $parsed = is_string($row) ? json_decode($row, true) : $row;
+            if (is_array($parsed) && array_key_exists('archiveOnClosureEnabled', $parsed)) {
+                return (bool) $parsed['archiveOnClosureEnabled'];
+            }
+        } catch (\Throwable $e) {}
+
+        return true;
+    }
+
     /** Convert a php.ini size such as "8M" to bytes. */
     public static function iniSizeToBytes(string $value): int
     {
@@ -303,7 +323,7 @@ class MessageController extends Controller
         if (!$ticketRecord) {
             return response()->json(['message' => 'Ticket not found.'], 404);
         }
-        if ((int) $ticketRecord->ticket_status_ID === 4) {
+        if ((int) $ticketRecord->ticket_status_ID === 4 && $this->isArchiveOnClosureEnabled()) {
             return response()->json(['message' => 'This conversation is archived because the ticket has been closed.'], 403);
         }
 
@@ -446,7 +466,7 @@ class MessageController extends Controller
         $statusId = (int)$ticketRecord->ticket_status_ID;
         $isClosed = ($statusId === 4);
 
-        if ($isClosed) {
+        if ($isClosed && $this->isArchiveOnClosureEnabled()) {
             return response()->json([
                 'message' => 'This conversation is archived because the ticket has been closed. Reopen the ticket to restore the conversation.'
             ], 403);
@@ -1122,7 +1142,7 @@ class MessageController extends Controller
                 ->where('ticket_ID', (int)$ticket_id)
                 ->first();
 
-            if ($ticketRecord && (int)$ticketRecord->ticket_status_ID === 4) {
+            if ($ticketRecord && (int)$ticketRecord->ticket_status_ID === 4 && $this->isArchiveOnClosureEnabled()) {
                 return response()->json([
                     'message' => 'This conversation is archived because the ticket has been closed. Messages cannot be edited.',
                     'code' => 'CONVERSATION_ARCHIVED',

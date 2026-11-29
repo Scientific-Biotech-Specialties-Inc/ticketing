@@ -44,7 +44,6 @@ class SuperAdminDashboardController extends Controller
 
         $sortBy = (string) $request->query('sort_by', 'total_tickets');
         $sortDir = (string) $request->query('sort_dir', 'desc');
-        $activityLimit = (int) $request->query('activity_limit', 15);
         $forceRefresh = filter_var($request->query('force_refresh', false), FILTER_VALIDATE_BOOLEAN);
         $branchFilter = $request->query('branch') ?? $request->query('branch_id');
 
@@ -53,7 +52,6 @@ class SuperAdminDashboardController extends Controller
                 $filters,
                 $sortBy,
                 $sortDir,
-                $activityLimit,
                 $forceRefresh,
                 is_string($branchFilter) ? $branchFilter : null
             );

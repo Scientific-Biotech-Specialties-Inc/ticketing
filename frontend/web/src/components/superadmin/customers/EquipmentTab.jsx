@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { DataTableSkeleton } from '@/components/ui/skeleton';
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@/components/ui/table';
 import { getOrganizationEquipment } from '@/services/superadminCustomerService';
+import { peekOrganizationSection } from '@/services/organizationDetailCache';
 import { contractStatusLabel, contractStatusVariant, itemSourceLabel, itemSourceVariant } from '@/utils/contractStatus';
 import ItemManageActions from './ItemManageActions';
 
@@ -16,13 +17,22 @@ const UNAVAILABLE = 'Unavailable';
  * Hand made items can be edited or deleted from their row; the rest show who manages them.
  */
 export default function EquipmentTab({ organizationId, reloadKey = 0, branches = [], onChanged }) {
-  const [rows, setRows] = useState([]);
-  const [directoryAvailable, setDirectoryAvailable] = useState(true);
-  const [loading, setLoading] = useState(true);
+  const cached = peekOrganizationSection('equipment', organizationId);
+  const [rows, setRows] = useState(cached?.data || []);
+  const [directoryAvailable, setDirectoryAvailable] = useState(cached?.directoryAvailable ?? true);
+  const [loading, setLoading] = useState(!cached);
   const [failed, setFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
+    const hit = peekOrganizationSection('equipment', organizationId);
+    if (hit) {
+      setRows(hit.data);
+      setDirectoryAvailable(hit.directoryAvailable);
+      setFailed(false);
+      setLoading(false);
+      return undefined;
+    }
     let cancelled = false;
     setLoading(true);
     setFailed(false);

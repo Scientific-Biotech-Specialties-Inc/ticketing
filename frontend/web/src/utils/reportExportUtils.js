@@ -1,36 +1,22 @@
-import html2canvas from 'html2canvas';
+// html2canvas-pro parses the oklch() colors Tailwind v4 emits; html2canvas 1.x throws on them.
+import html2canvas from 'html2canvas-pro';
 import { jsPDF } from 'jspdf';
 import { buildXlsx, XLSX_MIME } from './xlsx';
+export { exportSuperAdminDashboardPdf, exportAdminDashboardPdf } from './dashboardPdfReport';
+
+export const PDF_EXPORT_ERROR = "Couldn't create the PDF. Try again or use Excel.";
 
 /**
- * Downloads raw CSV spreadsheet file formatted for Microsoft Excel / Google Sheets data analysis.
- */
-export function downloadCsv(filename, csvContent) {
-  let cleanContent = typeof csvContent === 'string' ? csvContent : String(csvContent || '');
-  cleanContent = cleanContent.replace(/^\uFEFF/, '').replace(/^ï»¿/, '').replace(/^Â¯Â»Â¿/, '');
-
-  // Prepend \uFEFF character in a standard UTF-8 string blob
-  const blob = new Blob(['\uFEFF' + cleanContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', filename.endsWith('.csv') ? filename : `${filename}.csv`);
-  link.style.visibility = 'hidden';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
-/**
- * Direct PDF Download helper: Captures DOM element using html2canvas & jsPDF and downloads .pdf file.
+ * Direct PDF Download helper: captures the DOM element (KPIs and charts as shown) with
+ * html2canvas-pro and saves it with jsPDF. Throws an Error with PDF_EXPORT_ERROR when the
+ * element is missing or the capture fails, so the caller can show a toast instead of a
+ * silently downloaded placeholder document.
  */
 export async function downloadPdfFromElement(elementId, filename = 'Report.pdf') {
   const element = document.getElementById(elementId);
   if (!element) {
     console.error(`Element #${elementId} not found for PDF export.`);
-    window.print();
-    return;
+    throw new Error(PDF_EXPORT_ERROR);
   }
 
   try {
@@ -68,23 +54,9 @@ export async function downloadPdfFromElement(elementId, filename = 'Report.pdf')
 
     pdf.save(filename);
   } catch (err) {
-    console.error('Canvas capture failed, generating fallback PDF document:', err);
-    generateFallbackPdf(filename);
+    console.error('Dashboard PDF capture failed:', err);
+    throw new Error(PDF_EXPORT_ERROR, { cause: err });
   }
-}
-
-function generateFallbackPdf(filename) {
-  const doc = new jsPDF();
-  doc.setFontSize(18);
-  doc.text('Enterprise Analytics & Performance Report', 14, 20);
-  doc.setFontSize(11);
-  doc.text(`Generated Date: ${new Date().toLocaleDateString()}`, 14, 30);
-  doc.text('Report export generated successfully.', 14, 40);
-  doc.save(filename);
-}
-
-export function triggerPdfPrint() {
-  window.print();
 }
 
 // ─── Shared helpers for analytics exports ───────────────────────────────────
@@ -96,18 +68,6 @@ const EXPORT_HEADERS = ['Section', 'Metric', 'Value', 'Unit', 'Note'];
 
 const isPresent = (v) => v !== null && v !== undefined && v !== '' && !(typeof v === 'number' && Number.isNaN(v));
 const val = (v) => (isPresent(v) ? v : UNAVAILABLE);
-
-const csvCell = (value) => {
-  const text = String(value ?? '');
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
-
-function rowsToCsv(headers, rows, metaLines = []) {
-  const lines = [...metaLines.map((m) => m.map(csvCell).join(',')), ...(metaLines.length ? [''] : [])];
-  lines.push(headers.map(csvCell).join(','));
-  rows.forEach((r) => lines.push(r.map(csvCell).join(',')));
-  return lines.join('\r\n') + '\r\n';
-}
 
 /** Branch dashboard payload: `{ kpis, status_distribution, sla, csat, workload, departments, employee_performance, recurring_issues }`. */
 function branchAnalyticsRows(data) {
@@ -239,246 +199,6 @@ const formatPeriodString = (period, dateFrom, dateTo) => {
   }
   return period || 'All Time';
 };
-
-/**
- * Builds dynamic rows and sections for the Operational Analytics export
- * reflecting the active tab, date range, branch, and live metrics.
- */
-export function buildDynamicAnalyticsCsv(data, options = {}) {
-  const activeTab = options.activeTab || 'overview';
-  const branchName = options.branchName || 'Main Branch';
-  const periodText = formatPeriodString(options.period, options.dateFrom, options.dateTo);
-  const timestampPHT = new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' });
-
-  const reportTitle = activeTab === 'departments'
-    ? 'Department Performance & Workload Report'
-    : activeTab === 'employees'
-    ? 'Technician Workload & Performance Report'
-    : activeTab === 'predictive'
-    ? 'Predictive Risk & Volume Forecast Report'
-    : 'Operational Analytics Report';
-
-  let csv = `${csvCell(reportTitle)}\r\n`;
-  csv += `Generated At:,${csvCell(timestampPHT + ' PHT')}\r\n`;
-  csv += `Branch Scope:,${csvCell(branchName)}\r\n`;
-  csv += `Date Range:,${csvCell(periodText)}\r\n`;
-  csv += `Department:,${csvCell(options.department || 'All Departments')}\r\n\r\n`;
-
-  if (activeTab === 'departments') {
-    csv += `"1. DEPARTMENT WORKLOAD & PERFORMANCE SUMMARY"\r\n`;
-    const headers = ['Department', 'Staff Count', 'Total Tickets Handled', 'Resolved Tickets', 'Open Tickets', 'Overdue / Breached Tickets', 'Avg Resolution Time (hrs)', 'SLA Compliance Rate (%)'];
-    csv += headers.map(csvCell).join(',') + '\r\n';
-
-    const depts = data?.departments?.departments || data?.departments || options.analyticsData?.departments?.departments || [];
-    let sumStaff = 0, sumTotal = 0, sumResolved = 0, sumOpen = 0, sumOverdue = 0;
-
-    depts.forEach((d) => {
-      const name = d.department || d.name || 'Unassigned';
-      const staff = Number(d.staff_count ?? d.staffCount ?? 0);
-      const total = Number(d.total_tickets ?? d.totalTickets ?? 0);
-      const resolved = Number(d.resolved_tickets ?? d.resolvedTickets ?? 0);
-      const open = Number(d.open_tickets_count ?? d.openCount ?? 0);
-      const overdue = Number(d.overdue_tickets_count ?? d.overdueCount ?? 0);
-      const avgRes = isPresent(d.avg_resolution_hours) ? `${Number(d.avg_resolution_hours).toFixed(1)}h` : (d.avgResolutionTime ? `${d.avgResolutionTime}h` : '—');
-      const slaRate = isPresent(d.sla_compliance_rate) ? `${Number(d.sla_compliance_rate).toFixed(1)}%` : (d.slaCompliance != null ? `${d.slaCompliance}%` : '—');
-
-      sumStaff += staff;
-      sumTotal += total;
-      sumResolved += resolved;
-      sumOpen += open;
-      sumOverdue += overdue;
-
-      csv += [name, staff, total, resolved, open, overdue, avgRes, slaRate].map(csvCell).join(',') + '\r\n';
-    });
-
-    if (depts.length > 0) {
-      csv += `\r\n`;
-      csv += ['SUMMARY TOTALS', sumStaff, sumTotal, sumResolved, sumOpen, sumOverdue, '—', '—'].map(csvCell).join(',') + '\r\n';
-    }
-    return csv;
-  }
-
-  if (activeTab === 'employees') {
-    csv += `"1. TECHNICIAN WORKLOAD & PERFORMANCE RECORDS"\r\n`;
-    const headers = ['Technician Name', 'Department', 'Role', 'Active Open Tickets', 'Resolved Tickets', 'Total Tickets Handled', 'SLA Compliance Rate (%)', 'Avg Resolution Time (hrs)'];
-    csv += headers.map(csvCell).join(',') + '\r\n';
-
-    const emps = data?.employee_performance?.employees || data?.employee_performance?.list || (Array.isArray(data?.employee_performance) ? data.employee_performance : []) || options.analyticsData?.performance?.employees || [];
-    let sumActive = 0, sumResolved = 0, sumTotal = 0;
-
-    emps.forEach((emp) => {
-      const name = emp.name || `Employee #${emp.id || emp.emp_id}`;
-      const dept = emp.department || 'Service';
-      const role = emp.role || emp.technical_role || 'Technician';
-      const active = Number(emp.active_tickets ?? emp.activeTickets ?? emp.open_tickets ?? 0);
-      const resolved = Number(emp.resolved_tickets ?? emp.resolvedTickets ?? 0);
-      const total = active + resolved;
-      const slaRate = isPresent(emp.sla_compliance_rate) ? `${Number(emp.sla_compliance_rate).toFixed(1)}%` : (isPresent(emp.compliance_rate) ? `${Number(emp.compliance_rate).toFixed(1)}%` : '—');
-      const avgRes = isPresent(emp.avg_resolution_hours) ? `${Number(emp.avg_resolution_hours).toFixed(1)}h` : (isPresent(emp.avg_resolution_time) ? `${emp.avg_resolution_time}h` : '—');
-
-      sumActive += active;
-      sumResolved += resolved;
-      sumTotal += total;
-
-      csv += [name, dept, role, active, resolved, total, slaRate, avgRes].map(csvCell).join(',') + '\r\n';
-    });
-
-    if (emps.length > 0) {
-      csv += `\r\n`;
-      csv += ['PORTFOLIO TOTALS', '—', '—', sumActive, sumResolved, sumTotal, '—', '—'].map(csvCell).join(',') + '\r\n';
-    }
-    return csv;
-  }
-
-  // Default: Overview Tab
-  const k = data?.kpis || {};
-  csv += `"1. EXECUTIVE OPERATIONAL METRICS & KPIS"\r\n`;
-  csv += ['Category', 'Metric Name', 'Current Value', 'Target / Unit', 'Status / Operational Notes'].map(csvCell).join(',') + '\r\n';
-
-  const addMetric = (cat, name, val, unit = '', note = '') => {
-    csv += [cat, name, isPresent(val) ? val : 'Unavailable', unit, note].map(csvCell).join(',') + '\r\n';
-  };
-
-  addMetric('Ticket Volume', 'Total Tickets Logged', k.total_tickets, 'tickets', 'Overall period volume');
-  addMetric('Ticket Volume', 'Resolved Tickets', k.resolved_tickets, 'tickets', 'Resolved and closed tickets');
-  addMetric('Ticket Volume', 'Open Backlog', k.open_tickets, 'tickets', 'Currently active pending triage/resolution');
-  addMetric('Ticket Volume', 'In Progress Workload', k.in_progress_tickets, 'tickets', 'Under active technician servicing');
-  addMetric('Ticket Volume', 'On Hold Tickets', k.on_hold_tickets, 'tickets', 'Awaiting customer or external parts');
-  addMetric('Ticket Volume', 'Closed Records', k.closed_tickets, 'tickets', 'Final closed status');
-  addMetric('SLA Adherence', 'SLA Compliance Rate', isPresent(k.sla_compliance_rate) ? `${Number(k.sla_compliance_rate).toFixed(1)}%` : 'Unavailable', 'Target ≥ 90%', Number(k.sla_compliance_rate) >= 90 ? 'Compliant' : 'Needs Attention');
-  addMetric('SLA Adherence', 'Tickets Within SLA', k.sla_met_count, 'tickets', 'Met resolution deadline');
-  addMetric('SLA Adherence', 'Tickets Breached SLA', k.sla_breached_count, 'tickets', 'Exceeded target deadline');
-  addMetric('Resolution Speed', 'Average Resolution Time', isPresent(k.avg_resolution_hours) ? `${Number(k.avg_resolution_hours).toFixed(1)}` : 'Unavailable', 'Target ≤ 8.0 hrs', 'Mean time from creation to resolution');
-  addMetric('Client Satisfaction', 'Average CSAT Score', isPresent(k.csat_score) ? `${Number(k.csat_score).toFixed(1)} / 5.0` : 'Unavailable', 'Target ≥ 4.5', isPresent(k.csat_score) ? 'Based on verified customer feedback' : 'No survey ratings collected in period');
-  addMetric('Client Satisfaction', 'Total Feedback Reviews', k.total_csat_reviews, 'surveys', 'Customer CSAT submissions');
-  addMetric('Workforce Capacity', 'Active Service Technicians', k.active_employees_count, 'personnel', 'Available duty technicians');
-
-  csv += `\r\n`;
-
-  // Status breakdown
-  const st = data?.status_distribution || {};
-  if (Object.keys(st).length > 0) {
-    csv += `"2. TICKET STATUS BREAKDOWN"\r\n`;
-    csv += ['Status Name', 'Ticket Count'].map(csvCell).join(',') + '\r\n';
-    Object.entries(st).forEach(([sName, count]) => {
-      csv += [sName, count].map(csvCell).join(',') + '\r\n';
-    });
-    csv += `\r\n`;
-  }
-
-  // Recurring categories
-  const categories = data?.recurring_issues?.top_categories || [];
-  if (categories.length > 0) {
-    csv += `"3. TOP RECURRING PROBLEM CATEGORIES"\r\n`;
-    csv += ['Category', 'Incidents Count', 'Percentage of Volume'].map(csvCell).join(',') + '\r\n';
-    categories.forEach((c) => {
-      csv += [c.name, c.count, isPresent(c.percentage) ? `${c.percentage}%` : '—'].map(csvCell).join(',') + '\r\n';
-    });
-    csv += `\r\n`;
-  }
-
-  // Recurring equipment
-  const equipment = data?.recurring_issues?.top_equipment || [];
-  if (equipment.length > 0) {
-    csv += `"4. TOP RECURRING EQUIPMENT ISSUES"\r\n`;
-    csv += ['Equipment / Model', 'Incident Count', 'Percentage of Volume'].map(csvCell).join(',') + '\r\n';
-    equipment.forEach((m) => {
-      csv += [m.name, m.count, isPresent(m.percentage) ? `${m.percentage}%` : '—'].map(csvCell).join(',') + '\r\n';
-    });
-    csv += `\r\n`;
-  }
-
-  // Branch comparisons (if present)
-  const branches = data?.branch_comparisons || data?.branchComparison || [];
-  if (branches.length > 0) {
-    csv += `"5. HOSPITAL BRANCH COMPARATIVE PERFORMANCE"\r\n`;
-    csv += ['Branch Name', 'Total Tickets', 'Resolved Tickets', 'SLA Compliance (%)', 'Avg Resolution (hrs)', 'CSAT Rating'].map(csvCell).join(',') + '\r\n';
-    branches.forEach((b) => {
-      csv += [b.name, b.total_tickets ?? b.totalTickets ?? 0, b.resolved_tickets ?? b.resolvedTickets ?? 0, ((b.sla_compliance_rate ?? b.slaCompliance) != null ? `${b.sla_compliance_rate ?? b.slaCompliance}%` : '—'), b.avg_resolution_hours ?? b.avgResolutionTime ?? '—', b.csat_score ?? b.avgCsat ?? '—'].map(csvCell).join(',') + '\r\n';
-    });
-  }
-
-  return csv;
-}
-
-/** CSV for the operational dashboards (Branch and System) - Dynamic & Filter-Aware. */
-export function exportAnalyticsToCsv(data, periodOrOptions = '', options = {}) {
-  const opts = typeof periodOrOptions === 'object' && periodOrOptions !== null
-    ? periodOrOptions
-    : { period: periodOrOptions, ...options };
-
-  const csvContent = buildDynamicAnalyticsCsv(data, opts);
-  const tabSlug = (opts.activeTab || 'Operational').replace(/\s+/g, '_');
-  const filename = `SBSI_${tabSlug}_Analytics_${todayStamp()}.csv`;
-  downloadCsv(filename, csvContent);
-}
-
-/** CSV for the predictive forecast - Dynamic & Filter-Aware. */
-export function exportPredictiveToCsv(data, periodOrOptions = '', options = {}) {
-  const opts = typeof periodOrOptions === 'object' && periodOrOptions !== null
-    ? periodOrOptions
-    : { period: periodOrOptions, ...options };
-
-  const periodText = formatPeriodString(opts.period, opts.dateFrom, opts.dateTo);
-  const branchName = opts.branchName || 'Main Branch';
-  const timestampPHT = new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' });
-
-  let csv = `${csvCell('Predictive Risk & Volume Forecast Report')}\r\n`;
-  csv += `Generated At:,${csvCell(timestampPHT + ' PHT')}\r\n`;
-  csv += `Branch Scope:,${csvCell(branchName)}\r\n`;
-  csv += `Historical Analysis Window:,${csvCell(periodText)}\r\n`;
-  csv += `Model Engine:,${csvCell('Gemini AI 2.0 & Regression Trend Baseline')}\r\n\r\n`;
-
-  const rows = buildPredictiveExportRows(data);
-  csv += EXPORT_HEADERS.map(csvCell).join(',') + '\r\n';
-  rows.forEach((r) => {
-    csv += r.map(csvCell).join(',') + '\r\n';
-  });
-
-  downloadCsv(`SBSI_Predictive_Forecast_${todayStamp()}.csv`, csv);
-}
-
-/** Kept for existing callers: the master report is the operational analytics report. */
-export function exportMasterReportToCsv(data) {
-  exportAnalyticsToCsv(data);
-}
-
-/**
- * Structured CSV Export with Clean Metadata & Table Layout (Pic 3 Design)
- */
-export function exportStructuredCsv(filename, headers, rows, filterSummary = {}) {
-  const dateStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' });
-  const title = filterSummary.reportType || 'Operational Analytics Report';
-
-  let csv = `${csvCell(title)}\r\n`;
-  csv += `Generated At:,${csvCell(dateStr + ' PHT')}\r\n`;
-  csv += `Branch Scope:,${csvCell(filterSummary.branch || 'All Branches')}\r\n`;
-  csv += `Date Range:,${csvCell(filterSummary.dateRange || 'Standard Period')}\r\n`;
-  csv += `Department:,${csvCell(filterSummary.department || 'All Departments')}\r\n`;
-  if (filterSummary.priority && filterSummary.priority !== 'All') {
-    csv += `Priority:,${csvCell(filterSummary.priority)}\r\n`;
-  }
-  csv += `Total Records:,${csvCell(rows.length)}\r\n\r\n`;
-
-  // Headers
-  csv += headers.map(csvCell).join(',') + '\r\n';
-
-  // Rows
-  rows.forEach((r) => {
-    let rowValues;
-    if (Array.isArray(r)) {
-      rowValues = headers.map((_, i) => csvCell(r[i]));
-    } else {
-      rowValues = headers.map((h) => {
-        const val = r[h] !== undefined ? r[h] : (r[h.toLowerCase().replace(/\s+/g, '_')] ?? '');
-        return csvCell(val);
-      });
-    }
-    csv += rowValues.join(',') + '\r\n';
-  });
-
-  downloadCsv(filename.endsWith('.csv') ? filename : `${filename}.csv`, csv);
-}
 
 function downloadBytes(filename, bytes, mime) {
   const blob = new Blob([bytes], { type: mime });

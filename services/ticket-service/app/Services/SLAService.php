@@ -142,7 +142,8 @@ class SLAService
                     ->first();
 
                 if ($branchCategorySla) {
-                    $responseTimeLimit = (int) ($branchCategorySla->response_time_limit ?: 30);
+                    $priorityDefaults = $this->resolvePriorityDefaultSla($priority);
+                    $responseTimeLimit = (int) ($branchCategorySla->response_time_limit ?: ($priorityDefaults['response_time_limit'] ?? 30));
                     $resolutionTimeLimit = (int) $branchCategorySla->resolution_time_limit;
 
                     return [
@@ -216,6 +217,14 @@ class SLAService
         $responseTimeLimit = $slaRecord ? ($slaRecord->response_time_minutes ?? 1440) : 1440;
         $resolutionTimeLimit = $slaRecord ? ($slaRecord->resolution_time_minutes ?? 2880) : 2880;
 
+        if ($slaRecord && ($policy === 'dynamic' || empty($policy))) {
+            $priorityDefaults = $this->resolvePriorityDefaultSla($priority);
+            if ($priorityDefaults !== null) {
+                $responseTimeLimit = $priorityDefaults['response_time_limit'];
+                $resolutionTimeLimit = $priorityDefaults['resolution_time_limit'];
+            }
+        }
+
         return [
             'sla_rule_id' => null,
             'sla_ID' => $slaId,
@@ -225,6 +234,45 @@ class SLAService
             'resolution_time_limit' => (int) $resolutionTimeLimit,
             'is_fallback' => true,
             'is_branch_override' => false,
+        ];
+    }
+
+    /**
+     * Resolve system-wide Priority SLA limits from ticket_priorities when configured.
+     *
+     * @return array{response_time_limit: int, resolution_time_limit: int}|null
+     */
+    private function resolvePriorityDefaultSla(string $priority): ?array
+    {
+        $trimmed = strtolower(trim($priority));
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (
+            !\Illuminate\Support\Facades\Schema::hasColumn('ticket_priorities', 'response_time_limit')
+            || !\Illuminate\Support\Facades\Schema::hasColumn('ticket_priorities', 'resolution_time_limit')
+        ) {
+            return null;
+        }
+
+        $row = DB::table('ticket_priorities')
+            ->whereRaw('LOWER(priority_name) = ?', [$trimmed])
+            ->first(['response_time_limit', 'resolution_time_limit']);
+
+        if (!$row) {
+            return null;
+        }
+
+        $resp = (int) ($row->response_time_limit ?? 0);
+        $res = (int) ($row->resolution_time_limit ?? 0);
+        if ($resp <= 0 || $res <= 0) {
+            return null;
+        }
+
+        return [
+            'response_time_limit' => $resp,
+            'resolution_time_limit' => $res,
         ];
     }
 
@@ -342,7 +390,7 @@ class SLAService
 
         $timezone = (string) ($config['timezone'] ?? $defaults['timezone']);
         if (!in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
-            $timezone = 'UTC';
+            $timezone = $defaults['timezone'];
         }
 
         [$startHour, $startMinute] = array_map('intval', explode(':', (string) ($config['startTime'] ?? $defaults['startTime'])) + [0, 0]);
