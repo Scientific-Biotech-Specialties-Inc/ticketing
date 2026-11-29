@@ -61,7 +61,6 @@ vi.mock('@/services/ticketService', () => ({
   getDepartments: vi.fn(() => Promise.resolve([])),
   getSLARules: vi.fn(() => Promise.resolve([])),
   getWorkflowStatuses: vi.fn(() => Promise.resolve([])),
-  getEscalationRules: vi.fn(() => Promise.resolve([])),
   getTicketFormOptions: vi.fn(() => Promise.resolve({ problem_categories: [], ticket_priorities: [] })),
   getTicketLimitConfig: vi.fn(() => Promise.resolve({})),
   getTicketNumberFormatConfig: vi.fn(() => Promise.resolve({})),
@@ -669,5 +668,25 @@ describe('SuperAdminTicketConfig - Priority Levels color picker', () => {
         color: '#1D4ED8',
       });
     });
+  });
+
+  it('opens the 3-dots action menu via collision-aware DropdownMenu and supports Edit and Delete', async () => {
+    render(<SuperAdminTicketConfig />);
+
+    await screen.findByText('Critical');
+
+    const triggers = screen.getAllByRole('button', { name: 'Actions' });
+    const lastTrigger = triggers[triggers.length - 1];
+    fireEvent.pointerDown(lastTrigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    fireEvent.click(lastTrigger);
+
+    const editItem = await screen.findByRole('menuitem', { name: 'Edit' });
+    const deleteItem = await screen.findByRole('menuitem', { name: 'Delete' });
+    expect(editItem).toBeInTheDocument();
+    expect(deleteItem).toBeInTheDocument();
+
+    fireEvent.click(editItem);
+    expect(await screen.findByText('Edit Priority')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Critical')).toBeInTheDocument();
   });
 });

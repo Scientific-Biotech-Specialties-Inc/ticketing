@@ -18,6 +18,7 @@ import {
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
@@ -520,14 +521,11 @@ export default function ITManagerTickets() {
               {loading ? (
                 <DataTableSkeleton columns={7} rows={6} />
               ) : paginatedTickets.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="h-64 text-center">
-                    <DataTableEmptyState
-                      title="No tickets match your filter criteria"
-                      description="Try widening your search terms or clearing specific status and assignee filters."
-                    />
-                  </TableCell>
-                </TableRow>
+                <DataTableEmptyState
+                  colSpan={7}
+                  title="No tickets match your filter criteria"
+                  description="Try widening your search terms or clearing specific status and assignee filters."
+                />
               ) : (
                 paginatedTickets.map((t) => (
                   <TableRow
@@ -562,9 +560,14 @@ export default function ITManagerTickets() {
 
                     {/* Status */}
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} size="sm">
-                        {holdRequestDisplayStatus(t)}
-                      </Badge>
+                      <div className="flex flex-col items-start gap-1">
+                        <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} size="sm">
+                          {holdRequestDisplayStatus(t)}
+                        </Badge>
+                        {t.escalation_timer && (
+                          <EscalationCountdownBadge timer={t.escalation_timer} size="sm" />
+                        )}
+                      </div>
                     </TableCell>
 
                     {/* Assigned Technician */}

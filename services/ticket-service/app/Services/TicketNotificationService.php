@@ -44,7 +44,7 @@ class TicketNotificationService
         if (!$eventKey) return null;
         return match ($eventKey) {
             'ticket_created' => 'new_ticket',
-            'ticket_assigned', 'ticket_escalated' => 'escalation_delegation',
+            'ticket_assigned', 'ticket_escalated', 'escalation_step_up_reminder', 'escalation_stepped_up' => 'escalation_delegation',
             'ticket_status_changed', 'ticket_resolved', 'ticket_closed' => 'status_update',
             'new_message' => 'new_message',
             'sla_breach_warning', 'overdue_sla_breach' => 'overdue_sla_breach',

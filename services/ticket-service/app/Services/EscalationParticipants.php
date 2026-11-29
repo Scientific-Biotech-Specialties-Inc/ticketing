@@ -18,12 +18,13 @@ class EscalationParticipants
     /**
      * @param  int[]  $managerIds
      * @param  string|null  $level  EscalationChain level (team_lead or branch_admin); null for SLA breach alerts
+     * @return int|null  the audit row id, or null when there was nobody to record
      */
-    public function record(int $ticketId, array $managerIds, int $actorId, string $actorType, ?string $reason, ?string $level = null): void
+    public function record(int $ticketId, array $managerIds, int $actorId, string $actorType, ?string $reason, ?string $level = null): ?int
     {
         $managerIds = array_values(array_unique(array_filter(array_map('intval', $managerIds))));
         if (empty($managerIds)) {
-            return;
+            return null;
         }
 
         $managers = DB::table('employees')
@@ -34,7 +35,7 @@ class EscalationParticipants
             ->values()
             ->all();
 
-        DB::table('ticket_audit_logs')->insert([
+        return (int) DB::table('ticket_audit_logs')->insertGetId([
             'ticket_ID' => $ticketId,
             'action_type' => self::EVENT,
             'event_type' => self::EVENT,

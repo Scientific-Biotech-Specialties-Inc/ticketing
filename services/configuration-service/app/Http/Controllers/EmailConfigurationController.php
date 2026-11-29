@@ -17,6 +17,9 @@ class EmailConfigurationController extends Controller
     /** Event keys whose template may be missing, mapped to the template used instead. */
     private const TEMPLATE_FALLBACKS = [
         'ticket_department_routed' => 'ticket_assigned',
+        // Automatic escalation step up: the reminder and the step up reuse the escalation template.
+        'escalation_step_up_reminder' => 'ticket_escalated',
+        'escalation_stepped_up' => 'ticket_escalated',
     ];
 
     /**

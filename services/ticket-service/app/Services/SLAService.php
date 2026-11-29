@@ -355,6 +355,48 @@ class SLAService
     }
 
     /**
+     * Business minutes from $from to $to: the inverse of addBusinessHours(), so
+     * addBusinessHours($from, businessMinutesBetween($from, $to)) lands on $to whenever $to is
+     * inside business time, DST days included. Counted in the business timezone; time outside
+     * working hours counts as zero. With business hours disabled it is elapsed minutes.
+     */
+    public function businessMinutesBetween(Carbon $from, Carbon $to, array $config = []): int
+    {
+        if ($to->lte($from)) {
+            return 0;
+        }
+
+        $hours = $this->normalizeBusinessHours(!empty($config) ? $config : TicketConfigurationService::getBusinessHoursConfig());
+        if (!$hours['enabled']) {
+            return intdiv($to->getTimestamp() - $from->getTimestamp(), 60);
+        }
+
+        $end = $to->copy()->setTimezone($hours['timezone']);
+        $current = $this->advanceToNextBusinessWindow($from->copy()->setTimezone($hours['timezone']), $hours);
+        $total = 0;
+
+        // Bounded: one pass per business day, far beyond any step up window or hold. Mirrors
+        // addBusinessHours(): a whole day counts elapsed time to its end, and the last partial day
+        // counts wall clock minutes (as addMinutes() lands there), so the two stay exact inverses.
+        for ($i = 0; $i < 5000 && $current->lt($end); $i++) {
+            $endOfDay = $current->copy()->setTime($hours['endHour'], $hours['endMinute'], 0);
+            if ($end->lt($endOfDay)) {
+                $wall = fn (Carbon $at) => Carbon::parse($at->format('Y-m-d H:i:s'), 'UTC')->getTimestamp();
+                $total += intdiv(max(0, $wall($end) - $wall($current)), 60);
+                break;
+            }
+            $total += intdiv(max(0, $endOfDay->getTimestamp() - $current->getTimestamp()), 60);
+
+            $current = $this->advanceToNextBusinessWindow(
+                $current->copy()->addDay()->setTime($hours['startHour'], $hours['startMinute'], 0),
+                $hours
+            );
+        }
+
+        return $total;
+    }
+
+    /**
      * Advance a timestamp (already in the business timezone) to the next working moment.
      */
     protected function advanceToNextBusinessWindow(Carbon $time, ?array $hours = null): Carbon

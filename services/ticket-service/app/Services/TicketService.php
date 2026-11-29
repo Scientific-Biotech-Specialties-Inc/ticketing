@@ -2111,6 +2111,21 @@ class TicketService
             }
         });
 
+        // This endpoint writes status and assignee directly, so it tells the escalation countdown
+        // itself: leaving Escalated ends it, and a team lead reassigning counts as acting on it.
+        try {
+            $stepUp = app(EscalationStepUpService::class);
+            $staffActorId = $actorType === 'customer' ? null : ((int) $assignedBy ?: null);
+            if ($statusToSet !== null && $statusToSet !== 5 && (int) $ticket->ticket_status_ID !== $statusToSet) {
+                $stepUp->onStatusChanged($ticketId, (int) $ticket->ticket_status_ID, $statusToSet, $staffActorId);
+            }
+            if (collect($changes)->contains(fn ($c) => $c['field'] === 'assigned_to')) {
+                $stepUp->onAssigneesChanged($ticketId, $staffActorId);
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Failed to update the escalation step up timer for ticket #{$ticketId}: " . $e->getMessage());
+        }
+
         if ($statusToSet === 5) {
             $escReason = $validated['escalation_reason'] ?? $validated['reason'] ?? 'Escalated by Customer Service for supervisory review.';
             $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
@@ -2137,10 +2152,21 @@ class TicketService
             $assignedManagerId = $escalationManagerIds[0] ?? null;
 
             // The escalation managers may join the ticket conversation (messaging-service checks this).
+            $escalationAuditId = null;
             try {
-                app(EscalationParticipants::class)->record($ticketId, $escalationManagerIds, (int) $assignedBy, (string) $actorType, $escReason, $escalationLevel);
+                $escalationAuditId = app(EscalationParticipants::class)->record($ticketId, $escalationManagerIds, (int) $assignedBy, (string) $actorType, $escReason, $escalationLevel);
             } catch (\Throwable $e) {
                 Log::warning("Failed to record escalation managers for ticket #{$ticketId}: " . $e->getMessage());
+            }
+
+            // A team lead escalation starts the countdown to the branch admin; a first step that is
+            // already the branch admin has nowhere further to go.
+            if ($escalationLevel === EscalationChain::LEVEL_TEAM_LEAD && !empty($step['ids'] ?? [])) {
+                try {
+                    app(EscalationStepUpService::class)->start($freshTicket, $step['ids'], $escalationAuditId);
+                } catch (\Throwable $e) {
+                    Log::warning("Failed to start the escalation step up timer for ticket #{$ticketId}: " . $e->getMessage());
+                }
             }
 
             $mgrTitle = "Urgent: Ticket Escalated - {$ticketRef}";

@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Rules\NoMarkup;
 use App\Services\EscalationChain;
+use App\Services\EscalationStepUpService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class EscalationController extends Controller
 {
@@ -31,8 +33,9 @@ class EscalationController extends Controller
 
         $raw = $request->query('employee_ids');
         $employeeIds = $raw === null ? null : array_map('intval', array_filter(explode(',', (string) $raw), 'strlen'));
+        $department = trim((string) $request->query('department', ''));
 
-        return response()->json($this->chain->preview($ticket, $employeeIds));
+        return response()->json($this->chain->preview($ticket, $employeeIds, $department !== '' ? $department : null));
     }
 
     /**
@@ -52,5 +55,37 @@ class EscalationController extends Controller
         $result = $this->chain->escalateToBranchAdmin($ticketId, $user, trim($validated['reason']));
 
         return response()->json($result['data'], $result['status']);
+    }
+
+    /**
+     * A team lead on the escalation countdown takes ownership, so it never moves to the branch admin.
+     */
+    public function acknowledge(Request $request, EscalationStepUpService $stepUp, int $ticketId): JsonResponse
+    {
+        $user = $request->user();
+        if (!$user || empty($user->emp_id)) {
+            return response()->json(['message' => 'Only staff can acknowledge escalations.'], 403);
+        }
+
+        $result = $stepUp->acknowledge($ticketId, $user);
+
+        return response()->json($result['data'], $result['status']);
+    }
+
+    /**
+     * The latest escalation countdown of a ticket, or null. Staff only: customers never see it.
+     */
+    public function timer(Request $request, EscalationStepUpService $stepUp, int $ticketId): JsonResponse
+    {
+        $user = $request->user();
+        if (!$user || empty($user->emp_id)) {
+            return response()->json(['message' => 'Only staff can view escalation countdowns.'], 403);
+        }
+
+        if (!DB::table('tickets')->where('ticket_ID', $ticketId)->exists()) {
+            return response()->json(['message' => 'Ticket not found.'], 404);
+        }
+
+        return response()->json($stepUp->timerPayload($ticketId, (int) $user->emp_id));
     }
 }

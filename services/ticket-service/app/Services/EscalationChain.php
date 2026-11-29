@@ -46,11 +46,12 @@ class EscalationChain
     /**
      * Who an escalation would reach, for display before escalating or assigning: the team leads per
      * department, then the branch admins. With employee ids it previews those employees as the
-     * assignees; without, it uses the ticket's current assignees. Same rules as firstStep.
+     * assignees; with a department name (when unassigned) it previews that department's leads;
+     * without either, it uses the ticket's current assignees or department.
      *
      * @param  int[]|null  $employeeIds
      */
-    public function preview(object $ticket, ?array $employeeIds = null): array
+    public function preview(object $ticket, ?array $employeeIds = null, ?string $department = null): array
     {
         $employeeIds = $employeeIds === null
             ? $this->assigneeIds($ticket)
@@ -69,6 +70,13 @@ class EscalationChain
                         ->map(fn ($m) => $this->person($m))->values()->all(),
                 ];
             }
+        } elseif ($department !== null && trim($department) !== '') {
+            $deptName = trim($department);
+            $rows = $this->teamLeadsForDepartment($ticket, $deptName);
+            $departments[] = [
+                'department' => $deptName,
+                'team_leads' => $rows->map(fn ($m) => $this->person($m))->values()->all(),
+            ];
         } else {
             $ids = $this->teamLeadIds($ticket);
             $rows = empty($ids) ? collect() : DB::table('employees')->whereIn('emp_id', $ids)->get();
@@ -143,18 +151,27 @@ class EscalationChain
             return [];
         }
 
+        return $this->teamLeadsForDepartment($ticket, $departmentName)
+            ->pluck('emp_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * Active team leads (managers) of a department in the ticket's branch.
+     */
+    private function teamLeadsForDepartment(object $ticket, string $departmentName): \Illuminate\Support\Collection
+    {
         return $this->inBranch(DB::table('employees'), $this->sla->ticketBranchId($ticket))
             ->where('is_active', 1)
-            ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower($departmentName)])
+            ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower(trim($departmentName))])
             ->whereNotIn(DB::raw('LOWER(TRIM(COALESCE(role, "")))'), self::ADMIN_ROLES)
             ->where(function ($q) {
                 $q->whereRaw('LOWER(TRIM(COALESCE(position_level, ""))) = ?', ['manager'])
                     ->orWhereRaw('LOWER(COALESCE(role, "")) LIKE ?', ['%manager%']);
             })
             ->orderBy('emp_id')
-            ->pluck('emp_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+            ->get();
     }
 
     /**
@@ -204,14 +221,22 @@ class EscalationChain
             return true;
         }
 
-        // Same rule as the manager's ticket list: an Escalated ticket worked by their department in their branch.
+        return $this->managesWorkingDepartment($ticket, $empId);
+    }
+
+    /**
+     * Same rule as the manager's ticket list: an Escalated ticket worked by this employee's
+     * department in their branch.
+     */
+    public function managesWorkingDepartment(object $ticket, int $empId): bool
+    {
         $employee = DB::table('employees')->where('emp_id', $empId)->first(['emp_id', 'department', 'branch_id']);
         if (!$employee) {
             return false;
         }
         $branchId = (int) ($employee->branch_id ?? 0) ?: 1;
 
-        return in_array($ticketId, $this->participants->ticketIdsForManager($empId, $employee->department, $branchId), true);
+        return in_array((int) $ticket->ticket_ID, $this->participants->ticketIdsForManager($empId, $employee->department, $branchId), true);
     }
 
     /**
@@ -238,6 +263,23 @@ class EscalationChain
             ]];
         }
 
+        $leadName = trim(($actor->first_name ?? '') . ' ' . ($actor->last_name ?? '')) ?: 'The team lead';
+
+        return $this->stepUpToBranchAdmin($ticket, $actorId, 'employee', $reason, null, $leadName);
+    }
+
+    /**
+     * Move an escalation up to the branch admin: shared by the team lead's button and the automatic
+     * step up. Inside one transaction it records the branch admin level and ends the countdown
+     * (stepped_up for the scheduler, which passes its timer; stopped as a manual escalation for the
+     * team lead). Notifications, broadcast and cache clearing run after the commit.
+     *
+     * @param  array{timer_id: int, reason: string}|null  $timer  the scheduler's claimed timer
+     * @return array{status: int, data: array}
+     */
+    public function stepUpToBranchAdmin(object $ticket, int $actorId, string $actorType, string $reason, ?array $timer = null, ?string $actorName = null): array
+    {
+        $ticketId = (int) $ticket->ticket_ID;
         $adminIds = $this->branchAdminIds($ticket);
         if (empty($adminIds)) {
             return ['status' => 422, 'data' => [
@@ -246,12 +288,52 @@ class EscalationChain
             ]];
         }
 
-        $this->participants->record($ticketId, $adminIds, $actorId, 'employee', $reason, self::LEVEL_BRANCH_ADMIN);
+        $stepUp = app(EscalationStepUpService::class);
+        $claimed = DB::transaction(function () use ($ticketId, $adminIds, $actorId, $actorType, $reason, $timer, $stepUp) {
+            if ($timer !== null) {
+                $now = now();
+                $affected = DB::table(EscalationStepUpService::TABLE)
+                    ->where('id', $timer['timer_id'])
+                    ->where('state', EscalationStepUpService::STATE_RUNNING)
+                    ->update([
+                        'state' => EscalationStepUpService::STATE_STEPPED_UP,
+                        'open_ticket_id' => null,
+                        'stepped_up_at' => $now,
+                        'step_up_reason' => $timer['reason'],
+                        'updated_at' => $now,
+                    ]);
+                // Another scheduler run, or a team lead, got there first.
+                if ($affected !== 1) {
+                    return false;
+                }
+            } else {
+                // The countdown is secondary here: a failure to end it never blocks the escalation,
+                // and the scheduler's recheck ends it once the ticket is at branch admin level.
+                try {
+                    $stepUp->stop($ticketId, EscalationStepUpService::STOP_MANUAL_ESCALATION, $actorId);
+                } catch (\Throwable $e) {
+                    Log::warning("Failed to end the escalation countdown of ticket #{$ticketId}: " . $e->getMessage());
+                }
+            }
 
+            $this->participants->record($ticketId, $adminIds, $actorId, $actorType, $reason, self::LEVEL_BRANCH_ADMIN);
+
+            return true;
+        });
+        if (!$claimed) {
+            return ['status' => 409, 'data' => [
+                'message' => 'This escalation already moved on.',
+                'code' => 'ESCALATION_ALREADY_MOVED',
+            ]];
+        }
+
+        $automatic = $timer !== null;
         $ref = TicketNumberGeneratorService::refFor($ticketId, $ticket->ticket_number ?? null);
-        $leadName = trim(($actor->first_name ?? '') . ' ' . ($actor->last_name ?? '')) ?: 'The team lead';
         $title = "Urgent: Ticket Escalated - {$ref}";
-        $message = "{$leadName} escalated Ticket {$ref}: \"{$ticket->title}\" to you. Reason: \"{$reason}\".";
+        $message = $automatic
+            ? "Ticket {$ref}: \"{$ticket->title}\" was escalated to you automatically. Reason: \"{$reason}\"."
+            : ($actorName ?: 'The team lead') . " escalated Ticket {$ref}: \"{$ticket->title}\" to you. Reason: \"{$reason}\".";
+        $type = $automatic ? EscalationStepUpService::NOTIFY_STEPPED_UP : 'ticket_escalated';
         $category = (string) (DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '');
         $priority = (string) (DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '');
 
@@ -260,12 +342,12 @@ class EscalationChain
                 $this->notifications->notifyRecipient($adminId, 'employee', $title, $message, $ticketId, [
                     'ticket_id' => $ticketId,
                     'ticket_ref' => $ref,
-                    'type' => 'ticket_escalated',
+                    'type' => $type,
                     'escalation_level' => self::LEVEL_BRANCH_ADMIN,
                     'escalation_reason' => $reason,
                     'is_manager_alert' => true,
-                ], 'ticket_escalated');
-                $this->notifications->sendTicketEmail($adminId, $title, $message, $ticketId, (string) $ticket->title, $category, $priority, 'ticket_escalated', [
+                ], $automatic ? 'escalation_delegation' : 'ticket_escalated');
+                $this->notifications->sendTicketEmail($adminId, $title, $message, $ticketId, (string) $ticket->title, $category, $priority, $type, [
                     'escalation_reason' => $reason,
                 ]);
             } catch (\Throwable $e) {

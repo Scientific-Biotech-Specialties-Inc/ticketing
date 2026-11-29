@@ -76,7 +76,6 @@ vi.mock('@/services/ticketService', () => ({
   getDepartments: vi.fn(() => Promise.resolve([])),
   getSLARules: vi.fn(() => Promise.resolve([])),
   getWorkflowStatuses: vi.fn(() => Promise.resolve([])),
-  getEscalationRules: vi.fn(() => Promise.resolve([])),
   getTicketFormOptions: vi.fn(() => Promise.resolve({ problem_categories: [], ticket_priorities: [] })),
   getTicketLimitConfig: vi.fn(() => Promise.resolve({})),
   getTicketNumberFormatConfig: vi.fn(() => Promise.resolve({})),
@@ -105,6 +104,11 @@ vi.mock('@/services/configurationService', () => ({
   getBusinessHoursConfig: vi.fn(() => Promise.resolve({ enabled: true, timezone: 'Asia/Manila', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5] })),
   updateBusinessHoursConfig: vi.fn((p) => Promise.resolve(p)),
   getFileLimitsConfig: vi.fn(() => Promise.resolve({})),
+  getEscalationStepUpConfig: vi.fn(() => Promise.resolve({
+    enabled: true, reminder_percent: 75, priorities: {}, fallback: { minutes: 480, clock: 'business' }, branches: [],
+  })),
+  saveEscalationStepUpConfig: vi.fn((p) => Promise.resolve(p)),
+  resetEscalationStepUpConfig: vi.fn(),
 }));
 
 describe('Branch SLAs tab', () => {
@@ -130,13 +134,33 @@ describe('Branch SLAs tab', () => {
     expect(branchContext.selectedBranchId).toBe('all');
   });
 
-  it('shows both SLA sections on one page with the precedence note', async () => {
+  it('expands one chevron section at a time from category policies to priority overrides to escalation', async () => {
     render(<SuperAdminTicketConfig />);
 
     expect(await screen.findByText(/1\. Category × Priority SLA Policies/)).toBeInTheDocument();
-    expect(screen.getByText(/2\. Priority SLA Overrides/)).toBeInTheDocument();
     expect(screen.getByTestId('sla-precedence-note')).toHaveTextContent('The first match applies');
     expect(screen.queryByRole('button', { name: /Add Category/i })).not.toBeInTheDocument();
+
+    const header = (testId) => within(screen.getByTestId(testId)).getAllByRole('button')[0];
+    expect(header('config-section-category')).toHaveAttribute('aria-expanded', 'true');
+    expect(header('config-section-priority')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/2\. Priority SLA Overrides/)).not.toBeInTheDocument();
+
+    fireEvent.click(header('config-section-priority'));
+    expect(await screen.findByText(/2\. Priority SLA Overrides/)).toBeInTheDocument();
+    expect(screen.queryByText(/1\. Category × Priority SLA Policies/)).not.toBeInTheDocument();
+
+    fireEvent.click(header('config-section-escalation'));
+    expect(await screen.findByText(/3\. Escalation Step-Up/)).toBeInTheDocument();
+    expect(screen.getByText(/follows the system-wide step-up windows/)).toBeInTheDocument();
+
+    // Clicking the open header collapses it.
+    fireEvent.click(header('config-section-escalation'));
+    expect(screen.queryByText(/3\. Escalation Step-Up/)).not.toBeInTheDocument();
+    expect(header('config-section-escalation')).toHaveAttribute('aria-expanded', 'false');
+
+    // Back to the first section so later tests start from it.
+    fireEvent.click(header('config-section-category'));
   });
 
   it.each(['branch-config', 'branch-priority'])('opens for the old %s link', async (oldLink) => {

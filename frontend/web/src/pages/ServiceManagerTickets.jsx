@@ -11,6 +11,8 @@ import {
   ArrowLeft,
   RotateCcw,
   ArrowUpCircle,
+  CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -26,10 +28,12 @@ import { AssignModal } from '@/components/CSModals';
 import { DepartmentQueueSwitch } from '@/components/DepartmentQueueTab';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import EscalateToBranchAdminDialog from '@/components/manager/EscalateToBranchAdminDialog';
+import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import {
   getManagerTickets,
   getAssignableEmployees,
   assignTicketToEmployees,
+  acknowledgeEscalation,
 } from '@/services/ticketService';
 import { cn } from '@/lib/utils';
 import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
@@ -41,8 +45,10 @@ export default function ServiceManagerTickets() {
 
   // Data state
   const [tickets, setTickets] = useState([]);
+  const [serverTime, setServerTime] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [acknowledgingId, setAcknowledgingId] = useState(null);
 
   // Filter toolbar state
   const [search, setSearch] = useState('');
@@ -71,6 +77,7 @@ export default function ServiceManagerTickets() {
     try {
       const data = await getManagerTickets();
       setTickets(Array.isArray(data?.tickets) ? data.tickets : []);
+      setServerTime(data?.server_time || null);
       if (data?.manager_id) setManagerId(Number(data.manager_id));
       if (data?.scope?.department) setManagerDepartment(data.scope.department);
     } catch (err) {
@@ -130,6 +137,9 @@ export default function ServiceManagerTickets() {
         canReassign: Boolean(t.can_reassign),
         canEscalateToBranchAdmin: Boolean(t.can_escalate_to_branch_admin),
         escalatedToBranchAdmin: Boolean(t.escalated_to_branch_admin),
+        // The team lead this was escalated to may stop the countdown to the branch admin.
+        canAcknowledge: Boolean(t.can_escalate_to_branch_admin)
+          && ['running', 'paused'].includes(t.escalation_timer?.state),
       };
     });
   }, [tickets]);
@@ -227,6 +237,19 @@ export default function ServiceManagerTickets() {
     setEscalateTicket(null);
     toast.success(`${ticket.id || `Ticket #${ticket.ticket_ID}`} was escalated to the branch admin.`, 'Escalated');
     await loadTickets({ silent: true });
+  };
+
+  const handleAcknowledge = async (ticket) => {
+    setAcknowledgingId(ticket.ticket_ID);
+    try {
+      await acknowledgeEscalation(ticket.ticket_ID);
+      toast.success(`${ticket.id || `Ticket #${ticket.ticket_ID}`} stays with you and will not move to the branch admin automatically.`, 'Acknowledged');
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Could not acknowledge this escalation. Try again.');
+    } finally {
+      setAcknowledgingId(null);
+      await loadTickets({ silent: true });
+    }
   };
 
   const handleAssignSave = async (updated) => {
@@ -382,14 +405,11 @@ export default function ServiceManagerTickets() {
               {loading ? (
                 <DataTableSkeleton columns={7} rows={6} />
               ) : filteredTickets.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="h-64 text-center">
-                    <DataTableEmptyState
-                      title="No Service tickets found"
-                      description={hasActiveFilters ? "Try adjusting your search query or status filter." : "The Service ticket queue is currently all caught up."}
-                    />
-                  </TableCell>
-                </TableRow>
+                <DataTableEmptyState
+                  colSpan={7}
+                  title="No Service tickets found"
+                  description={hasActiveFilters ? "Try adjusting your search query or status filter." : "The Service ticket queue is currently all caught up."}
+                />
               ) : (
                 paginatedTickets.map((t) => (
                   <TableRow
@@ -424,9 +444,14 @@ export default function ServiceManagerTickets() {
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} className="text-[10px]">
-                        {holdRequestDisplayStatus(t, t.status || 'Pending Assignment')}
-                      </Badge>
+                      <div className="flex flex-col items-start gap-1">
+                        <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} className="text-[10px]">
+                          {holdRequestDisplayStatus(t, t.status || 'Pending Assignment')}
+                        </Badge>
+                        {t.escalation_timer && (
+                          <EscalationCountdownBadge timer={t.escalation_timer} serverTime={serverTime} className="text-[10px]" />
+                        )}
+                      </div>
                     </TableCell>
 
                     <TableCell>
@@ -481,6 +506,24 @@ export default function ServiceManagerTickets() {
                           >
                             <ArrowUpCircle className="w-3 h-3" />
                             <span>Escalate</span>
+                          </Button>
+                        )}
+                        {t.canAcknowledge && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={acknowledgingId === t.ticket_ID}
+                            title="Take ownership so this ticket does not move to the branch admin automatically"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAcknowledge(t);
+                            }}
+                            className="text-xs h-7 px-2.5 font-medium gap-1 cursor-pointer"
+                          >
+                            {acknowledgingId === t.ticket_ID
+                              ? <Loader2 className="w-3 h-3 animate-spin" />
+                              : <CheckCircle2 className="w-3 h-3" />}
+                            <span>Acknowledge</span>
                           </Button>
                         )}
                         {t.escalatedToBranchAdmin && (

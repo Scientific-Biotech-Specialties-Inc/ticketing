@@ -135,6 +135,106 @@ class TicketConfigurationService
     ];
 
     /**
+     * Automatic step up from team lead to branch admin (mirrors configuration-service
+     * 'escalation_step_up'). Priorities are keyed by name here; configuration-service stores them
+     * keyed by priority id, and normalizeEscalationStepUp() resolves the names when it falls back.
+     */
+    public const DEFAULT_ESCALATION_STEP_UP = [
+        'enabled' => true,
+        'reminder_percent' => 75,
+        'priorities' => [
+            'Critical' => ['minutes' => 60, 'clock' => 'wall'],
+            'High' => ['minutes' => 240, 'clock' => 'wall'],
+            'Medium' => ['minutes' => 480, 'clock' => 'business'],
+            'Low' => ['minutes' => 1440, 'clock' => 'business'],
+        ],
+        'fallback' => ['minutes' => 480, 'clock' => 'business'],
+        'branches' => [],
+    ];
+
+    private const ESCALATION_STEP_UP_CACHE_KEY = 'ticket:config:escalation_step_up';
+
+    /**
+     * The step up windows, from configuration-service (cached), or the code defaults when it is
+     * unreachable. Always returns priorities keyed by priority id.
+     */
+    public static function getEscalationStepUpConfig(): array
+    {
+        try {
+            return Cache::remember(self::ESCALATION_STEP_UP_CACHE_KEY, 300, function () {
+                $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
+                $response = Http::timeout(5)->get("{$configUrl}/api/ticket-configurations/escalation_step_up");
+                if (!$response->successful()) {
+                    throw new \RuntimeException('HTTP ' . $response->status());
+                }
+                $json = $response->json();
+
+                return self::normalizeEscalationStepUp((array) ($json['value'] ?? $json));
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Failed to fetch escalation step up configuration from configuration-service: ' . $e->getMessage());
+
+            return self::normalizeEscalationStepUp(self::DEFAULT_ESCALATION_STEP_UP);
+        }
+    }
+
+    /**
+     * Fill gaps with defaults and turn priority name keys into priority ids.
+     */
+    public static function normalizeEscalationStepUp(array $value): array
+    {
+        $defaults = self::DEFAULT_ESCALATION_STEP_UP;
+        $entry = function ($raw, array $fallback): array {
+            $raw = is_array($raw) ? $raw : [];
+            $minutes = (int) ($raw['minutes'] ?? $fallback['minutes']);
+            $clock = in_array($raw['clock'] ?? null, ['wall', 'business'], true) ? $raw['clock'] : $fallback['clock'];
+
+            return ['minutes' => $minutes > 0 ? $minutes : $fallback['minutes'], 'clock' => $clock];
+        };
+
+        $fallback = $entry($value['fallback'] ?? null, $defaults['fallback']);
+        $priorityIds = [];
+        try {
+            $priorityIds = DB::table('ticket_priorities')->pluck('priority_ID', 'priority_name')
+                ->mapWithKeys(fn ($id, $name) => [strtolower(trim((string) $name)) => (int) $id])->all();
+        } catch (\Throwable $e) {
+            // Without the table, name keys cannot be resolved; those entries fall back.
+        }
+        $byId = function (array $priorities) use ($priorityIds, $entry, $fallback): array {
+            $out = [];
+            foreach ($priorities as $key => $raw) {
+                $id = ctype_digit((string) $key) ? (int) $key : ($priorityIds[strtolower(trim((string) $key))] ?? 0);
+                if ($id > 0) {
+                    $out[$id] = $entry($raw, $fallback);
+                }
+            }
+
+            return $out;
+        };
+
+        $percent = (int) ($value['reminder_percent'] ?? $defaults['reminder_percent']);
+
+        $branches = [];
+        foreach ((array) ($value['branches'] ?? []) as $branchId => $branch) {
+            if ((int) $branchId <= 0 || !is_array($branch)) {
+                continue;
+            }
+            $branches[(int) $branchId] = [
+                'enabled' => array_key_exists('enabled', $branch) ? (bool) $branch['enabled'] : null,
+                'priorities' => $byId((array) ($branch['priorities'] ?? [])),
+            ];
+        }
+
+        return [
+            'enabled' => (bool) ($value['enabled'] ?? $defaults['enabled']),
+            'reminder_percent' => $percent >= 1 && $percent <= 99 ? $percent : $defaults['reminder_percent'],
+            'priorities' => $byId((array) ($value['priorities'] ?? $defaults['priorities'])),
+            'fallback' => $fallback,
+            'branches' => $branches,
+        ];
+    }
+
+    /**
      * Retrieve the SLA business hours configuration (who counts SLA minutes, and in which timezone).
      */
     public static function getBusinessHoursConfig(): array

@@ -8,11 +8,13 @@ import { getEscalationPreview } from '@/services/ticketService';
  * Loads who an escalation would reach, from the same rules the server uses when escalating.
  * employeeIds: preview these employees as the assignees; null uses the ticket's current assignees.
  */
-export function useEscalationPreview(ticketId, employeeIds = null, enabled = true) {
+export function useEscalationPreview(ticketId, employeeIds = null, enabled = true, { department = '' } = {}) {
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const key = Array.isArray(employeeIds) ? employeeIds.map(Number).sort((a, b) => a - b).join(',') : 'assignees';
+  const hasEmployees = Array.isArray(employeeIds) && employeeIds.length > 0;
+  const deptKey = hasEmployees ? '' : String(department || '').trim();
+  const key = hasEmployees ? employeeIds.map(Number).sort((a, b) => a - b).join(',') : `assignees:${deptKey}`;
 
   useEffect(() => {
     if (!enabled || !ticketId) return undefined;
@@ -20,7 +22,7 @@ export function useEscalationPreview(ticketId, employeeIds = null, enabled = tru
     setLoading(true);
     setError('');
     const timer = setTimeout(() => {
-      getEscalationPreview(ticketId, Array.isArray(employeeIds) ? employeeIds : undefined)
+      getEscalationPreview(ticketId, hasEmployees ? employeeIds : undefined, deptKey ? { department: deptKey } : undefined)
         .then((data) => { if (!cancelled) setPreview(data); })
         .catch((err) => {
           if (!cancelled) {

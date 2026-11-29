@@ -240,7 +240,181 @@ class TicketConfigurationController extends Controller
                 'burst_cooldown_seconds' => 300,
             ],
         ],
+        // Automatic step up of an escalation from the team lead to the branch admin when the team
+        // lead takes no action in time. Priorities are keyed by name here and stored keyed by
+        // priority id (see escalationStepUpDefaults()); clock is "wall" or "business".
+        'escalation_step_up' => [
+            'enabled' => true,
+            'reminder_percent' => 75,
+            'priorities' => [
+                'Critical' => ['minutes' => 60, 'clock' => 'wall'],
+                'High' => ['minutes' => 240, 'clock' => 'wall'],
+                'Medium' => ['minutes' => 480, 'clock' => 'business'],
+                'Low' => ['minutes' => 1440, 'clock' => 'business'],
+            ],
+            'fallback' => ['minutes' => 480, 'clock' => 'business'],
+            'branches' => [],
+        ],
     ];
+
+    /** Step up windows run from 15 minutes to one week. */
+    private const STEP_UP_MIN_MINUTES = 15;
+    private const STEP_UP_MAX_MINUTES = 10080;
+
+    /**
+     * The step up defaults with priority names turned into ids from ticket_priorities (shared
+     * database). Null when the priorities cannot be read, so nothing half resolved is persisted.
+     */
+    protected function escalationStepUpDefaults(): ?array
+    {
+        try {
+            $ids = DB::table('ticket_priorities')->pluck('priority_ID', 'priority_name')
+                ->mapWithKeys(fn ($id, $name) => [strtolower(trim((string) $name)) => (int) $id])->all();
+        } catch (\Throwable $e) {
+            Log::warning('Cannot resolve escalation step up priorities: ' . $e->getMessage());
+            return null;
+        }
+
+        $value = $this->defaults['escalation_step_up'];
+        $priorities = [];
+        foreach ($value['priorities'] as $name => $entry) {
+            $id = $ids[strtolower($name)] ?? null;
+            if ($id) {
+                $priorities[(string) $id] = $entry;
+            }
+        }
+        $value['priorities'] = (object) $priorities;
+        $value['branches'] = (object) [];
+
+        return $value;
+    }
+
+    /**
+     * The stored step up section; on first use the id keyed defaults are resolved and persisted
+     * once, so ids are never hardcoded and never recomputed.
+     */
+    protected function escalationStepUpValue(): array
+    {
+        $stored = TicketConfiguration::where('key', 'escalation_step_up')->value('value');
+        if (is_string($stored)) {
+            $stored = json_decode($stored, true);
+        }
+        if (is_array($stored) && !empty($stored)) {
+            return $stored;
+        }
+
+        $resolved = $this->escalationStepUpDefaults();
+        if ($resolved === null) {
+            return $this->defaults['escalation_step_up'];
+        }
+        TicketConfiguration::setByKey('escalation_step_up', $resolved);
+
+        return json_decode(json_encode($resolved), true);
+    }
+
+    /**
+     * Validate and normalize a step up payload. Returns [value, errors].
+     *
+     * @return array{0: array|null, 1: array<string, string[]>}
+     */
+    protected function validateEscalationStepUp(array $payload): array
+    {
+        $errors = [];
+        $add = function (string $field, string $message) use (&$errors) {
+            $errors[$field][] = $message;
+        };
+        $priorityIds = DB::table('ticket_priorities')->pluck('priority_ID')->map(fn ($id) => (int) $id)->all();
+        $branchIds = DB::table('branches')->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $entry = function ($raw, string $field) use ($add): ?array {
+            if (!is_array($raw)) {
+                $add($field, 'Each window needs minutes and a clock.');
+                return null;
+            }
+            $minutes = $raw['minutes'] ?? null;
+            $ok = true;
+            if (filter_var($minutes, FILTER_VALIDATE_INT) === false
+                || (int) $minutes < self::STEP_UP_MIN_MINUTES || (int) $minutes > self::STEP_UP_MAX_MINUTES) {
+                $add("{$field}.minutes", 'Minutes must be a whole number from ' . self::STEP_UP_MIN_MINUTES . ' to ' . self::STEP_UP_MAX_MINUTES . ' (one week).');
+                $ok = false;
+            }
+            if (!in_array($raw['clock'] ?? null, ['wall', 'business'], true)) {
+                $add("{$field}.clock", 'Clock must be wall or business.');
+                $ok = false;
+            }
+
+            return $ok ? ['minutes' => (int) $minutes, 'clock' => $raw['clock']] : null;
+        };
+        $priorities = function ($raw, string $field) use ($add, $entry, $priorityIds): array {
+            $out = [];
+            if ($raw === null) {
+                return $out;
+            }
+            if (!is_array($raw)) {
+                $add($field, 'Priorities must be a map of priority id to window.');
+                return $out;
+            }
+            foreach ($raw as $key => $window) {
+                if (!ctype_digit((string) $key) || !in_array((int) $key, $priorityIds, true)) {
+                    $add("{$field}.{$key}", "Priority {$key} does not exist.");
+                    continue;
+                }
+                $value = $entry($window, "{$field}.{$key}");
+                if ($value !== null) {
+                    $out[(string) (int) $key] = $value;
+                }
+            }
+
+            return $out;
+        };
+
+        if (!array_key_exists('enabled', $payload) || !is_bool($payload['enabled'])) {
+            $add('enabled', 'Enabled must be true or false.');
+        }
+        $percent = $payload['reminder_percent'] ?? null;
+        if (filter_var($percent, FILTER_VALIDATE_INT) === false || (int) $percent < 50 || (int) $percent > 95) {
+            $add('reminder_percent', 'Reminder percent must be a whole number from 50 to 95.');
+        }
+        $systemPriorities = $priorities($payload['priorities'] ?? [], 'priorities');
+        $fallback = $entry($payload['fallback'] ?? null, 'fallback');
+
+        $branches = [];
+        $rawBranches = $payload['branches'] ?? [];
+        if (!is_array($rawBranches)) {
+            $add('branches', 'Branches must be a map of branch id to override.');
+            $rawBranches = [];
+        }
+        foreach ($rawBranches as $branchId => $branch) {
+            $field = "branches.{$branchId}";
+            if (!ctype_digit((string) $branchId) || !in_array((int) $branchId, $branchIds, true)) {
+                $add($field, "Branch {$branchId} does not exist.");
+                continue;
+            }
+            if (!is_array($branch)) {
+                $add($field, 'Each branch override needs an enabled flag and priorities.');
+                continue;
+            }
+            if (array_key_exists('enabled', $branch) && !is_bool($branch['enabled'])) {
+                $add("{$field}.enabled", 'Enabled must be true or false.');
+            }
+            $branches[(string) (int) $branchId] = [
+                'enabled' => array_key_exists('enabled', $branch) ? (bool) $branch['enabled'] : true,
+                'priorities' => (object) $priorities($branch['priorities'] ?? [], "{$field}.priorities"),
+            ];
+        }
+
+        if (!empty($errors)) {
+            return [null, $errors];
+        }
+
+        return [[
+            'enabled' => (bool) $payload['enabled'],
+            'reminder_percent' => (int) $percent,
+            'priorities' => (object) $systemPriorities,
+            'fallback' => $fallback,
+            'branches' => (object) $branches,
+        ], []];
+    }
 
     /**
      * Verify that the request is authorized to modify system configuration.
@@ -416,6 +590,7 @@ class TicketConfigurationController extends Controller
         foreach ($this->defaults as $key => $defaultVal) {
             $result[$key] = $configs[$key] ?? $defaultVal;
         }
+        $result['escalation_step_up'] = $this->escalationStepUpValue();
 
         return response()->json($result);
     }
@@ -584,6 +759,9 @@ class TicketConfigurationController extends Controller
         }
         if ($normalizedKey === 'files') {
             $normalizedKey = 'file_limits';
+        }
+        if ($normalizedKey === 'escalation_step_up') {
+            return response()->json(['key' => $normalizedKey, 'value' => $this->escalationStepUpValue()]);
         }
         $value = TicketConfiguration::getByKey($normalizedKey, $this->defaults[$normalizedKey] ?? null);
 
@@ -963,6 +1141,36 @@ class TicketConfigurationController extends Controller
                 return response()->json([
                     'message' => "Notification recipient routing updated successfully.",
                     'key' => 'routing',
+                    'value' => $record->value,
+                ]);
+
+            case 'escalation_step_up':
+                [$value, $errors] = $this->validateEscalationStepUp(is_array($payload) ? $payload : []);
+                if ($value === null) {
+                    return response()->json([
+                        'message' => 'Validation Error: Invalid escalation step up configuration.',
+                        'errors' => $errors,
+                    ], 422);
+                }
+
+                $before = $this->escalationStepUpValue();
+                $record = TicketConfiguration::setByKey('escalation_step_up', $value);
+                $this->clearConfigCache('escalation_step_up');
+                $this->logAudit(
+                    $request,
+                    'config_update',
+                    'SLA & Escalation',
+                    'Escalation Step Up',
+                    $value['enabled']
+                        ? 'Updated automatic step up from team lead to branch admin (reminder at ' . $value['reminder_percent'] . ' percent, ' . count((array) $value['branches']) . ' branch overrides). Applies to escalations started from now on.'
+                        : 'Switched off automatic step up from team lead to branch admin. Open countdowns stop on the next scheduler run.',
+                    $before,
+                    $record->value
+                );
+
+                return response()->json([
+                    'message' => 'Escalation step up configuration updated successfully.',
+                    'key' => 'escalation_step_up',
                     'value' => $record->value,
                 ]);
 
@@ -1406,9 +1614,12 @@ class TicketConfigurationController extends Controller
 
         $before = TicketConfiguration::getByKey($normalizedKey, $this->defaults[$normalizedKey]);
         $defaultValue = $this->defaults[$normalizedKey];
+        if ($normalizedKey === 'escalation_step_up') {
+            $defaultValue = $this->escalationStepUpDefaults() ?? $defaultValue;
+        }
         $record = TicketConfiguration::setByKey($normalizedKey, $defaultValue);
 
-        if (in_array($normalizedKey, ['transitions', 'business_hours'], true)) {
+        if (in_array($normalizedKey, ['transitions', 'business_hours', 'escalation_step_up'], true)) {
             $this->clearConfigCache($normalizedKey);
         }
 

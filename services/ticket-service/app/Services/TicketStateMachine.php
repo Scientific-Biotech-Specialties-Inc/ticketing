@@ -870,6 +870,7 @@ class TicketStateMachine
         }
 
         // Execute database updates inside transaction
+        $fromStatusId = (int) $ticketRecord->ticket_status_ID;
         DB::transaction(function () use (
             $ticketId,
             &$updateFields,
@@ -879,7 +880,8 @@ class TicketStateMachine
             &$auditDetails,
             $resolvedTargetState,
             $currentState,
-            $context
+            $context,
+            $fromStatusId
         ) {
             // Checked again under a row lock so a concurrent archive cannot bring the label back.
             if (!empty($updateFields['custom_status_id'])) {
@@ -914,6 +916,23 @@ class TicketStateMachine
             // 1. Leaving On Hold -> resume SLA clock
             if ($currentState === self::STATE_ON_HOLD) {
                 $this->slaService->resumeClock($ticketId);
+            }
+
+            // The escalation countdown follows the same status move: On Hold pauses it, back to
+            // Escalated resumes it, any other exit from Escalated ends it.
+            if (isset($updateFields['ticket_status_ID'])) {
+                $isStaffActor = $actorId > 0 && !in_array(strtolower((string) $actorType), ['customer', 'client', 'system'], true);
+                try {
+                    app(EscalationStepUpService::class)->onStatusChanged(
+                        (int) $ticketId,
+                        $fromStatusId,
+                        (int) $updateFields['ticket_status_ID'],
+                        $isStaffActor ? (int) $actorId : null
+                    );
+                } catch (\Throwable $e) {
+                    // The scheduler's recheck brings the timer in line if this hook ever fails.
+                    Log::warning("Escalation step up hook failed for ticket {$ticketId}: " . $e->getMessage());
+                }
             }
 
             // 2. Entering On Hold -> pause SLA clock and write internal note

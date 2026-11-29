@@ -820,6 +820,13 @@ class TicketDashboardService
             $incomingTickets = app(HoldRequestService::class)->annotateRows($incomingTickets);
             // Department manager reassignments CS has not acknowledged yet.
             $incomingTickets = app(ManagerReassignmentNotice::class)->annotateRows($incomingTickets);
+            // Latest escalation step up countdown per ticket, one query for the page. Timer changes
+            // clear this cache, and due times are absolute, so a cached row stays correct.
+            $timers = app(EscalationStepUpService::class)->latestFor(array_column($incomingTickets, 'ticket_ID'));
+            foreach ($incomingTickets as &$incoming) {
+                $incoming['escalation_timer'] = $timers[(int) $incoming['ticket_ID']] ?? null;
+            }
+            unset($incoming);
 
             return [
                 'incoming_tickets' => $incomingTickets,
@@ -844,12 +851,17 @@ class TicketDashboardService
 
         if ($forceRefresh) {
             \Illuminate\Support\Facades\Cache::forget($cacheKey);
-            return $fetchQuery();
+            $result = $fetchQuery();
+        } else {
+            $result = $hasFilters
+                ? $fetchQuery()
+                : Cache::remember($cacheKey, 60, $fetchQuery);
         }
 
-        return $hasFilters
-            ? $fetchQuery()
-            : Cache::remember($cacheKey, 60, $fetchQuery);
+        // Stamped outside the cache so countdowns line up with the server clock.
+        $result['server_time'] = now()->toIso8601String();
+
+        return $result;
     }
 
     private ?bool $departmentRoutingReady = null;

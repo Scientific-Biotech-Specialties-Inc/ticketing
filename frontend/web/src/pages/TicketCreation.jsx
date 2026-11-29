@@ -655,6 +655,35 @@ export default function TicketCreation() {
       const newTicketId = newTicket?.ticket_ID || response.ticket_ID || response.id;
       setCreatedTicketId(newTicketId);
 
+      // Build optimistic attachment list from the files the customer uploaded so the Files tab
+      // is populated immediately when the post-submit summary modal opens. useLiveTicket will
+      // replace these with the authoritative server records once the background fetch completes.
+      const submittedAttachments = (() => {
+        // Prefer the attachment records the server returned (most reliable).
+        const serverAtts =
+          newTicket?.attachments ||
+          newTicket?.ticket_attachments ||
+          response?.attachments ||
+          [];
+        if (Array.isArray(serverAtts) && serverAtts.length > 0) return serverAtts;
+
+        // Fall back to the local File objects we sent so the tab is never empty on first open.
+        const cleanFiles = files.filter((f) => f.status === 'clean');
+        const draftAtts = existingDraftAttachments.map((att, idx) => ({
+          id: att.id || att.attachment_id || `draft-att-${idx}`,
+          name: att.name || att.file_name || `Attachment #${idx + 1}`,
+          url: att.url || att.path || '',
+          source: 'ticket',
+        }));
+        const uploadedAtts = cleanFiles.map((f, idx) => ({
+          id: f.attachmentId || `upload-att-${idx}`,
+          name: f.name || f.file?.name || `File ${idx + 1}`,
+          url: f.url || f.preview || '',
+          source: 'ticket',
+        }));
+        return [...draftAtts, ...uploadedAtts];
+      })();
+
       const createdTicketObj = {
         ...newTicket,
         id: newTicket.ticket_number || (newTicketId ? `TKT-${String(newTicketId).padStart(4, '0')}` : 'TKT-0001'),
@@ -669,6 +698,7 @@ export default function TicketCreation() {
         equipment: selectedAsset?.name || 'Equipment',
         status: 'Open',
         date_created: new Date().toISOString(),
+        attachments: submittedAttachments,
       };
       setCreatedTicketSummary(createdTicketObj);
       setShowCreatedSummaryModal(true);

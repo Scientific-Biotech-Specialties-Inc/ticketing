@@ -43,7 +43,8 @@ import { getTicketTimeline, getNotifications } from '@/services/ticketService';
 import { getTicketMessages } from '@/services/messagingService';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import useLiveTicket from '@/hooks/useLiveTicket';
+import useLiveTicket, { toNumericTicketId } from '@/hooks/useLiveTicket';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 import ContractInfoCard from '@/components/ticket-modal/ContractInfoCard';
 
 const checkUserIsCS = (u) => {
@@ -747,6 +748,12 @@ export default function CustomerTicketDetailModal({
         {/* 4. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            {/* Escalation countdown to the branch admin: staff in the employee portal only. */}
+            <EscalationTimerPanel
+              ticketId={toNumericTicketId(effectiveTicket)}
+              enabled={isStaffView && import.meta.env.VITE_APP_MODE === 'employee' && !effectiveTicket?.isMock}
+            />
+
             {/* WHAT YOU REPORTED / PROBLEM DESCRIPTION */}
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-1.5">

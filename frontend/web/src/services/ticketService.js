@@ -1791,32 +1791,6 @@ export const resetWorkflowStatuses = async () => {
   return response.data;
 };
 
-// Escalation Rules
-export const getEscalationRules = async () => {
-  const response = await ticketClient.get('/superadmin/escalation-rules');
-  return response.data;
-};
-
-export const createEscalationRule = async (payload) => {
-  const response = await ticketClient.post('/superadmin/escalation-rules', payload);
-  return response.data;
-};
-
-export const updateEscalationRule = async (id, payload) => {
-  const response = await ticketClient.put(`/superadmin/escalation-rules/${id}`, payload);
-  return response.data;
-};
-
-export const toggleEscalationRule = async (id) => {
-  const response = await ticketClient.patch(`/superadmin/escalation-rules/${id}/toggle`);
-  return response.data;
-};
-
-export const deleteEscalationRule = async (id) => {
-  const response = await ticketClient.delete(`/superadmin/escalation-rules/${id}`);
-  return response.data;
-};
-
 export const getWindowConfig = async () => {
   const response = await ticketClient.get('/superadmin/window-config');
   return response.data?.value || response.data;
@@ -2083,8 +2057,13 @@ export const getManagerTickets = async () => {
  * branch_admin_is_superadmin }. Pass employeeIds to preview employees about to be assigned; omit to use
  * the ticket's current assignees.
  */
-export const getEscalationPreview = async (ticketId, employeeIds) => {
-  const params = Array.isArray(employeeIds) ? { employee_ids: employeeIds.join(',') } : {};
+export const getEscalationPreview = async (ticketId, employeeIds, { department } = {}) => {
+  const params = {};
+  if (Array.isArray(employeeIds) && employeeIds.length > 0) {
+    params.employee_ids = employeeIds.join(',');
+  } else if (department && String(department).trim() !== '') {
+    params.department = String(department).trim();
+  }
   const response = await ticketClient.get(`/tickets/${ticketId}/escalation-preview`, { params });
   return response.data;
 };
@@ -2092,6 +2071,22 @@ export const getEscalationPreview = async (ticketId, employeeIds) => {
 /** The team lead an escalated ticket went to passes it on to the branch admin (reason: 10 to 1000 characters). */
 export const escalateTicketToBranchAdmin = async (ticketId, reason) => {
   const response = await ticketClient.post(`/tickets/${ticketId}/escalate-to-branch-admin`, { reason });
+  return response.data;
+};
+
+/**
+ * The latest countdown after which a team lead escalation moves to the branch admin on its own, or
+ * null. Staff only: { state, due_at, paused_at, remaining_minutes, window_minutes, clock,
+ * team_lead_ids, stop_reason, stepped_up_at, can_acknowledge, server_time }.
+ */
+export const getEscalationTimer = async (ticketId) => {
+  const response = await ticketClient.get(`/tickets/${ticketId}/escalation-timer`);
+  return response.data ?? null;
+};
+
+/** A team lead on the countdown takes ownership, so the ticket never moves up on its own. */
+export const acknowledgeEscalation = async (ticketId) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/escalation/acknowledge`);
   return response.data;
 };
 

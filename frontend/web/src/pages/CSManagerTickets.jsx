@@ -14,6 +14,7 @@ import {
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
@@ -500,14 +501,11 @@ export default function CSManagerTickets() {
               {loading ? (
                 <DataTableSkeleton columns={7} rows={6} />
               ) : filteredTickets.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="h-64 text-center">
-                    <DataTableEmptyState
-                      title="No CS tickets found"
-                      description={hasActiveFilters ? "Try adjusting your search query or status filter." : "The Customer Service queue is currently up to date."}
-                    />
-                  </TableCell>
-                </TableRow>
+                <DataTableEmptyState
+                  colSpan={7}
+                  title="No CS tickets found"
+                  description={hasActiveFilters ? "Try adjusting your search query or status filter." : "The Customer Service queue is currently up to date."}
+                />
               ) : (
                 paginatedTickets.map((t) => (
                   <TableRow
@@ -542,9 +540,14 @@ export default function CSManagerTickets() {
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} className="text-[10px]">
-                        {holdRequestDisplayStatus(t, t.status || 'Pending Assignment')}
-                      </Badge>
+                      <div className="flex flex-col items-start gap-1">
+                        <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} className="text-[10px]">
+                          {holdRequestDisplayStatus(t, t.status || 'Pending Assignment')}
+                        </Badge>
+                        {t.escalation_timer && (
+                          <EscalationCountdownBadge timer={t.escalation_timer} className="text-[10px]" />
+                        )}
+                      </div>
                     </TableCell>
 
                     <TableCell>

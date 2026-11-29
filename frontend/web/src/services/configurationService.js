@@ -517,6 +517,26 @@ export async function updateWindowConfiguration(payload) {
 }
 
 /**
+ * Automatic step up of an escalation from the team lead to the branch admin:
+ * { enabled, reminder_percent, priorities: { [priority_ID]: { minutes, clock } },
+ *   fallback: { minutes, clock }, branches: { [branch_id]: { enabled, priorities } } }.
+ */
+export async function getEscalationStepUpConfig() {
+  const response = await configClient.get('/ticket-configurations/escalation_step_up');
+  return response.data?.value ?? response.data;
+}
+
+export async function saveEscalationStepUpConfig(value) {
+  const response = await configClient.put('/ticket-configurations/escalation_step_up', value);
+  return response.data?.value ?? response.data;
+}
+
+export async function resetEscalationStepUpConfig() {
+  const response = await configClient.post('/ticket-configurations/escalation_step_up/reset');
+  return response.data?.value ?? response.data;
+}
+
+/**
  * Reset ticket lifecycle window configurations to system defaults.
  */
 export async function resetWindowConfiguration() {

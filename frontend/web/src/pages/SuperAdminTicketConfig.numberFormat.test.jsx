@@ -61,7 +61,6 @@ vi.mock('@/services/ticketService', () => ({
   getDepartments: vi.fn(() => Promise.resolve([{ id: 1, name: 'Service', code: 'SVC' }, { id: 9, name: 'Ops' }])),
   getSLARules: vi.fn(() => Promise.resolve([])),
   getWorkflowStatuses: vi.fn(() => Promise.resolve([])),
-  getEscalationRules: vi.fn(() => Promise.resolve([])),
   getTicketFormOptions: vi.fn(() => Promise.resolve({ problem_categories: [], ticket_priorities: [] })),
   getTicketLimitConfig: vi.fn(() => Promise.resolve({})),
   getTicketNumberFormatConfig: vi.fn(() => Promise.resolve({ value: { prefix: 'TKT', includeBranchCode: true, includeDeptCode: true, dateSegment: 'none', digitLength: 4 } })),

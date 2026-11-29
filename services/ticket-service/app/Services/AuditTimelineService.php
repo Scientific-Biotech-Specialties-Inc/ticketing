@@ -371,6 +371,13 @@ class AuditTimelineService
                     . (!empty($details['actor_name']) ? ' by ' . $details['actor_name'] : '');
             case 'manager_reassignment_acknowledged':
                 return 'Manager reassignment acknowledged by Customer Service';
+            // The escalation countdown to the branch admin; the sentence is stored at write time.
+            case 'escalation_timer_acknowledged':
+                return $details['message'] ?? 'Escalation acknowledged by the team lead';
+            case 'escalation_timer_stopped':
+                return $details['message'] ?? 'Automatic step up to the branch admin cancelled';
+            case 'escalation_stepped_up':
+                return $details['message'] ?? 'Moved automatically to the branch admin';
             case 'accept':
                 return 'Ticket accepted';
             case 'reassign_request':

@@ -366,9 +366,97 @@ class EmployeeDirectoryController extends Controller
     }
 
     /**
+     * Resolve the caller from an optional Bearer token or cookie without rejecting unauthenticated callers.
+     */
+    public static function resolveOptionalUser(Request $request): ?object
+    {
+        if ($request->user()) {
+            return $request->user();
+        }
+
+        $token = null;
+        $authHeader = $request->header('Authorization');
+        if ($authHeader && str_starts_with($authHeader, 'Bearer ')) {
+            $token = substr($authHeader, 7);
+        } elseif ($request->cookie('access_token')) {
+            $token = $request->cookie('access_token');
+        }
+
+        if (!$token) {
+            return null;
+        }
+
+        try {
+            $parts = explode('.', $token);
+            if (count($parts) === 3 || (app()->environment('local') && $token === 'frontend-dev-token')) {
+                $verify = new \App\Http\Middleware\VerifyEmployeeJwt();
+                $verify->handle($request, fn ($req) => null);
+                return $request->user();
+            }
+        } catch (\Throwable $e) {
+            // Optional auth check: leave user null when token cannot be verified.
+        }
+
+        return null;
+    }
+
+    /**
+     * True when the authenticated actor is a Customer Service user (not Admin/SuperAdmin or Service/IT manager).
+     */
+    public static function isCustomerServiceActor(?object $user): bool
+    {
+        if (!$user || $user instanceof \App\Models\Client) {
+            return false;
+        }
+
+        $role = strtolower(trim((string) ($user->role ?? '')));
+        $dept = strtolower(trim((string) ($user->department ?? '')));
+
+        if (in_array($role, ['admin', 'superadmin', 'super admin', 'it admin', 'administrator', 'system administrator'], true)) {
+            return false;
+        }
+
+        if (in_array($role, [
+            'customer service',
+            'customer support',
+            'cs',
+            'head of cs',
+            'head of customer service',
+            'cs_manager',
+            'cs manager',
+            'customer support manager',
+        ], true)) {
+            return true;
+        }
+
+        return in_array($dept, ['customer service', 'customer support'], true)
+            && !in_array($dept, ['service', 'it', 'it support'], true);
+    }
+
+    /**
+     * True when the employee is a department manager or team lead (distinct from senior engineers).
+     */
+    public static function isTeamLeadOrManager(object $emp): bool
+    {
+        if (app(\App\Services\DepartmentManagerResolver::class)->isManager($emp)) {
+            return true;
+        }
+
+        $role = strtolower(trim((string) ($emp->role ?? '')));
+        $pos = strtolower(trim((string) ($emp->position_level ?? '')));
+        $tech = strtolower(trim((string) ($emp->technical_role ?? '')));
+
+        return $pos === 'lead'
+            || str_contains($role, 'team lead')
+            || str_contains($role, 'team_lead')
+            || str_contains($tech, 'team lead')
+            || str_contains($tech, 'team_lead');
+    }
+
+    /**
      * Check if an employee qualifies for a category track and branch (TS110).
      */
-    public static function checkEligibility($emp, $ticket = null, string $track = 'service', ?array $rule = null, bool $isEscalation = false): array
+    public static function checkEligibility($emp, $ticket = null, string $track = 'service', ?array $rule = null, bool $isEscalation = false, bool $excludeTeamLeads = false): array
     {
         $dept = strtolower(trim((string) ($emp->department ?? '')));
         $role = strtolower(trim((string) ($emp->role ?? '')));
@@ -389,6 +477,14 @@ class EmployeeDirectoryController extends Controller
             return [
                 'eligible' => false,
                 'reason' => "Employee department '{$emp->department}' does not qualify. Required: Service or IT.",
+            ];
+        }
+
+        // CS should route to the department queue rather than assigning team leads/managers directly.
+        if ($excludeTeamLeads && !$isEscalation && self::isTeamLeadOrManager($emp)) {
+            return [
+                'eligible' => false,
+                'reason' => 'Team leads and department managers cannot be assigned directly by Customer Service. Route to their department instead.',
             ];
         }
 
@@ -497,7 +593,7 @@ class EmployeeDirectoryController extends Controller
             ->get();
 
         if ($resolvedTrack) {
-            $employees = $employees->filter(function ($emp) use ($ticket, $resolvedTrack, $rule) {
+            $employees = $employees->filter(function ($emp) use ($ticket, $resolvedTrack, $rule, $isEscalation) {
                 $res = self::checkEligibility($emp, $ticket, $resolvedTrack, $rule, $isEscalation);
                 return $res['eligible'];
             })->values();
@@ -534,7 +630,9 @@ class EmployeeDirectoryController extends Controller
             ];
         }
 
+        $actor = self::resolveOptionalUser($request);
         $isEscalation = $request->boolean('is_escalation') || $request->query('context') === 'escalate';
+        $excludeTeamLeads = !$isEscalation && self::isCustomerServiceActor($actor);
         $trackOverride = $request->query('track');
         $track = $trackOverride ? strtolower(trim($trackOverride)) : self::resolveCategoryTrack($ticket);
         $categoryName = self::resolveCategoryName($ticket);
@@ -570,7 +668,7 @@ class EmployeeDirectoryController extends Controller
         $ineligible = [];
 
         foreach ($employees as $emp) {
-            $eligibility = self::checkEligibility($emp, $ticket, $track, $rule, $isEscalation);
+            $eligibility = self::checkEligibility($emp, $ticket, $track, $rule, $isEscalation, $excludeTeamLeads);
             $defaultPos = (strcasecmp((string)$emp->department, 'Service') === 0) ? 'Engineer' : 'Employee';
             $empPosLevel = $emp->position_level;
             if (empty($empPosLevel) || in_array(strtolower($empPosLevel), ['senior', 'mid', 'junior'])) {

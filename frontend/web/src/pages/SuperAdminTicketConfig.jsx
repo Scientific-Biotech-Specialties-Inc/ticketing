@@ -1,7 +1,12 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Search, Plus, MoreVertical, Clock, Save, Building2, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, CheckCircle2, Edit3, Trash2, Power, AlertCircle, RotateCcw, ArrowRight, Lock, Info, ShieldCheck, ShieldAlert, FileUp, Check, HardDrive, Bell, Users, UserCheck, Mail, Layers, Star, MessageSquare, Hash, Eye, Calendar, Tag, EyeOff, Send, Key, RefreshCw, X, Sparkles, Sliders, Settings, Table, ArrowUpDown } from 'lucide-react';
-import { createPortal } from 'react-dom';
+import { Search, Plus, MoreVertical, Clock, Save, Building2, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, CheckCircle2, Edit3, Trash2, AlertCircle, RotateCcw, ArrowRight, Lock, Info, ShieldCheck, ShieldAlert, FileUp, Check, HardDrive, Bell, Users, UserCheck, Mail, Layers, Star, MessageSquare, Hash, Eye, Calendar, Tag, EyeOff, Send, Key, RefreshCw, X, Sparkles, Sliders, Settings, Table, ArrowUpDown } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import NotificationModal from '@/components/NotificationModal';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/context/AuthContext';
@@ -50,11 +55,6 @@ import {
   saveDepartmentSLARules,
   recalculateOpenTicketSlas,
   getDepartments,
-  getEscalationRules,
-  createEscalationRule,
-  updateEscalationRule,
-  toggleEscalationRule,
-  deleteEscalationRule,
   getTicketFormOptions,
   getBranchPriorities,
   createBranchPriority,
@@ -118,6 +118,7 @@ import {
 } from '@/services/configurationService';
 import EmailVisualEditor from '@/components/EmailVisualEditor';
 import TicketingAccessPanel from '@/components/ticketing-access/TicketingAccessPanel';
+import EscalationStepUpPanel, { BranchEscalationOverride } from '@/components/superadmin/EscalationStepUpPanel';
 
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import { isFeedbackFormEnabled, setFeedbackFormEnabled } from '@/data/mockFeedbackData';
@@ -144,11 +145,11 @@ export const TAB_LIMITS = 'limits';
 export const TAB_SLA = 'sla';
 export const TAB_PRIORITY_SLA = 'priority-sla';
 export const TAB_BRANCH_SLA = 'branch-sla';
+export const TAB_ESCALATION = 'escalation';
 export const TAB_TRANSITIONS = 'transitions';
 export const TAB_FILES = 'files';
 export const TAB_WINDOWS = 'windows';
 export const TAB_NOTIFICATIONS = 'notifications';
-export const TAB_ESCALATION = 'escalation';
 export const TAB_FEEDBACK = 'feedback';
 export const TAB_MESSAGING = 'messaging';
 // Spec 0045: ticketing access (handler departments and designated employees)
@@ -186,13 +187,13 @@ export const GROUPS_CONFIG = [
   },
   {
     id: GROUP_SLA_ESCALATION,
-    label: 'SLA & Escalations',
+    label: 'SLA & Escalation',
     defaultSubTab: TAB_SLA,
     subTabs: [
       { id: TAB_SLA, label: 'Department SLAs' },
       { id: TAB_PRIORITY_SLA, label: 'Priority SLAs' },
-      { id: TAB_BRANCH_SLA, label: 'Branch SLAs' },
-      { id: TAB_ESCALATION, label: 'Escalation Rules' },
+      { id: TAB_BRANCH_SLA, label: 'Branch SLAs & Escalation' },
+      { id: TAB_ESCALATION, label: 'Escalation' },
     ],
   },
   {
@@ -269,7 +270,7 @@ export const SUBTAB_METADATA = {
     subtitle: 'Ticket messaging participant rules & delegation access',
   },
 
-  // SLA & Escalations
+  // SLA Policies
   [TAB_SLA]: {
     icon: ShieldCheck,
     subtitle: 'Department SLA response & resolution hours',
@@ -280,11 +281,11 @@ export const SUBTAB_METADATA = {
   },
   [TAB_BRANCH_SLA]: {
     icon: Building2,
-    subtitle: 'Branch category & priority SLA overrides',
+    subtitle: 'Branch SLA overrides & escalation step-up',
   },
   [TAB_ESCALATION]: {
-    icon: ShieldAlert,
-    subtitle: 'Automated breach escalation & alert stages',
+    icon: Clock,
+    subtitle: 'Automatic step up from team lead to branch admin',
   },
 
   // Notifications
@@ -876,45 +877,6 @@ const DurationInput = ({ minutes, onChange, placeholderMinutes, ariaLabel }) => 
   );
 };
 
-const defaultEscalationRules = [
-  {
-    id: 1,
-    name: 'Response Deadline Escalation',
-    isActive: true,
-    trigger: 'Response deadline approaching',
-    condition: { text: 'No response within 30 minutes before deadline', highlight: '30 minutes' },
-    action: 'Auto-escalate to Senior Engineer',
-    notify: 'CS + Manager',
-  },
-  {
-    id: 2,
-    name: 'Critical Priority Escalation',
-    isActive: true,
-    trigger: 'Critical ticket unresolved',
-    condition: { text: 'No resolution within 50% of SLA target', highlight: '50%' },
-    action: 'Auto-escalate to Department Head',
-    notify: 'CS + Manager + Department Head',
-  },
-  {
-    id: 3,
-    name: 'SLA Breach Prevention',
-    isActive: false,
-    trigger: 'Resolution deadline approaching',
-    condition: { text: 'No resolution within 15 minutes before deadline', highlight: '15 minutes' },
-    action: 'Auto-escalate to Senior Engineer',
-    notify: 'CS + Manager',
-  },
-  {
-    id: 4,
-    name: 'Customer Reopen Escalation',
-    isActive: true,
-    trigger: 'Ticket reopened by customer',
-    condition: { text: 'Same issue reopened within 7 days', highlight: '7 days' },
-    action: 'Auto-assign to previous technician',
-    notify: 'Previous Technician + Manager',
-  },
-];
-
 const formatMinutes = (mins) => {
   if (mins === '' || mins === null || mins === undefined) return '';
   const m = parseInt(mins, 10);
@@ -974,6 +936,66 @@ const PRIORITY_SLA_ALIASES = [
 // It is never written to BranchContext, so dashboards and other tabs keep their own branch.
 let lastConfigBranchId = null;
 
+// Collapsible sections of the Branch SLAs & Escalation tab, in the order a ticket's targets are resolved.
+export const BRANCH_STEP_CATEGORY = 'category';
+export const BRANCH_STEP_PRIORITY = 'priority';
+export const BRANCH_STEP_ESCALATION = 'escalation';
+// Same lifetime as the branch pick above, so returning to the tab keeps the open section.
+// null means every section is collapsed.
+let lastBranchSlaStep = BRANCH_STEP_CATEGORY;
+
+// Collapsible sections above the Transition Matrix tab's always-visible 2D grid.
+export const TRANSITION_SECTION_STATUSES = 'statuses';
+export const TRANSITION_SECTION_RULES = 'rules';
+let lastTransitionSection = TRANSITION_SECTION_RULES;
+
+/**
+ * Collapsible section with a chevron header. Only the open section mounts its body, so
+ * closed sections do no data work and keep the page short.
+ */
+function ConfigAccordionSection({ id, index, title, subtitle, open, onToggle, children }) {
+  const bodyId = `config-section-${id}`;
+  return (
+    <section
+      className={`rounded-2xl border bg-white shadow-xs transition-colors ${open ? 'border-[#2E85D8]/40' : 'border-gray-200'}`}
+      data-testid={`config-section-${id}`}
+    >
+      <button
+        type="button"
+        onClick={() => onToggle(id)}
+        aria-expanded={open}
+        aria-controls={bodyId}
+        className={`flex w-full items-center gap-4 px-6 py-4 text-left cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2E85D8] ${
+          open ? 'rounded-t-2xl bg-[#F8F9FA]' : 'rounded-2xl hover:bg-[#F8F9FA]'
+        }`}
+      >
+        <ChevronRight
+          size={18}
+          aria-hidden="true"
+          className={`shrink-0 text-[#252578] transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
+        />
+        {index != null && (
+          <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+            open ? 'bg-[#252578] text-white' : 'bg-[#F8F9FA] text-[#252578] border border-gray-200'
+          }`}
+          >
+            {index}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-sm font-semibold text-[#1E293B]">{title}</span>
+          {subtitle && <span className="truncate text-xs text-[#8D8B8F]">{subtitle}</span>}
+        </span>
+      </button>
+      {open && (
+        <div id={bodyId} className="border-t border-gray-100 p-6 flex flex-col gap-6">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** The API sends is_active as a boolean or 0/1; a row without it counts as active. */
 const isActiveCategory = (category) => category?.is_active !== false && category?.is_active !== 0;
 
@@ -998,7 +1020,6 @@ function TicketConfigTabSkeleton({ currentSubTab }) {
     TAB_SLA,
     TAB_PRIORITY_SLA,
     TAB_BRANCH_SLA,
-    TAB_ESCALATION,
     TAB_TRANSITIONS,
   ].includes(currentSubTab);
 
@@ -1352,8 +1373,6 @@ export default function SuperAdminTicketConfig() {
   const [loading, setLoading] = useState(true);
   const [savingSla, setSavingSla] = useState(false);
   const [search, setSearch] = useState('');
-  const [openMenuId, setOpenMenuId] = useState(null);
-  const [menuPos, setMenuPos] = useState(null);
   const tabContentRef = useRef(null);
   const isInitialMount = useRef(true);
 
@@ -1374,12 +1393,6 @@ export default function SuperAdminTicketConfig() {
     Medium: { response_time_limit: '120', resolution_time_limit: '1440' },
     Low: { response_time_limit: '240', resolution_time_limit: '4320' },
   });
-
-  // Escalation Rules state
-  const [escalationRules, setEscalationRules] = useState(defaultEscalationRules);
-
-  // Escalation edit state
-  const [editingEscalation, setEditingEscalation] = useState(null);
 
   // Custom statuses: labels that work like On Hold or In Progress. They join the matrix as
   // columns keyed "custom:<id>"; their rows are read only and follow their base row.
@@ -1794,6 +1807,21 @@ export default function SuperAdminTicketConfig() {
   const [configBranches, setConfigBranches] = useState([]);
   const [configBranchesLoaded, setConfigBranchesLoaded] = useState(false);
   const [configBranchId, setConfigBranchIdState] = useState(lastConfigBranchId);
+  const [branchSlaStep, setBranchSlaStepState] = useState(lastBranchSlaStep);
+  const setBranchSlaStep = useCallback((step) => {
+    lastBranchSlaStep = step;
+    setBranchSlaStepState(step);
+  }, []);
+  // Clicking the open section's header collapses it; clicking another opens that one instead.
+  const toggleBranchSlaStep = useCallback((step) => {
+    setBranchSlaStep(lastBranchSlaStep === step ? null : step);
+  }, [setBranchSlaStep]);
+  const [transitionSection, setTransitionSectionState] = useState(lastTransitionSection);
+  const toggleTransitionSection = useCallback((section) => {
+    const next = lastTransitionSection === section ? null : section;
+    lastTransitionSection = next;
+    setTransitionSectionState(next);
+  }, []);
   const setConfigBranchId = useCallback((id) => {
     lastConfigBranchId = id;
     setConfigBranchIdState(id);
@@ -1852,7 +1880,6 @@ export default function SuperAdminTicketConfig() {
 
   const isAnyModalOpen = Boolean(
     editingItem !== null ||
-    editingEscalation !== null ||
     editingQuestion !== null ||
     editingBranchOverride ||
     editingSlaPolicy ||
@@ -1898,7 +1925,6 @@ export default function SuperAdminTicketConfig() {
     setPrioritySlaForm(savedPrioritySlaForm);
     setPrioritySlaErrors({});
     setEditingItem(null);
-    setEditingEscalation(null);
     setEditingQuestion(null);
     setEditingBranchOverride(null);
     setEditingSlaPolicy(null);
@@ -1966,11 +1992,10 @@ export default function SuperAdminTicketConfig() {
       setRoutingLoading(true);
     }
     try {
-      const [configData, slaData, deptsData, escalationData, formOptionsData, emailRes, tplRes, channelsRes, feedbackRes, feedbackStatusRes, catTogglesRes, windowRes, routingRes, limitRes, numberFormatRes, defaultsRes] = await Promise.all([
+      const [configData, slaData, deptsData, formOptionsData, emailRes, tplRes, channelsRes, feedbackRes, feedbackStatusRes, catTogglesRes, windowRes, routingRes, limitRes, numberFormatRes, defaultsRes] = await Promise.all([
         getSuperAdminConfig().catch(() => ({ equipment: [], priorities: [] })),
         getSLARules().catch(() => ({ sla_rules: [] })),
         getDepartments().catch(() => ({ departments: [] })),
-        getEscalationRules().catch(() => ({ escalation_rules: [] })),
         getTicketFormOptions().catch(() => ({ slas: [] })),
         getEmailConfiguration().catch(() => null),
         getEmailTemplates().catch(() => null),
@@ -2002,23 +2027,6 @@ export default function SuperAdminTicketConfig() {
         departments: depts,
         slas,
       });
-
-      if (escalationData.escalation_rules && escalationData.escalation_rules.length > 0) {
-        setEscalationRules(
-          escalationData.escalation_rules.map((r) => ({
-            id: r.id,
-            name: r.name,
-            isActive: Boolean(r.is_active),
-            trigger: r.trigger,
-            condition: {
-              text: r.condition_text || '',
-              highlight: r.condition_highlight || '',
-            },
-            action: r.action,
-            notify: r.notify,
-          }))
-        );
-      }
 
       if (emailRes) {
         const data = emailRes?.data;
@@ -2225,18 +2233,6 @@ export default function SuperAdminTicketConfig() {
     intervalMs: 15000,
   });
 
-  useEffect(() => {
-    if (!openMenuId) return;
-    const handler = (e) => {
-      if (!e.target.closest('[data-menu-id]') && !e.target.closest('.menu-trigger')) {
-        setOpenMenuId(null);
-        setMenuPos(null);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [openMenuId]);
-
   // Smooth scroll back to top of tab content area on tab/sub-tab switch
   useEffect(() => {
     if (isInitialMount.current) {
@@ -2284,8 +2280,6 @@ export default function SuperAdminTicketConfig() {
   };
 
   const handleEdit = (item) => {
-    setOpenMenuId(null);
-    setMenuPos(null);
     setEditingItem(item);
     setEditName(item.name);
     setTicketCategoryError('');
@@ -2339,8 +2333,6 @@ export default function SuperAdminTicketConfig() {
   };
 
   const handleToggleTicketCategoryActive = (item) => {
-    setOpenMenuId(null);
-    setMenuPos(null);
     const activate = !isActiveCategory(item);
     const apply = async () => {
       closeNotif();
@@ -2420,8 +2412,6 @@ export default function SuperAdminTicketConfig() {
   };
 
   const handleDelete = (item) => {
-    setOpenMenuId(null);
-    setMenuPos(null);
     if (tab === TAB_TICKET_CATEGORIES) {
       if (item.is_system_default) {
         showError('Action Prohibited', `"${item.name}" is a core system default ticket category and cannot be deleted.`);
@@ -2500,82 +2490,6 @@ export default function SuperAdminTicketConfig() {
       showError('Error', err?.response?.data?.message || 'Failed to delete item.');
       await loadConfig({ source: 'background' });
     }
-  };
-
-  // Escalation CRUD
-  const handleAddEscalation = () => {
-    setEditingEscalation({ id: null, name: '', isActive: true, trigger: '', condition: { text: '', highlight: '' }, action: '', notify: '' });
-  };
-
-  const handleEditEscalation = (rule) => {
-    setEditingEscalation({ ...rule, condition: { ...rule.condition } });
-  };
-
-  const handleToggleEscalation = async (ruleId) => {
-    try {
-      await toggleEscalationRule(ruleId);
-      await loadConfig();
-    } catch (err) {
-      console.error('Failed to toggle escalation rule:', err);
-      showError('Error', 'Failed to update escalation rule status.');
-    }
-  };
-
-  const [isSavingEscalation, setIsSavingEscalation] = useState(false);
-
-  const handleSaveEscalation = () => {
-    if (isSavingEscalation || !editingEscalation?.name?.trim()) return;
-    const isNew = editingEscalation.id === null;
-    showConfirm(
-      isNew ? 'Create Escalation Rule?' : 'Update Escalation Rule?',
-      `${isNew ? 'Creating' : 'Updating'} "${editingEscalation.name.trim()}" will immediately affect automated ticket escalation evaluation. Continue?`,
-      async () => {
-        closeNotif();
-        setIsSavingEscalation(true);
-        try {
-          const payload = {
-            name: editingEscalation.name.trim(),
-            is_active: editingEscalation.isActive,
-            trigger: editingEscalation.trigger,
-            condition_text: editingEscalation.condition?.text || '',
-            condition_highlight: editingEscalation.condition?.highlight || '',
-            action: editingEscalation.action,
-            notify: editingEscalation.notify,
-          };
-
-          if (isNew) {
-            await createEscalationRule(payload);
-          } else {
-            await updateEscalationRule(editingEscalation.id, payload);
-          }
-          setEditingEscalation(null);
-          showSuccess('Saved', 'Escalation rule has been saved.');
-          await loadConfig();
-        } catch (err) {
-          console.error('Failed to save escalation rule:', err);
-          showError('Error', 'Failed to save escalation rule.');
-        } finally {
-          setIsSavingEscalation(false);
-        }
-      },
-      { confirmText: isNew ? 'Create Rule' : 'Save Rule' }
-    );
-  };
-
-  const handleDeleteEscalation = (rule) => {
-    showConfirm('Delete Rule?', `Are you sure you want to delete "${rule.name}"?`, async () => {
-      closeNotif();
-      try {
-        await deleteEscalationRule(rule.id);
-        showSuccess('Deleted', `${rule.name} has been deleted.`);
-        setEscalationRules((prev) => prev.filter((r) => r.id !== rule.id));
-        await loadConfig({ source: 'background' });
-      } catch (err) {
-        console.error('Failed to delete escalation rule:', err);
-        showError('Error', 'Failed to delete escalation rule.');
-        await loadConfig({ source: 'background' });
-      }
-    }, { confirmText: 'Delete', confirmClassName: 'bg-red-600 hover:bg-red-700' });
   };
 
   const handleSlaInputChange = (priorityName, field, value) => {
@@ -5348,6 +5262,14 @@ export default function SuperAdminTicketConfig() {
           </div>
 
           {/* Workflow Statuses strip: system statuses plus superadmin custom statuses */}
+          <ConfigAccordionSection
+            id={TRANSITION_SECTION_STATUSES}
+            index={1}
+            title="Workflow Statuses"
+            subtitle={`${transitionStatuses.length} states, system and custom`}
+            open={transitionSection === TRANSITION_SECTION_STATUSES}
+            onToggle={toggleTransitionSection}
+          >
           <CustomStatusManager
             systemStates={STATE_MACHINE_TRANSITION_STATES}
             customStatuses={customStatuses}
@@ -5375,9 +5297,18 @@ export default function SuperAdminTicketConfig() {
             showConfirm={showConfirm}
             closeConfirm={closeNotif}
           />
+          </ConfigAccordionSection>
 
           {/* Status Selector & Summary Card */}
-          <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm flex flex-col gap-6">
+          <ConfigAccordionSection
+            id={TRANSITION_SECTION_RULES}
+            index={2}
+            title="Transition Rules by Source Status"
+            subtitle={`Editing: ${statusLabel(selectedTransitionStatus)}`}
+            open={transitionSection === TRANSITION_SECTION_RULES}
+            onToggle={toggleTransitionSection}
+          >
+          <div className="flex flex-col gap-6">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
               {/* Left Column: Status Picker */}
               <div className="flex flex-col gap-2">
@@ -5779,6 +5710,7 @@ export default function SuperAdminTicketConfig() {
               })()}
             </div>
           </div>
+          </ConfigAccordionSection>
 
           {/* Interactive 2D Transition Matrix Grid Table */}
           <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm flex flex-col gap-5">
@@ -9230,15 +9162,25 @@ export default function SuperAdminTicketConfig() {
             </div>
           </div>
         </div>
+      ) : tab === TAB_ESCALATION ? (
+        <EscalationStepUpPanel
+          businessHours={savedBusinessHours}
+          onOpenBusinessHours={() => handleSelectSubTab(TAB_SLA)}
+          onManageBranchOverrides={(branchId) => {
+            if (branchId) setConfigBranchId(branchId);
+            setBranchSlaStep(BRANCH_STEP_ESCALATION);
+            handleSelectSubTab(TAB_BRANCH_SLA);
+          }}
+        />
       ) : tab === TAB_BRANCH_SLA ? (
         <div className="flex flex-col gap-6">
           {/* Header & Branch Scope */}
           <div className="flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-xl font-bold text-gray-900">Branch SLAs</h2>
+                <h2 className="text-xl font-bold text-gray-900">Branch SLAs &amp; Escalation</h2>
                 <p className="text-sm text-gray-500 mt-1">
-                  Response and resolution targets that apply to one branch only.
+                  Response, resolution, and escalation step-up targets that apply to one branch only.
                 </p>
               </div>
               <button
@@ -9251,10 +9193,10 @@ export default function SuperAdminTicketConfig() {
               </button>
             </div>
 
-            <div className="rounded-xl border border-blue-100 bg-blue-50/80 p-4 text-xs text-blue-900 flex items-start gap-2" data-testid="sla-precedence-note">
-              <Info size={16} className="shrink-0 text-blue-600" />
+            <div className="rounded-xl border border-blue-100 bg-blue-50/80 p-4 text-xs text-blue-900 flex items-start gap-2.5" data-testid="sla-precedence-note">
+              <Info size={16} className="shrink-0 text-blue-600 mt-0.5" />
               <p className="leading-relaxed">
-                <span className="font-bold">Which SLA wins?</span> The first match applies: 1. branch category × priority policy, 2. branch priority override, 3. department SLA rule, 4. default SLA policy.
+                <span className="font-bold">SLA Resolution Precedence:</span> Policies are evaluated sequentially. The first match applies: (1) Branch Category × Priority Policy, (2) Branch Priority Override, (3) Department SLA Rule, and (4) Default SLA Policy.
               </p>
             </div>
 
@@ -9284,8 +9226,21 @@ export default function SuperAdminTicketConfig() {
             </div>
           </div>
 
+          <ConfigAccordionSection
+            id={BRANCH_STEP_CATEGORY}
+            index={1}
+            title="Category × Priority"
+            subtitle={(() => {
+              const n = currentBranchSlaMatrix.filter((m) => !m.isInherited).length;
+              return n === 0 ? 'No overrides' : `${n} ${n === 1 ? 'override' : 'overrides'}`;
+            })()}
+            open={branchSlaStep === BRANCH_STEP_CATEGORY}
+            onToggle={toggleBranchSlaStep}
+          >
+          {branchSlaStep === BRANCH_STEP_CATEGORY && (
+          <>
           {/* Section 2: SLA Policy Management */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm flex flex-col gap-6">
+          <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-100 pb-4">
               <div>
                 <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
@@ -9597,7 +9552,23 @@ export default function SuperAdminTicketConfig() {
               </div>
             </div>
           )}
+          </>
+          )}
+          </ConfigAccordionSection>
+
           {/* Priority SLA Overrides */}
+          <ConfigAccordionSection
+            id={BRANCH_STEP_PRIORITY}
+            index={2}
+            title="Priority Overrides"
+            subtitle={(() => {
+              const n = currentBranchOverrides.filter((o) => !o.isInherited).length;
+              return n === 0 ? 'Using system-wide' : `${n} ${n === 1 ? 'override' : 'overrides'}`;
+            })()}
+            open={branchSlaStep === BRANCH_STEP_PRIORITY}
+            onToggle={toggleBranchSlaStep}
+          >
+          {branchSlaStep === BRANCH_STEP_PRIORITY && (
             <div className="flex flex-col gap-6">
               <div>
                 <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
@@ -9906,93 +9877,21 @@ export default function SuperAdminTicketConfig() {
             </div>
           )}
             </div>
-        </div>
-      ) : tab === TAB_ESCALATION ? (
-        <div className="flex flex-col gap-6">
-          {/* Page Header */}
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-xl font-bold text-gray-900">Escalation Rules</h2>
-              <p className="text-sm text-gray-500 mt-0.5">Define when and how tickets are automatically escalated</p>
-            </div>
-            <button onClick={handleAddEscalation} className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg shrink-0">
-              <Plus size={18} />
-              Add Rule
-            </button>
-          </div>
+          )}
+          </ConfigAccordionSection>
 
-          {/* Escalation Rule Cards */}
-          <div className="flex flex-col gap-4">
-            {escalationRules.length === 0 && (
-              <div className="rounded-2xl border border-gray-100 bg-white p-8 text-center text-sm text-gray-500">
-                No escalation rules configured.
-              </div>
+          <ConfigAccordionSection
+            id={BRANCH_STEP_ESCALATION}
+            index={3}
+            title="Escalation Override"
+            subtitle="Team lead to branch admin"
+            open={branchSlaStep === BRANCH_STEP_ESCALATION}
+            onToggle={toggleBranchSlaStep}
+          >
+            {branchSlaStep === BRANCH_STEP_ESCALATION && (
+              <BranchEscalationOverride branchId={configBranchId} branchName={selectedBranch?.name} />
             )}
-            {escalationRules.map((rule) => (
-              <div
-                key={rule.id}
-                className={`rounded-2xl border bg-white p-6 shadow-sm transition-all ${rule.isActive ? 'border-gray-200' : 'border-gray-100 opacity-55'
-                  }`}
-              >
-                {/* Header: rule name + status badge + actions */}
-                <div className="flex items-center justify-between mb-5">
-                  <div className="flex items-center gap-3">
-                    <h3 className="text-base font-semibold text-gray-900">{rule.name}</h3>
-                    <span className={`inline-block rounded-full px-3 py-0.5 text-xs font-semibold ${rule.isActive ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'
-                      }`}>
-                      {rule.isActive ? 'Active' : 'Inactive'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => handleToggleEscalation(rule.id)}
-                      className={`rounded-full p-2 transition-colors ${rule.isActive ? 'text-gray-400 hover:bg-gray-100' : 'text-gray-300 hover:bg-gray-100'
-                        }`}
-                      title={rule.isActive ? 'Deactivate' : 'Activate'}
-                    >
-                      <Power size={16} />
-                    </button>
-                    <button onClick={() => handleEditEscalation(rule)} className="rounded-full p-2 text-gray-400 hover:bg-gray-100 transition-colors" title="Edit">
-                      <Edit3 size={16} />
-                    </button>
-                    <button onClick={() => handleDeleteEscalation(rule)} className="rounded-full p-2 text-gray-400 hover:bg-red-50 hover:text-red-500 transition-colors" title="Delete">
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Rule details grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Trigger</p>
-                    <p className="text-sm text-gray-800">{rule.trigger}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Condition</p>
-                    <p className="text-sm text-gray-800">
-                      {(() => {
-                        const parts = rule.condition.text.split(rule.condition.highlight);
-                        return parts.map((part, i) => (
-                          <React.Fragment key={i}>
-                            {i > 0 && <span className="font-semibold text-orange-600">{rule.condition.highlight}</span>}
-                            {part}
-                          </React.Fragment>
-                        ));
-                      })()}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Action</p>
-                    <p className="text-sm text-gray-800">{rule.action}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Notify</p>
-                    <p className="text-sm font-semibold text-[#252578]">{rule.notify}</p>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+          </ConfigAccordionSection>
         </div>
       ) : tab === TAB_PRIORITY_SLA ? (
         <div className="flex flex-col gap-6" data-testid="priority-sla-tab">
@@ -10613,18 +10512,38 @@ export default function SuperAdminTicketConfig() {
                       <td className="px-3 py-2.5 text-xs text-right text-dark-slate">{item.ticket_count ?? '—'}</td>
                     )}
                     <td className="px-3 py-2.5 text-center" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={(e) => {
-                          if (openMenuId === item.id) { setOpenMenuId(null); setMenuPos(null); return; }
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          setMenuPos({ x: rect.right - 132, y: rect.bottom + 4 });
-                          setOpenMenuId(item.id);
-                        }}
-                        className="rounded-full p-1.5 text-muted-slate hover:bg-gray-100 hover:text-dark-slate menu-trigger cursor-pointer"
-                        aria-label="Actions"
-                      >
-                        <MoreVertical size={16} />
-                      </button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            className="rounded-full p-1.5 text-muted-slate hover:bg-gray-100 hover:text-dark-slate menu-trigger cursor-pointer"
+                            aria-label="Actions"
+                          >
+                            <MoreVertical size={16} />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-36 bg-white">
+                          <DropdownMenuItem onClick={() => handleEdit(item)}>
+                            Edit
+                          </DropdownMenuItem>
+                          {tab === TAB_TICKET_CATEGORIES && !item.is_system_default && (
+                            <DropdownMenuItem onClick={() => handleToggleTicketCategoryActive(item)}>
+                              {isActiveCategory(item) ? 'Deactivate' : 'Activate'}
+                            </DropdownMenuItem>
+                          )}
+                          {tab === TAB_TICKET_CATEGORIES && item.is_system_default ? (
+                            <span title="System default categories cannot be deleted" className="block cursor-not-allowed">
+                              <DropdownMenuItem disabled>
+                                Delete
+                              </DropdownMenuItem>
+                            </span>
+                          ) : (
+                            <DropdownMenuItem destructive onClick={() => handleDelete(item)}>
+                              Delete
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </td>
                   </tr>
                 ))}
@@ -10634,39 +10553,6 @@ export default function SuperAdminTicketConfig() {
         </>
       )}
         </div>
-
-      {openMenuId && menuPos && createPortal(
-        (() => {
-          const t = filtered.find((x) => x.id === openMenuId);
-          return t ? (
-            <div data-menu-id={t.id} style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, zIndex: 9999 }}
-              className="w-36 rounded-xl border border-gray-200 bg-white shadow-lg">
-              <button onClick={() => { handleEdit(t); }}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-50 rounded-t-xl">
-                Edit
-              </button>
-              {tab === TAB_TICKET_CATEGORIES && !t.is_system_default && (
-                <button onClick={() => handleToggleTicketCategoryActive(t)}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-50">
-                  {isActiveCategory(t) ? 'Deactivate' : 'Activate'}
-                </button>
-              )}
-              {tab === TAB_TICKET_CATEGORIES && t.is_system_default ? (
-                <button disabled title="System default categories cannot be deleted"
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-gray-400 cursor-not-allowed rounded-b-xl opacity-60">
-                  Delete
-                </button>
-              ) : (
-                <button onClick={() => { handleDelete(t); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 rounded-b-xl">
-                  Delete
-                </button>
-              )}
-            </div>
-          ) : null;
-        })(),
-        document.body
-      )}
 
       {/* Ticket Category Modal */}
       <CategoryFormModal
@@ -10798,103 +10684,6 @@ export default function SuperAdminTicketConfig() {
               <div className="flex justify-end gap-3 pt-1">
                 <button onClick={() => setEditingItem(null)} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
                 <button onClick={handleSaveItem} disabled={!editName.trim()} className="rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg disabled:opacity-50">Save</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Escalation Rule Modal */}
-      {editingEscalation !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
-          <div className="w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-gray-100 px-6 py-5 shrink-0">
-              <h2 className="text-lg font-bold text-gray-900">{editingEscalation.id === null ? 'Add' : 'Edit'} Escalation Rule</h2>
-              <button type="button" onClick={() => setEditingEscalation(null)} className="p-2 text-gray-400 hover:text-gray-600">
-                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="p-6 flex flex-col gap-5 max-h-[70vh] overflow-y-auto overscroll-contain flex-1">
-              <div className="flex items-center justify-between">
-                <div className="flex-1">
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Rule Name</label>
-                  <input
-                    type="text"
-                    value={editingEscalation.name}
-                    onChange={(e) => setEditingEscalation({ ...editingEscalation, name: e.target.value })}
-                    placeholder="Enter rule name"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                  />
-                </div>
-                <div className="flex items-center gap-2 ml-4 mt-6">
-                  <span className="text-sm text-gray-600">Active</span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingEscalation({ ...editingEscalation, isActive: !editingEscalation.isActive })}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${editingEscalation.isActive ? 'bg-green-500' : 'bg-gray-300'}`}
-                  >
-                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${editingEscalation.isActive ? 'translate-x-6' : 'translate-x-1'}`} />
-                  </button>
-                </div>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Trigger</label>
-                <input
-                  type="text"
-                  value={editingEscalation.trigger}
-                  onChange={(e) => setEditingEscalation({ ...editingEscalation, trigger: e.target.value })}
-                  placeholder="e.g. Response deadline approaching"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Condition Text</label>
-                  <input
-                    type="text"
-                    value={editingEscalation.condition.text}
-                    onChange={(e) => setEditingEscalation({ ...editingEscalation, condition: { ...editingEscalation.condition, text: e.target.value } })}
-                    placeholder="e.g. No response within 30 minutes before deadline"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Highlight Value</label>
-                  <input
-                    type="text"
-                    value={editingEscalation.condition.highlight}
-                    onChange={(e) => setEditingEscalation({ ...editingEscalation, condition: { ...editingEscalation.condition, highlight: e.target.value } })}
-                    placeholder="e.g. 30 minutes"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-orange-400"
-                  />
-                  <p className="mt-1 text-xs text-gray-400">This value will appear highlighted in orange.</p>
-                </div>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Action</label>
-                <input
-                  type="text"
-                  value={editingEscalation.action}
-                  onChange={(e) => setEditingEscalation({ ...editingEscalation, action: e.target.value })}
-                  placeholder="e.g. Auto-escalate to Senior Engineer"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Notify</label>
-                <input
-                  type="text"
-                  value={editingEscalation.notify}
-                  onChange={(e) => setEditingEscalation({ ...editingEscalation, notify: e.target.value })}
-                  placeholder="e.g. CS + Manager"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-1">
-                <button onClick={() => setEditingEscalation(null)} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
-                <button onClick={handleSaveEscalation} disabled={!editingEscalation.name.trim()} className="rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg disabled:opacity-50">Save</button>
               </div>
             </div>
           </div>

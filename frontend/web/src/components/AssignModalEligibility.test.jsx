@@ -248,4 +248,87 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
       );
     });
   });
+
+  it('excludes team leads and department managers from Eligible Staff when CS assigns in Members mode', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue({
+      ...mockEligibleData,
+      eligible_count: 3,
+      eligible_employees: [
+        ...mockEligibleData.eligible_employees,
+        {
+          id: 70,
+          name: 'Reymie Gonzaga',
+          department: 'Service',
+          branch: 'Main Branch',
+          position_level: 'Manager',
+          role: 'Service Manager',
+          technical_role: 'Service Manager',
+          is_active: true,
+        },
+        {
+          id: 71,
+          name: 'Alex Lead',
+          department: 'Service',
+          branch: 'Main Branch',
+          position_level: 'Lead',
+          role: 'Team Lead',
+          technical_role: 'Team Lead',
+          is_active: true,
+        },
+      ],
+    });
+
+    render(
+      <AssignModal
+        ticket={mockTicket}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Eligible Staff (1)')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Juan Dela Cruz')).toBeInTheDocument();
+    expect(screen.queryByText('Reymie Gonzaga')).not.toBeInTheDocument();
+    expect(screen.queryByText('Alex Lead')).not.toBeInTheDocument();
+  });
+
+  it('previews the escalation chain for the scoped department before any employee is selected', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    const previewSpy = vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
+      branch_admin_is_superadmin: false,
+    });
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, department: 'Service' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Juan Dela Cruz').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByText(/Escalation Chain/i));
+
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    expect(screen.getByText('branchadmin@example.com')).toBeInTheDocument();
+    expect(previewSpy).toHaveBeenCalledWith(101, undefined, { department: 'Service' });
+  });
 });

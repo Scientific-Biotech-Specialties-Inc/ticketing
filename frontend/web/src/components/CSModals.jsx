@@ -2560,12 +2560,49 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   );
 }
 
+const isCsActor = (u) => {
+  const role = String(u?.role || '').trim().toLowerCase();
+  const dept = String(u?.department || '').trim().toLowerCase();
+  if (['admin', 'superadmin', 'super admin', 'it admin', 'administrator', 'system administrator'].includes(role)) {
+    return false;
+  }
+  if ([
+    'customer service',
+    'customer support',
+    'cs',
+    'head of cs',
+    'head of customer service',
+    'cs_manager',
+    'cs manager',
+    'customer support manager',
+  ].includes(role)) {
+    return true;
+  }
+  return ['customer service', 'customer support'].includes(dept) && !['service', 'it', 'it support'].includes(dept);
+};
+
+const isTeamLeadOrManager = (emp) => {
+  const role = String(emp?.role || '').trim().toLowerCase();
+  const tech = String(emp?.technical_role || '').trim().toLowerCase();
+  const pos = String(emp?.position_level || '').trim().toLowerCase();
+  return pos === 'manager'
+    || pos === 'lead'
+    || role.includes('manager')
+    || tech.includes('manager')
+    || role.includes('team lead')
+    || role.includes('team_lead')
+    || tech.includes('team lead')
+    || tech.includes('team_lead');
+};
+
 /* ─────────────────────────────────────────────
    ASSIGN MODAL
 ───────────────────────────────────────────── */
 export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onRouted, excludeEmployeeIds = [], lockedDepartment = '' }) {
+  const { user } = useAuth() || {};
   // A department manager (Service or IT) only sees and picks staff from their own department.
   const lockedDept = String(lockedDepartment || '').trim();
+  const hideTeamLeads = !lockedDept && isCsActor(user);
   // Employees who must not be offered (e.g. a manager reassigning never sees themself).
   const excludedIds = useMemo(
     () => new Set((excludeEmployeeIds || []).map((id) => String(id))),
@@ -2683,7 +2720,9 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
 
   const eligibleEmployeesList = useMemo(() => {
     if (eligibilityData?.eligible_employees && Array.isArray(eligibilityData.eligible_employees)) {
-      const offered = eligibilityData.eligible_employees.filter(notExcluded);
+      const offered = eligibilityData.eligible_employees
+        .filter(notExcluded)
+        .filter((e) => !hideTeamLeads || !isTeamLeadOrManager(e));
       if (lockedDept) {
         return offered.filter((e) => (e.department || '').trim().toLowerCase() === lockedDept.toLowerCase());
       }
@@ -2695,7 +2734,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
       return offered;
     }
     return [];
-  }, [eligibilityData, department, excludedIds, lockedDept]);
+  }, [eligibilityData, department, excludedIds, lockedDept, hideTeamLeads]);
 
   const ineligibleEmployeesList = useMemo(() => {
     if (eligibilityData?.ineligible_employees && Array.isArray(eligibilityData.ineligible_employees)) {
@@ -2706,13 +2745,18 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     return [];
   }, [eligibilityData, excludedIds, lockedDept]);
 
-  // Who an escalation would reach if the selected employees were assigned (team leads, then branch admin).
+  // Who an escalation would reach if the selected employees (or scoped department) were assigned.
   const assignTicketId = Number(ticket?.ticket_ID) || Number(String(ticket?.id || '').replace(/\D/g, '')) || null;
   const {
     preview: escalationPreview,
     loading: escalationPreviewLoading,
     error: escalationPreviewError,
-  } = useEscalationPreview(assignTicketId, selectedEmployees, selectedEmployees.length > 0);
+  } = useEscalationPreview(
+    assignTicketId,
+    selectedEmployees.length > 0 ? selectedEmployees : null,
+    activeTab === 'managers' || selectedEmployees.length > 0,
+    { department: selectedEmployees.length === 0 ? department : '' }
+  );
   const escalationTeamLeadCount = (escalationPreview?.departments || []).reduce((n, d) => n + (d.team_leads || []).length, 0);
 
   // CS assigns tickets to the IT and Service departments only (eligible staff come from those two).
@@ -3203,6 +3247,12 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                     )}
                   </div>
 
+                  {hideTeamLeads && departmentRoutingAvailable && (
+                    <p className="mb-2.5 text-[11px] text-slate-muted">
+                      Team leads and department managers are routed via the Department tab above, not assigned directly here.
+                    </p>
+                  )}
+
                   {eligibleEmployeesList.length === 0 ? (
                     <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs">
                       <div className="flex items-start gap-2.5">
@@ -3319,19 +3369,22 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                     A department with no team lead escalates straight to the branch admin.
                   </div>
 
-                  {selectedEmployees.length === 0 ? (
-                    <div className="text-xs text-slate-muted border border-dashed border-border rounded-xl p-4 text-center">
-                      Select one or more employees to see who an escalation will reach.
-                    </div>
-                  ) : (
-                    <div data-testid="assign-escalation-managers">
-                      <EscalationChainPreview
-                        preview={escalationPreview}
-                        loading={escalationPreviewLoading}
-                        error={escalationPreviewError}
-                      />
-                    </div>
+                  {selectedEmployees.length === 0 && (
+                    <p className="text-[11px] text-slate-muted">
+                      {department
+                        ? `Previewing escalation chain for the ${department} department. Select employees to preview across multiple departments.`
+                        : 'Showing the ticket\u2019s current escalation chain. Select employees or choose a Department Scoping above to preview a team lead.'}
+                    </p>
                   )}
+
+                  <div data-testid="assign-escalation-managers">
+                    <EscalationChainPreview
+                      preview={escalationPreview}
+                      loading={escalationPreviewLoading}
+                      error={escalationPreviewError}
+                      emptyMessage="Select one or more employees or choose a department to see who an escalation will reach."
+                    />
+                  </div>
                 </div>
               )}
             </div>

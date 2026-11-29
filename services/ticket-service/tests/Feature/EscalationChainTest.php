@@ -199,6 +199,22 @@ class EscalationChainTest extends TestCase
         $this->assertSame([(int) $this->branchAdmin->emp_id], array_column($preview['branch_admins'], 'id'));
     }
 
+    public function test_preview_by_department_lists_team_leads_when_ticket_is_unassigned(): void
+    {
+        DB::table('tickets')->where('ticket_ID', $this->ticketId)->update(['assigned_to' => null]);
+        DB::table('ticket_assignments')->where('ticket_ID', $this->ticketId)->delete();
+
+        $preview = $this->actingAs($this->engineer, 'api')
+            ->getJson("/api/tickets/{$this->ticketId}/escalation-preview?department=Service")
+            ->assertOk()
+            ->json();
+
+        $this->assertSame(EscalationChain::LEVEL_TEAM_LEAD, $preview['first_level']);
+        $this->assertSame('Service', $preview['departments'][0]['department']);
+        $this->assertSame([(int) $this->teamLead->emp_id], array_column($preview['departments'][0]['team_leads'], 'id'));
+        $this->assertSame([(int) $this->branchAdmin->emp_id], array_column($preview['branch_admins'], 'id'));
+    }
+
     public function test_team_lead_ticket_list_offers_escalation_until_it_reaches_the_branch_admin(): void
     {
         app(EscalationParticipants::class)->record($this->ticketId, [$this->teamLead->emp_id], 1, 'employee', 'Needs a lead', EscalationChain::LEVEL_TEAM_LEAD);

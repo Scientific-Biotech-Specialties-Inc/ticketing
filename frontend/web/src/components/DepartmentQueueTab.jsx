@@ -198,14 +198,11 @@ export function DepartmentQueuePanel({ queue }) {
             {queue.loading ? (
               <DataTableSkeleton columns={6} rows={4} />
             ) : queue.tickets.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={6} className="h-48 text-center">
-                  <DataTableEmptyState
-                    title="Your Department queue is empty"
-                    description="Tickets CS routes to your department show up here until a manager acts on them."
-                  />
-                </TableCell>
-              </TableRow>
+              <DataTableEmptyState
+                colSpan={6}
+                title="Your Department queue is empty"
+                description="Tickets CS routes to your department show up here until a manager acts on them."
+              />
             ) : (
               queue.tickets.map((t) => (
                 <TableRow key={t.ticket_id} data-testid={`department-queue-row-${t.ticket_id}`}>
