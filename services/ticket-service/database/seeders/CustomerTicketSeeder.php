@@ -192,6 +192,8 @@ class CustomerTicketSeeder extends Seeder
         foreach ($machines as $m) {
             // Every machine must have a branch (machines.branch_id is NOT NULL).
             $m['branch_id'] = $m['branch_id'] ?? 'sbsi-makati-branch';
+            // Demo machines imitate CRMS pushed equipment; never rely on the column default.
+            $m['source'] = $m['source'] ?? 'crms';
             DB::table('machines')->upsert($m, ['machine_ID'], ['category_ID', 'client_ID', 'branch_id', 'machine_name', 'serial_number', 'model', 'brand', 'status', 'purchase_date', 'last_maintenance_date', 'updated_at']);
         }
 

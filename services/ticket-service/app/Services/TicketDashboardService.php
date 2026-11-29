@@ -1879,6 +1879,7 @@ class TicketDashboardService
         $headers = [];
         $rows = [];
         $summary = [];
+        $branchBreakdown = [];
 
         if ($reportType === 'employee_performance') {
             // Spec 0039 (AC-19): the same figures as the dashboard Employee Performance table.
@@ -1905,6 +1906,187 @@ class TicketDashboardService
                 'pending_count' => array_sum(array_column($employees, 'pending_count')),
                 'tickets_assigned' => array_sum(array_column($employees, 'tickets_assigned')),
                 'tickets_resolved' => array_sum(array_column($employees, 'tickets_resolved')),
+            ];
+        } elseif ($reportType === 'branch_performance') {
+            $headers = [
+                'Branch',
+                'Total Tickets',
+                'Open',
+                'Unassigned',
+                'Resolved',
+                'Breached',
+                'SLA Compliance (%)',
+                'Avg Resolution (hrs)',
+                'CSAT Score',
+            ];
+
+            $branchQuery = DB::table('branches')->orderBy('name');
+            if (($branch->slug ?? 'all') !== 'all' && !empty($branch->id)) {
+                $branchQuery->where('id', $branch->id);
+            }
+            $branchesList = $branchQuery->get();
+
+            $branchNameMap = [];
+            foreach ($branchesList as $bRow) {
+                $branchNameMap[(string) $bRow->id] = $bRow->name;
+                if (!empty($bRow->slug)) {
+                    $branchNameMap[strtolower((string) $bRow->slug)] = $bRow->name;
+                }
+                if (!empty($bRow->code)) {
+                    $branchNameMap[strtolower((string) $bRow->code)] = $bRow->name;
+                }
+            }
+
+            $tQuery = DB::table('tickets as t')
+                ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
+                ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
+                ->leftJoin('employees as e', 'e.emp_id', '=', 't.assigned_to')
+                ->where('ts.status_name', '!=', 'Discarded')
+                ->whereBetween('t.created_at', [$dateFrom, $dateTo]);
+
+            BranchScope::applyTicketFilter($tQuery, $branch);
+
+            if ($departmentFilter) {
+                $tQuery->whereRaw('LOWER(TRIM(e.department)) = ?', [strtolower(trim($departmentFilter))]);
+            }
+            if ($priorityFilter) {
+                $tQuery->whereRaw('LOWER(tp.priority_name) = ?', [strtolower($priorityFilter)]);
+            }
+
+            $tickets = $tQuery->select(
+                't.ticket_ID',
+                't.branch_id',
+                't.assigned_to',
+                'ts.status_name',
+                't.resolution_due_at',
+                't.resolved_at',
+                't.closed_at',
+                't.sla_status',
+                't.created_at'
+            )->get();
+
+            $slaOutcomes = app(SlaOutcomeService::class);
+            $csatSnapshot = app(CsatSnapshotService::class)->forTickets($tickets->pluck('ticket_ID')->all(), $dateFrom, $dateTo);
+            $csatMap = $csatSnapshot['ticket_ratings'] ?? [];
+            $now = now();
+
+            $buckets = [];
+            foreach ($branchesList as $bRow) {
+                $buckets[$bRow->name] = [
+                    'total' => 0,
+                    'open' => 0,
+                    'unassigned' => 0,
+                    'resolved' => 0,
+                    'met' => 0,
+                    'breached' => 0,
+                    'res_hours_sum' => 0.0,
+                    'res_hours_count' => 0,
+                    'csat_sum' => 0.0,
+                    'csat_count' => 0,
+                ];
+            }
+
+            foreach ($tickets as $t) {
+                $bKey = strtolower(trim((string) ($t->branch_id ?? '')));
+                $bName = $branchNameMap[(string) ($t->branch_id ?? '')]
+                    ?? $branchNameMap[$bKey]
+                    ?? ($branch->slug === 'all' ? 'Main Branch' : ($branch->name ?? 'Main Branch'));
+
+                if (!isset($buckets[$bName])) {
+                    $buckets[$bName] = [
+                        'total' => 0,
+                        'open' => 0,
+                        'unassigned' => 0,
+                        'resolved' => 0,
+                        'met' => 0,
+                        'breached' => 0,
+                        'res_hours_sum' => 0.0,
+                        'res_hours_count' => 0,
+                        'csat_sum' => 0.0,
+                        'csat_count' => 0,
+                    ];
+                }
+
+                $buckets[$bName]['total']++;
+                $status = (string) ($t->status_name ?? '');
+                $isClosedOrResolved = in_array($status, ['Resolved', 'Closed'], true);
+                $isCancelled = $status === 'Cancelled';
+
+                if ($isClosedOrResolved) {
+                    $buckets[$bName]['resolved']++;
+                } elseif (!$isCancelled) {
+                    $buckets[$bName]['open']++;
+                    if (empty($t->assigned_to)) {
+                        $buckets[$bName]['unassigned']++;
+                    }
+                }
+
+                $outcome = $slaOutcomes->classifyInWindow($t, $dateFrom, $dateTo, $now);
+                if ($outcome === SlaOutcomeService::BREACHED || $t->sla_status === 'Breached') {
+                    $buckets[$bName]['breached']++;
+                } elseif ($outcome === SlaOutcomeService::MET) {
+                    $buckets[$bName]['met']++;
+                }
+
+                $endAt = $t->resolved_at ?? $t->closed_at;
+                if (!empty($endAt) && !empty($t->created_at)) {
+                    $hrs = max(0, Carbon::parse($t->created_at)->diffInSeconds(Carbon::parse($endAt)) / 3600);
+                    $buckets[$bName]['res_hours_sum'] += $hrs;
+                    $buckets[$bName]['res_hours_count']++;
+                }
+
+                if (isset($csatMap[$t->ticket_ID])) {
+                    $buckets[$bName]['csat_sum'] += (float) $csatMap[$t->ticket_ID];
+                    $buckets[$bName]['csat_count']++;
+                }
+            }
+
+            uasort($buckets, fn ($a, $b) => $b['total'] <=> $a['total']);
+
+            $totAll = 0;
+            $openAll = 0;
+            $unassignedAll = 0;
+            $resolvedAll = 0;
+            $metAll = 0;
+            $breachedAll = 0;
+
+            foreach ($buckets as $bName => $stats) {
+                $totAll += $stats['total'];
+                $openAll += $stats['open'];
+                $unassignedAll += $stats['unassigned'];
+                $resolvedAll += $stats['resolved'];
+                $metAll += $stats['met'];
+                $breachedAll += $stats['breached'];
+
+                $slaRate = $slaOutcomes->rate($stats['met'], $stats['breached']);
+                $avgRes = $stats['res_hours_count'] > 0
+                    ? round($stats['res_hours_sum'] / $stats['res_hours_count'], 1) . 'h'
+                    : '—';
+                $avgCsat = $stats['csat_count'] > 0
+                    ? number_format($stats['csat_sum'] / $stats['csat_count'], 2) . ' / 5.0'
+                    : '—';
+
+                $rows[] = [
+                    'Branch' => $bName,
+                    'Total Tickets' => $stats['total'],
+                    'Open' => $stats['open'],
+                    'Unassigned' => $stats['unassigned'],
+                    'Resolved' => $stats['resolved'],
+                    'Breached' => $stats['breached'],
+                    'SLA Compliance (%)' => $slaRate !== null ? round((float) $slaRate, 1) . '%' : '—',
+                    'Avg Resolution (hrs)' => $avgRes,
+                    'CSAT Score' => $avgCsat,
+                ];
+            }
+
+            $summary = [
+                'total_branches' => count($rows),
+                'total_tickets' => $totAll,
+                'open_tickets' => $openAll,
+                'unassigned_tickets' => $unassignedAll,
+                'resolved_tickets' => $resolvedAll,
+                'sla_breached' => $breachedAll,
+                'compliance_rate' => $slaOutcomes->rate($metAll, $breachedAll),
             ];
         } elseif ($reportType === 'department_performance') {
             $headers = [
@@ -1980,7 +2162,7 @@ class TicketDashboardService
             BranchScope::applyTicketFilter($eqQuery, $branch);
 
             if ($departmentFilter) {
-                $eqQuery->where('e.department', $departmentFilter);
+                $eqQuery->whereRaw('LOWER(TRIM(e.department)) = ?', [strtolower(trim($departmentFilter))]);
             }
             if ($priorityFilter) {
                 $eqQuery->whereRaw('LOWER(tp.priority_name) = ?', [strtolower($priorityFilter)]);
@@ -2130,7 +2312,7 @@ class TicketDashboardService
             BranchScope::applyTicketFilter($tQuery, $branch);
 
             if ($departmentFilter) {
-                $tQuery->where('e.department', $departmentFilter);
+                $tQuery->whereRaw('LOWER(TRIM(e.department)) = ?', [strtolower(trim($departmentFilter))]);
             }
             if ($priorityFilter) {
                 $tQuery->whereRaw('LOWER(tp.priority_name) = ?', [strtolower($priorityFilter)]);
@@ -2310,6 +2492,12 @@ class TicketDashboardService
                     'Created Date',
                 ];
 
+                $openCount = 0;
+                $unassignedCount = 0;
+                $resolvedCount = 0;
+                $breachedCount = 0;
+                $branchStats = [];
+
                 foreach ($tickets as $t) {
                     $ref = TicketNumberGeneratorService::refFor($t->ticket_ID, $t->ticket_number ?? null);
                     $techName = trim("{$t->assignee_first_name} {$t->assignee_last_name}");
@@ -2324,22 +2512,80 @@ class TicketDashboardService
                         ? ($t->machine_name . ($t->serial_number ? " ({$t->serial_number})" : ''))
                         : 'General Support';
 
+                    $resolvedBranchName = $t->branch_name ?: ($branch->name ?? 'Main Branch');
+                    $statusName = (string) ($t->status_name ?: 'Open');
+                    $isClosedOrResolved = in_array($statusName, ['Resolved', 'Closed'], true);
+                    $isCancelled = $statusName === 'Cancelled';
+                    $isBreached = $t->sla_status === 'Breached';
+
+                    if ($isClosedOrResolved) {
+                        $resolvedCount++;
+                    } elseif (!$isCancelled) {
+                        $openCount++;
+                        if (empty($t->assigned_to)) {
+                            $unassignedCount++;
+                        }
+                    }
+                    if ($isBreached) {
+                        $breachedCount++;
+                    }
+
+                    if (!isset($branchStats[$resolvedBranchName])) {
+                        $branchStats[$resolvedBranchName] = [
+                            'Branch' => $resolvedBranchName,
+                            'Total Tickets' => 0,
+                            'Open' => 0,
+                            'Unassigned' => 0,
+                            'Resolved' => 0,
+                            'Breached' => 0,
+                            'SLA Compliance (%)' => '100%',
+                        ];
+                    }
+                    $branchStats[$resolvedBranchName]['Total Tickets']++;
+                    if ($isClosedOrResolved) {
+                        $branchStats[$resolvedBranchName]['Resolved']++;
+                    } elseif (!$isCancelled) {
+                        $branchStats[$resolvedBranchName]['Open']++;
+                        if (empty($t->assigned_to)) {
+                            $branchStats[$resolvedBranchName]['Unassigned']++;
+                        }
+                    }
+                    if ($isBreached) {
+                        $branchStats[$resolvedBranchName]['Breached']++;
+                    }
+
                     $rows[] = [
                         'Ticket ID' => $ref,
                         'Subject' => $t->title ?: 'Untitled Ticket',
                         'Category' => $t->category_name ?: 'General',
                         'Equipment' => $equipmentLabel,
-                        'Branch' => $t->branch_name ?: ($branch->name ?? 'Main Branch'),
+                        'Branch' => $resolvedBranchName,
                         'Department' => $t->assignee_department ?: 'Unassigned',
                         'Assigned Technician' => $techName,
                         'Priority' => $t->priority_name ?: 'Medium',
-                        'Status' => $t->status_name ?: 'Open',
+                        'Status' => $statusName,
                         'Created Date' => $t->created_at ? Carbon::parse($t->created_at)->format('Y-m-d H:i') : '—',
                     ];
                 }
 
+                foreach ($branchStats as &$bStat) {
+                    $tot = $bStat['Total Tickets'];
+                    $bStat['SLA Compliance (%)'] = $tot > 0
+                        ? round((($tot - $bStat['Breached']) / $tot) * 100, 1) . '%'
+                        : '—';
+                }
+                unset($bStat);
+                usort($branchStats, fn ($a, $b) => $b['Total Tickets'] <=> $a['Total Tickets']);
+                $branchBreakdown = array_values($branchStats);
+
+                $totalCount = count($rows);
                 $summary = [
-                    'total_tickets' => count($rows),
+                    'total_tickets' => $totalCount,
+                    'open_tickets' => $openCount,
+                    'unassigned_tickets' => $unassignedCount,
+                    'resolved_tickets' => $resolvedCount,
+                    'sla_breached' => $breachedCount,
+                    'compliance_rate' => $totalCount > 0 ? round((($totalCount - $breachedCount) / $totalCount) * 100, 1) : null,
                 ];
             }
         }
@@ -2363,6 +2609,7 @@ class TicketDashboardService
             'headers' => $headers,
             'rows' => $rows,
             'summary' => $summary,
+            'branch_breakdown' => $branchBreakdown,
             'message' => count($rows) > 0 ? null : 'No records match the selected report filters for this period.',
         ];
     }

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Support\ContractStatus;
+use App\Support\MachineSource;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -60,12 +61,17 @@ class CustomerAssetService
     }
 
     /**
-     * The seed code of a starter software row (serial SW-{client}-{CODE} owned by that client),
-     * or null when the row is not seeded software.
+     * The seed code of a starter software row, or null when the row is not seeded software.
+     *
+     * Only machines.source = seed counts as starter software; the serial (SW-{client}-{CODE}) is
+     * read just to tell the codes apart. Super Admin software shares the SW- serial shape, so the
+     * serial alone must never decide it.
      */
     public static function seedCode(object $row): ?string
     {
-        if (($row->asset_type ?? null) !== self::TYPE_SOFTWARE || empty($row->serial_number)) {
+        if (($row->source ?? null) !== MachineSource::SEED
+            || ($row->asset_type ?? null) !== self::TYPE_SOFTWARE
+            || empty($row->serial_number)) {
             return null;
         }
         if (!preg_match('/^SW-(\d+)-([A-Z0-9]+)$/', (string) $row->serial_number, $m) || (int) $m[1] !== (int) ($row->client_ID ?? 0)) {
@@ -80,7 +86,7 @@ class CustomerAssetService
     /** SQL condition (over machines alias m) that is true for seeded starter software rows. */
     public static function seededSoftwareSql(string $alias = 'm'): string
     {
-        return "({$alias}.asset_type = 'software' AND {$alias}.serial_number LIKE CONCAT('SW-', {$alias}.client_ID, '-%'))";
+        return "({$alias}.source = '" . MachineSource::SEED . "')";
     }
 
     /** Seeds the starter software only when the customer has no software at all (the lazy rule). */
@@ -134,6 +140,7 @@ class CustomerAssetService
                 DB::table('machines')->insertOrIgnore([
                     'client_ID' => $clientId,
                     'asset_type' => self::TYPE_SOFTWARE,
+                    'source' => MachineSource::SEED,
                     'category_ID' => $categoryId,
                     'machine_name' => (string) $item['name'],
                     'serial_number' => $serial,
@@ -192,7 +199,7 @@ class CustomerAssetService
                   ->orWhere('m.status', '')
                   ->orWhereIn(DB::raw('LOWER(m.status)'), $statuses);
             })
-            ->select(['m.machine_ID', 'm.machine_name', 'm.asset_type', 'm.serial_number', 'm.branch_id', 'm.client_ID', 'm.contract_id'])
+            ->select(['m.machine_ID', 'm.machine_name', 'm.asset_type', 'm.source', 'm.serial_number', 'm.branch_id', 'm.client_ID', 'm.contract_id'])
             ->selectRaw("({$statusSql}) as contract_status", $statusBindings);
     }
 

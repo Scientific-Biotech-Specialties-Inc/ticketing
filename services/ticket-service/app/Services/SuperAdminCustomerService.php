@@ -4,8 +4,10 @@ namespace App\Services;
 
 use App\Exceptions\CustomerItemConflictException;
 use App\Exceptions\CustomerItemInsertException;
+use App\Exceptions\CustomerItemRuleException;
 use App\Exceptions\CustomerServiceUnavailableException;
 use App\Support\ContractStatus;
+use App\Support\MachineSource;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -15,9 +17,10 @@ use Illuminate\Support\Str;
 /**
  * Super Admin Customers page: list customer items and create an item with its account.
  *
- * Writes only the machines table. Accounts and hospitals belong to customer-service and are read
- * or created through CustomerDirectoryClient. This page only inserts machines; it never moves,
- * updates or overwrites an existing one.
+ * Writes the machines table, plus one manual contract when the form carries contract dates.
+ * Accounts and hospitals belong to customer-service and are read or created through
+ * CustomerDirectoryClient. Create only inserts (source = manual); edits and deletes of manual
+ * items live in CustomerItemService.
  */
 class SuperAdminCustomerService
 {
@@ -30,6 +33,7 @@ class SuperAdminCustomerService
         private readonly CustomerDirectoryClient $directory,
         private readonly CrmsMachineSyncService $machineSync,
         private readonly CustomerAssetService $assets,
+        private readonly CustomerItemService $items,
     ) {
     }
 
@@ -49,7 +53,7 @@ class SuperAdminCustomerService
      * @param  array  $input  validated request input
      * @return array{item: array, account_status: string, welcome_email_sent: bool}
      *
-     * @throws CustomerItemConflictException for email_exists, hospital_has_accounts, serial_taken, attach_mismatch
+     * @throws CustomerItemConflictException for email_exists, hospital_has_accounts, serial_taken, attach_mismatch, code_taken
      * @throws CustomerServiceUnavailableException when customer-service fails
      */
     public function create(array $input, int|string|null $actorId): array
@@ -57,10 +61,17 @@ class SuperAdminCustomerService
         $isSoftware = $input['asset_type'] === CustomerAssetService::TYPE_SOFTWARE;
         $email = $this->normalizeEmail($input['email']);
         $serial = $isSoftware ? null : trim((string) $input['serial_number']);
+        $withContract = !empty($input['contract_start_date']) && !empty($input['contract_end_date']);
+        $contractCode = $withContract && isset($input['contract_code']) && trim((string) $input['contract_code']) !== ''
+            ? trim((string) $input['contract_code'])
+            : null;
 
-        // Refuse a taken serial before any account is created for it.
+        // Refuse a taken serial or contract code before any account is created for it.
         if ($serial !== null) {
             $this->assertSerialFree($serial);
+        }
+        if ($contractCode !== null) {
+            $this->rethrowAsConflict(fn () => $this->items->assertCodeFree($contractCode));
         }
 
         $organizationId = isset($input['organization_id']) ? (int) $input['organization_id'] : null;
@@ -77,6 +88,7 @@ class SuperAdminCustomerService
             $clientId = (int) $match['client_id'];
             $accountStatus = 'attached';
             $welcomeSent = false;
+            $hospitalId = $match['organization_id'] ?? ($lookup['organization']['id'] ?? null);
         } else {
             if ($match) {
                 throw $this->emailExists($match);
@@ -101,13 +113,30 @@ class SuperAdminCustomerService
             $clientId = $provisioned['id'];
             $accountStatus = 'created';
             $welcomeSent = $provisioned['welcome_email_sent'];
+            $hospitalId = $provisioned['organization_id'] ?? ($lookup['organization']['id'] ?? null);
 
             // The new account joins its hospital, so its colleagues' cached hospital scope is stale.
             app(HospitalScope::class)->forgetHospitalOf($clientId);
         }
 
+        $contractId = null;
         try {
-            $machineId = $this->insertMachine($input, $clientId, $isSoftware, $serial);
+            // Machine, contract and link commit together, so a refused contract leaves no half made item.
+            $machineId = DB::transaction(function () use ($input, $clientId, $isSoftware, $serial, $withContract, $contractCode, $hospitalId, &$contractId) {
+                $id = $this->insertMachine($input, $clientId, $isSoftware, $serial);
+                if ($withContract) {
+                    $contractId = $this->rethrowAsConflict(fn () => $this->items->attachContract(
+                        $id,
+                        $input['branch_id'],
+                        $hospitalId !== null ? (int) $hospitalId : null,
+                        $contractCode,
+                        $input['contract_start_date'],
+                        $input['contract_end_date'],
+                    ));
+                }
+
+                return $id;
+            });
         } catch (CustomerItemConflictException $e) {
             throw $e;
         } catch (\Throwable $e) {
@@ -124,11 +153,13 @@ class SuperAdminCustomerService
             'actor_id' => $actorId,
             'client_id' => $clientId,
             'machine_id' => $machineId,
+            'action' => 'create',
+            'contract_id' => $contractId,
             'account_status' => $accountStatus,
         ]);
 
         return [
-            'item' => $this->findRow($machineId),
+            'item' => $this->item($machineId),
             'account_status' => $accountStatus,
             'welcome_email_sent' => $welcomeSent,
         ];
@@ -215,6 +246,7 @@ class SuperAdminCustomerService
             'machine_name' => trim((string) $input['item_name']),
             'brand' => isset($input['brand']) && trim((string) $input['brand']) !== '' ? trim((string) $input['brand']) : null,
             'asset_type' => $isSoftware ? CustomerAssetService::TYPE_SOFTWARE : CustomerAssetService::TYPE_EQUIPMENT,
+            'source' => MachineSource::MANUAL,
             'category_ID' => $isSoftware ? $this->assets->softwareMachineCategoryId() : $this->machineSync->defaultCategoryId(),
             'branch_id' => $input['branch_id'],
             'status' => 'Active',
@@ -300,9 +332,26 @@ class SuperAdminCustomerService
         ]);
     }
 
-    private function findRow(int $machineId): array
+    /**
+     * Runs a CustomerItemService step and turns its code_taken refusal into the create endpoint's
+     * 409 conflict shape.
+     */
+    private function rethrowAsConflict(callable $step): mixed
+    {
+        try {
+            return $step();
+        } catch (CustomerItemRuleException $e) {
+            throw new CustomerItemConflictException($e->ruleCode, $e->getMessage(), $e->data);
+        }
+    }
+
+    /** One item row (the list shape), or null when the machine does not exist. */
+    public function item(int $machineId): ?array
     {
         $row = $this->baseQuery()->where('m.machine_ID', $machineId)->first();
+        if (!$row) {
+            return null;
+        }
         $accounts = [];
         try {
             $accounts = $this->directory->accountsByIds([(int) $row->client_ID]);
@@ -321,11 +370,13 @@ class SuperAdminCustomerService
             ->leftJoin('branches as b', 'b.slug', '=', 'm.branch_id')
             ->leftJoin('contracts as c', 'c.id', '=', 'm.contract_id')
             ->select([
-                'm.machine_ID', 'm.machine_name', 'm.asset_type', 'm.serial_number', 'm.brand',
+                'm.machine_ID', 'm.machine_name', 'm.asset_type', 'm.source', 'm.serial_number', 'm.brand',
                 'm.branch_id', 'b.name as branch_name', 'm.client_ID', 'm.contract_id',
-                'c.contract_code', 'c.end_date as contract_end_date', 'm.created_at',
+                'c.contract_code', 'c.start_date as contract_start_date', 'c.end_date as contract_end_date', 'm.created_at',
             ])
-            ->selectRaw("({$statusSql}) as contract_status", $statusBindings);
+            ->selectRaw("({$statusSql}) as contract_status", $statusBindings)
+            ->selectRaw('(SELECT COUNT(*) FROM tickets t WHERE t.machine_ID = m.machine_ID) as ticket_count')
+            ->selectRaw('(SELECT COUNT(*) FROM machines sm WHERE sm.contract_id = m.contract_id AND sm.machine_ID <> m.machine_ID) as contract_shared_count');
     }
 
     private function present(object $row, ?array $account): array
@@ -345,9 +396,13 @@ class SuperAdminCustomerService
             'hospital_id' => $account['organization_id'] ?? null,
             'hospital_name' => $account ? ($account['organization_name'] ?? $account['client_name'] ?? null) : null,
             'contract_id' => $row->contract_id !== null ? (int) $row->contract_id : null,
+            'source' => $row->source,
+            'ticket_count' => (int) $row->ticket_count,
             'contract_code' => $row->contract_code,
+            'contract_start_date' => $row->contract_start_date ? Carbon::parse($row->contract_start_date)->toDateString() : null,
             'contract_end_date' => $row->contract_end_date ? Carbon::parse($row->contract_end_date)->toDateString() : null,
             'contract_status' => $row->contract_status,
+            'contract_shared_count' => $row->contract_id !== null ? (int) $row->contract_shared_count : 0,
             'created_at' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
         ];
     }

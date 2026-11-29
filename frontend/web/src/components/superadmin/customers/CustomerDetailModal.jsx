@@ -110,7 +110,7 @@ export default function CustomerDetailModal({ organization, open, onClose, onCha
           <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
             {organizationId && (
               <div role="tabpanel" id={`hospital-panel-${tab}`} aria-labelledby={`hospital-tab-${tab}`} className="pt-4">
-                {tab === 'equipment' && <EquipmentTab organizationId={organizationId} reloadKey={reloadKey} />}
+                {tab === 'equipment' && <EquipmentTab organizationId={organizationId} reloadKey={reloadKey} branches={branches} onChanged={changed} />}
                 {tab === 'contracts' && (
                   <ContractsTab organizationId={organizationId} branches={branches} reloadKey={reloadKey} onChanged={onChanged} />
                 )}

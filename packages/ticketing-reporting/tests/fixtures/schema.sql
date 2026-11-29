@@ -198,6 +198,7 @@ CREATE TABLE `machines` (
   `client_ID` bigint unsigned NOT NULL,
   `contract_id` bigint unsigned DEFAULT NULL,
   `asset_type` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'equipment',
+  `source` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'crms',
   `cms_customer_uid` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `branch_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `machine_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -217,6 +218,7 @@ CREATE TABLE `machines` (
   KEY `machines_branch_id_index` (`branch_id`),
   KEY `machines_cms_customer_uid_index` (`cms_customer_uid`),
   KEY `machines_client_asset_type_index` (`client_ID`,`asset_type`),
+  KEY `machines_source_index` (`source`),
   KEY `machines_contract_id_index` (`contract_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE `problem_categories` (

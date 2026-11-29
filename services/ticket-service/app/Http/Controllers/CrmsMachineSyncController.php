@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\CustomerProvisioningException;
 use App\Services\CrmsMachineSyncService;
+use App\Support\MachineSource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -95,7 +96,7 @@ class CrmsMachineSyncController extends Controller
         }
 
         try {
-            return $this->sync->sync($data, $branch);
+            return $this->sync->sync($data, $branch, MachineSource::CRMS);
         } catch (CustomerProvisioningException $e) {
             return $this->failed($e->getMessage(), [], 502, $record);
         }

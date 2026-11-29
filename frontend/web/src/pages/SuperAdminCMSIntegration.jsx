@@ -65,7 +65,7 @@ export default function SuperAdminCMSIntegration() {
           onOpen={(row) => setOpenOrganization(row)}
         />
       ) : (
-        <AllItemsTable branchScope={branchScope} branchName={branchName} reloadKey={reloadKey} />
+        <AllItemsTable branchScope={branchScope} branchName={branchName} reloadKey={reloadKey} branches={branches} onChanged={reload} />
       )}
 
       <CustomerDetailModal

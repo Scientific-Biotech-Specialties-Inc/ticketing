@@ -4,6 +4,7 @@ namespace App\Services\Cms;
 
 use App\Exceptions\CustomerProvisioningException;
 use App\Models\Contract;
+use App\Support\MachineSource;
 use App\Services\CrmsMachineSyncService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -184,7 +185,7 @@ class CmsEquipmentSyncService
                 // Off by default (CMS_TS_SEND_WELCOME_EMAIL): accounts are created silently and the
                 // customer signs in through Forgot Password.
                 'send_welcome_email' => (bool) config('services.cms_ts.send_welcome_email', false),
-            ], $branch, [
+            ], $branch, MachineSource::CMS, [
                 'model' => $this->limit($this->clean($equipment['model'] ?? null)),
                 'cms_customer_uid' => $this->limit($this->clean($row['customer_uid'] ?? ($customer['customer_uid'] ?? null)), 64),
             ], $this->limit($uid, 64));

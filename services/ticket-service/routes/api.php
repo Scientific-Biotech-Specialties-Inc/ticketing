@@ -202,6 +202,8 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/superadmin/customers/organizations', [\App\Http\Controllers\SuperAdminCustomerController::class, 'organizations'])->middleware(['no-cache', 'throttle:120,1']);
     Route::post('/superadmin/customers/check', [\App\Http\Controllers\SuperAdminCustomerController::class, 'check'])->middleware(['no-cache', 'throttle:30,1']);
     Route::post('/superadmin/customers', [\App\Http\Controllers\SuperAdminCustomerController::class, 'store'])->middleware(['no-cache', 'throttle:30,1']);
+    Route::patch('/superadmin/customers/items/{machineId}', [\App\Http\Controllers\SuperAdminCustomerController::class, 'updateItem'])->whereNumber('machineId')->middleware(['no-cache', 'throttle:30,1']);
+    Route::delete('/superadmin/customers/items/{machineId}', [\App\Http\Controllers\SuperAdminCustomerController::class, 'destroyItem'])->whereNumber('machineId')->middleware(['no-cache', 'throttle:30,1']);
 
     // Super Admin customer directory (one row per hospital), hospital drawer, account status.
     Route::get('/superadmin/customers/directory', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'index'])->middleware(['no-cache', 'throttle:120,1']);

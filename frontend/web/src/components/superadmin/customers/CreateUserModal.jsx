@@ -8,11 +8,22 @@ import { FormModal } from '@/components/ui/form-modal';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { useToast } from '@/context/ToastContext';
 import { searchOrganizations, checkCustomer, createCustomerItem } from '@/services/superadminCustomerService';
+import ContractFields, { contractFieldErrors, CONTRACT_ERROR_FIELDS } from './ContractFields';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
 function emptyForm(branchSlug) {
-  return { assetType: 'equipment', itemName: '', brand: '', serialNumber: '', email: '', branchId: branchSlug || '' };
+  return {
+    assetType: 'equipment',
+    itemName: '',
+    brand: '',
+    serialNumber: '',
+    email: '',
+    branchId: branchSlug || '',
+    contractCode: '',
+    contractStartDate: '',
+    contractEndDate: '',
+  };
 }
 
 function errorMessage(err, fallback) {
@@ -124,6 +135,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
     if (!form.email.trim()) errors.email = 'Customer Email is required.';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address.';
     if (!form.branchId) errors.branchId = 'Choose an SBSI branch.';
+    Object.assign(errors, contractFieldErrors(form));
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   };
@@ -142,6 +154,11 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
         setExistingAccount(null);
         setSameHospital(null);
         setFieldErrors((prev) => ({ ...prev, serialNumber: data.message }));
+        return true;
+      case 'code_taken':
+        setExistingAccount(null);
+        setSameHospital(null);
+        setFieldErrors((prev) => ({ ...prev, contractCode: data.message || 'Another contract already uses this code.' }));
         return true;
       case 'attach_mismatch':
         setExistingAccount(null);
@@ -162,6 +179,9 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
         serial_number: isSoftware ? null : form.serialNumber.trim(),
         branch_id: form.branchId,
         email: form.email.trim(),
+        contract_code: form.contractCode.trim() || null,
+        contract_start_date: form.contractStartDate || null,
+        contract_end_date: form.contractEndDate || null,
         mode,
         ...(mode === 'new' ? hospitalPayload() : {}),
         ...extra,
@@ -185,7 +205,16 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
       setExistingAccount(null);
       setSameHospital(null);
       if (status === 422 && data?.errors) {
-        const map = { item_name: 'itemName', brand: 'brand', serial_number: 'serialNumber', email: 'email', branch_id: 'branchId', organization_name: 'hospital', organization_id: 'hospital' };
+        const map = {
+          item_name: 'itemName',
+          brand: 'brand',
+          serial_number: 'serialNumber',
+          email: 'email',
+          branch_id: 'branchId',
+          organization_name: 'hospital',
+          organization_id: 'hospital',
+          ...CONTRACT_ERROR_FIELDS,
+        };
         const errors = {};
         Object.entries(data.errors).forEach(([key, messages]) => {
           if (map[key]) errors[map[key]] = Array.isArray(messages) ? messages[0] : String(messages);
@@ -390,6 +419,8 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
               ))}
             </select>
           </Field>
+
+          <ContractFields idPrefix="create" values={form} errors={fieldErrors} onChange={updateForm} disabled={submitting} />
         </form>
       </FormModal>
 

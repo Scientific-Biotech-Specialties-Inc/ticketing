@@ -101,3 +101,18 @@ export const setAccountStatus = async (clientId, active) => {
   const response = await ticketClient.patch(`/superadmin/customers/accounts/${clientId}/status`, { active });
   return response.data;
 };
+
+/**
+ * Edit a hand made item. Send only changed fields; send both contract dates as null to remove the
+ * contract. Returns the updated row. Throws on 409 (item_read_only, serial_locked, serial_taken,
+ * code_taken) with `code` in the body.
+ */
+export const updateItem = async (machineId, payload) => {
+  const response = await ticketClient.patch(`/superadmin/customers/items/${machineId}`, payload);
+  return response.data;
+};
+
+/** Delete a hand made item with no tickets (409 item_has_tickets otherwise). */
+export const deleteItem = async (machineId) => {
+  await ticketClient.delete(`/superadmin/customers/items/${machineId}`);
+};

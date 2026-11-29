@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Exceptions\CustomerProvisioningException;
+use App\Models\Contract;
+use App\Support\MachineSource;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -17,6 +19,9 @@ use Illuminate\Support\Facades\Log;
  *   receives the usual welcome email with a temporary password from customer-service.
  * - The machine is upserted by serial number. The CRMS is the source of truth, so a known serial
  *   takes the incoming name, brand, owner and branch.
+ * - Every machine records its source (cms or crms, from the caller). A matched machine that a
+ *   Super Admin created by hand (source manual) is taken over: it gets the caller's source, its
+ *   manual contract is unlinked (and deleted once it covers nothing), and a warning is logged.
  */
 class CrmsMachineSyncService
 {
@@ -34,14 +39,19 @@ class CrmsMachineSyncService
      *
      * @param  array{machine_name:string, brand:?string, serial_number:string, customer_name:string, customer_email:string, branch?:string, customer_contact_number?:?string, customer_address?:?string}  $record
      * @param  object|null  $branch  resolved SBSI branch; null leaves the machine without a branch
+     * @param  string  $source  MachineSource::CMS for the CMS pull, MachineSource::CRMS for the CRMS push
      * @param  array<string, mixed>  $extra  more machines columns to write (CMS keys, model, contract data)
      * @param  string|null  $equipmentUid  CMS equipment_uid, matched before serial_number when given
      * @return array{status:string, machine_ID:int, client_ID:int, customer_status:string, organization_id:?int, branch_id:?string, serial_number:string}
      *
      * @throws CustomerProvisioningException when customer-service cannot provision the customer
      */
-    public function sync(array $record, ?object $branch, array $extra = [], ?string $equipmentUid = null): array
+    public function sync(array $record, ?object $branch, string $source, array $extra = [], ?string $equipmentUid = null): array
     {
+        if (!in_array($source, [MachineSource::CMS, MachineSource::CRMS], true)) {
+            throw new \InvalidArgumentException("Machine sync source must be cms or crms, got {$source}.");
+        }
+
         $serial = trim($record['serial_number']);
         [$clientId, $customerStatus, $organizationId] = $this->provisionCustomer(
             trim($record['customer_name']),
@@ -66,7 +76,7 @@ class CrmsMachineSyncService
             $attributes['equipment_uid'] = $equipmentUid;
         }
 
-        [$status, $machineId] = DB::transaction(function () use ($serial, $attributes, $equipmentUid) {
+        [$status, $machineId] = DB::transaction(function () use ($serial, $attributes, $equipmentUid, $source) {
             $existing = $equipmentUid !== null
                 ? DB::table('machines')->where('equipment_uid', $equipmentUid)->lockForUpdate()->first()
                 : null;
@@ -80,6 +90,7 @@ class CrmsMachineSyncService
 
             if (!$existing) {
                 $id = DB::table('machines')->insertGetId($attributes + [
+                    'source' => $source,
                     'serial_number' => $serial,
                     'category_ID' => $this->defaultCategoryId(),
                     'created_at' => now(),
@@ -87,6 +98,11 @@ class CrmsMachineSyncService
                 ]);
 
                 return ['created', (int) $id];
+            }
+
+            if (($existing->source ?? null) === MachineSource::MANUAL) {
+                $this->takeOverManual($existing, $source);
+                $attributes['source'] = $source;
             }
 
             $changed = array_filter(
@@ -122,6 +138,35 @@ class CrmsMachineSyncService
             'branch_id' => $branch?->slug,
             'serial_number' => $serial,
         ];
+    }
+
+    /**
+     * Inside the sync transaction (machine row locked): unlinks a hand made machine from its manual
+     * contract before the sync takes it over, and deletes that contract once it covers no items.
+     * The CMS sync links its own contract afterwards.
+     */
+    private function takeOverManual(object $machine, string $source): void
+    {
+        $contractId = $machine->contract_id !== null ? (int) $machine->contract_id : null;
+        $deleted = false;
+
+        if ($contractId !== null) {
+            $contract = DB::table('contracts')->where('id', $contractId)->lockForUpdate()->first();
+            DB::table('machines')->where('machine_ID', $machine->machine_ID)->update(['contract_id' => null, 'updated_at' => now()]);
+
+            if ($contract && $contract->source === Contract::SOURCE_MANUAL
+                && !DB::table('machines')->where('contract_id', $contractId)->exists()) {
+                DB::table('contracts')->where('id', $contractId)->delete();
+                $deleted = true;
+            }
+        }
+
+        Log::warning('Machine sync took over a manually created machine', [
+            'machine_ID' => (int) $machine->machine_ID,
+            'old_contract_id' => $contractId,
+            'old_contract_deleted' => $deleted,
+            'new_source' => $source,
+        ]);
     }
 
     /**

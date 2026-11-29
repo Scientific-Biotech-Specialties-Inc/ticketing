@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\CustomerItemConflictException;
 use App\Exceptions\CustomerItemInsertException;
+use App\Exceptions\CustomerItemRuleException;
 use App\Exceptions\CustomerServiceUnavailableException;
+use App\Services\CustomerItemService;
 use App\Services\SuperAdminCustomerService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -12,15 +14,33 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 
 /**
- * Super Admin Customers page API: list items, search hospitals, check an email or hospital, and
- * create an item with its account. Super Admin only; the work lives in SuperAdminCustomerService.
+ * Super Admin Customers page API: list items, search hospitals, check an email or hospital,
+ * create an item with its account (and optional manual contract), and edit or delete hand made
+ * items. Super Admin only; the work lives in SuperAdminCustomerService and CustomerItemService.
  */
 class SuperAdminCustomerController extends Controller
 {
+    use AuthorizesSuperAdmin;
+
     private const UNAVAILABLE = 'Customer service is unavailable, please try again.';
 
-    public function __construct(private readonly SuperAdminCustomerService $customers)
-    {
+    /** Optional contract fields shared by create and edit; the pair and order rules run in contractChecks(). */
+    private const CONTRACT_RULES = [
+        'contract_code' => ['nullable', 'string', 'max:64', 'not_regex:/^\s*cms-/i'],
+        'contract_start_date' => 'nullable|date_format:Y-m-d',
+        'contract_end_date' => 'nullable|date_format:Y-m-d',
+    ];
+
+    private const CONTRACT_MESSAGES = [
+        'contract_code.not_regex' => 'Codes starting with CMS- are reserved for the CMS.',
+        'contract_start_date.date_format' => 'Use a valid date.',
+        'contract_end_date.date_format' => 'Use a valid date.',
+    ];
+
+    public function __construct(
+        private readonly SuperAdminCustomerService $customers,
+        private readonly CustomerItemService $items,
+    ) {
     }
 
     public function index(Request $request): JsonResponse
@@ -116,13 +136,14 @@ class SuperAdminCustomerController extends Controller
             'organization_id' => 'nullable|integer|min:1',
             'organization_name' => 'nullable|string|max:255',
             'confirm_same_hospital' => 'sometimes|boolean',
-        ], [
+        ] + self::CONTRACT_RULES, [
             'branch_id.exists' => 'Choose an active SBSI branch.',
-        ]);
+        ] + self::CONTRACT_MESSAGES);
         $validator->after(function ($v) use ($request) {
             if ($request->input('mode') === 'new' && !$request->filled('organization_id') && trim((string) $request->input('organization_name')) === '') {
                 $v->errors()->add('organization_name', 'Choose a hospital or add a new one.');
             }
+            $this->contractChecks($v, $request);
         });
         if ($validator->fails()) {
             return $this->invalid($validator->errors()->toArray());
@@ -152,19 +173,80 @@ class SuperAdminCustomerController extends Controller
         return response()->json($result, 201);
     }
 
-    private function denyUnlessSuperAdmin(Request $request): ?JsonResponse
+    /** PATCH a hand made item (source manual). Keys left out stay as they are. */
+    public function updateItem(Request $request, int $machineId): JsonResponse
     {
-        $user = $request->user();
-        if (!$user) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
+        if ($denied = $this->denyUnlessSuperAdmin($request)) {
+            return $denied;
         }
 
-        $role = strtolower(str_replace([' ', '_', '-'], '', (string) ($user->role ?? '')));
-        if ($role !== 'superadmin') {
-            return response()->json(['message' => 'Access denied: Super Admin role required.'], 403);
+        $validator = Validator::make($request->all(), [
+            'item_name' => 'sometimes|required|string|max:255',
+            'brand' => 'sometimes|nullable|string|max:255',
+            'serial_number' => 'sometimes|required|string|max:255',
+            'branch_id' => [
+                'sometimes', 'required', 'string', 'max:64',
+                Rule::exists('branches', 'slug')->where('is_active', 1),
+            ],
+        ] + self::CONTRACT_RULES, [
+            'branch_id.exists' => 'Choose an active SBSI branch.',
+        ] + self::CONTRACT_MESSAGES);
+        $validator->after(fn ($v) => $this->contractChecks($v, $request));
+        if ($validator->fails()) {
+            return $this->invalid($validator->errors()->toArray());
         }
 
-        return null;
+        try {
+            $this->items->update($machineId, $validator->validated(), $request->user()?->getAuthIdentifier());
+        } catch (CustomerItemRuleException $e) {
+            return $this->ruleRefused($e);
+        } catch (CustomerServiceUnavailableException $e) {
+            return $this->unavailable();
+        }
+
+        return response()->json($this->customers->item($machineId));
+    }
+
+    /** DELETE a hand made item with no tickets. */
+    public function destroyItem(Request $request, int $machineId): JsonResponse
+    {
+        if ($denied = $this->denyUnlessSuperAdmin($request)) {
+            return $denied;
+        }
+
+        try {
+            $this->items->delete($machineId, $request->user()?->getAuthIdentifier());
+        } catch (CustomerItemRuleException $e) {
+            return $this->ruleRefused($e);
+        }
+
+        return response()->json(null, 204);
+    }
+
+    /** Both contract dates or neither, and start on or before end. */
+    private function contractChecks($validator, Request $request): void
+    {
+        $start = $request->input('contract_start_date');
+        $end = $request->input('contract_end_date');
+        $hasStart = is_string($start) && trim($start) !== '';
+        $hasEnd = is_string($end) && trim($end) !== '';
+
+        if ($hasStart && !$hasEnd) {
+            $validator->errors()->add('contract_end_date', 'Enter the contract end date too.');
+        } elseif ($hasEnd && !$hasStart) {
+            $validator->errors()->add('contract_start_date', 'Enter the contract start date too.');
+        } elseif ($hasStart && $hasEnd && $start > $end) {
+            $validator->errors()->add('contract_end_date', 'End date must be on or after the start date.');
+        }
+    }
+
+    private function ruleRefused(CustomerItemRuleException $e): JsonResponse
+    {
+        if ($e->status === 422) {
+            return $this->invalid($e->errors);
+        }
+
+        return response()->json(['code' => $e->ruleCode, 'message' => $e->getMessage()] + $e->data, $e->status);
     }
 
     private function invalid(array $errors): JsonResponse

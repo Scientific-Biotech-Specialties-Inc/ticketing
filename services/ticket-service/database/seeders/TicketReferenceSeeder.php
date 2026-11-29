@@ -272,6 +272,7 @@ class TicketReferenceSeeder extends Seeder
         DB::table('machines')->upsert([
             [
                 'machine_ID' => 1,
+                'source' => 'crms',
                 'category_ID' => 1,
                 'client_ID' => 1,
                 'branch_id' => 'sbsi-makati-branch',
@@ -287,6 +288,7 @@ class TicketReferenceSeeder extends Seeder
             ],
             [
                 'machine_ID' => 2,
+                'source' => 'crms',
                 'category_ID' => 2,
                 'client_ID' => 1,
                 'branch_id' => 'sbsi-makati-branch',

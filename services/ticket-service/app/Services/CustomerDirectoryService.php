@@ -104,9 +104,13 @@ class CustomerDirectoryService
 
         [$statusSql, $bindings] = ContractStatus::sql('c');
         $rows = $this->itemQuery()
+            ->leftJoin('branches as b', 'b.slug', '=', 'm.branch_id')
             ->whereIn('m.client_ID', $clientIds ?: [0])
-            ->select(['m.machine_ID', 'm.machine_name', 'm.brand', 'm.asset_type', 'm.serial_number', 'm.client_ID', 'm.contract_id', 'c.contract_code'])
+            ->select(['m.machine_ID', 'm.machine_name', 'm.brand', 'm.asset_type', 'm.source', 'm.serial_number', 'm.client_ID',
+                'm.branch_id', 'b.name as branch_name', 'm.contract_id', 'c.contract_code', 'c.start_date', 'c.end_date'])
             ->selectRaw("({$statusSql}) as contract_status", $bindings)
+            ->selectRaw('(SELECT COUNT(*) FROM tickets t WHERE t.machine_ID = m.machine_ID) as ticket_count')
+            ->selectRaw('(SELECT COUNT(*) FROM machines sm WHERE sm.contract_id = m.contract_id AND sm.machine_ID <> m.machine_ID) as contract_shared_count')
             ->orderBy('m.machine_name')
             ->get();
 
@@ -126,9 +130,17 @@ class CustomerDirectoryService
                 'brand' => $r->brand,
                 'type' => $r->asset_type === CustomerAssetService::TYPE_SOFTWARE ? 'software' : 'service',
                 'serial_number' => $r->asset_type === CustomerAssetService::TYPE_SOFTWARE ? null : $r->serial_number,
+                'source' => $r->source,
+                'ticket_count' => (int) $r->ticket_count,
+                'branch_id' => $r->branch_id,
+                'branch_name' => $r->branch_name,
+                'client_id' => (int) $r->client_ID,
                 'contract_id' => $r->contract_id !== null ? (int) $r->contract_id : null,
                 'contract_code' => $r->contract_code,
+                'contract_start_date' => $r->start_date ? substr((string) $r->start_date, 0, 10) : null,
+                'contract_end_date' => $r->end_date ? substr((string) $r->end_date, 0, 10) : null,
                 'contract_status' => $r->contract_status,
+                'contract_shared_count' => $r->contract_id !== null ? (int) $r->contract_shared_count : 0,
                 'registered_by_email' => $available ? ($emails[(int) $r->client_ID] ?? null) : null,
             ])->values()->all(),
             'directory_available' => $available,

@@ -850,4 +850,30 @@ class AdminReportsTest extends TestCase
             'updated_at' => now(),
         ]);
     }
+
+    public function test_branch_performance_report_and_ticket_volume_branch_breakdown(): void
+    {
+        Cache::flush();
+
+        $res = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/admin/reports?report_type=branch_performance&branch_id=all&force_refresh=true')
+            ->assertOk();
+
+        $res->assertJsonPath('status', 'success');
+        $res->assertJsonPath('report_type', 'branch_performance');
+        $this->assertContains('Branch', $res->json('headers'));
+        $this->assertContains('SLA Compliance (%)', $res->json('headers'));
+        $this->assertIsArray($res->json('summary'));
+        $this->assertArrayHasKey('total_branches', $res->json('summary'));
+        $this->assertArrayHasKey('open_tickets', $res->json('summary'));
+        $this->assertArrayHasKey('unassigned_tickets', $res->json('summary'));
+
+        $vol = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/admin/reports?report_type=ticket_volume&branch_id=all&force_refresh=true')
+            ->assertOk();
+
+        $this->assertIsArray($vol->json('branch_breakdown'));
+        $this->assertArrayHasKey('open_tickets', $vol->json('summary'));
+        $this->assertArrayHasKey('unassigned_tickets', $vol->json('summary'));
+    }
 }

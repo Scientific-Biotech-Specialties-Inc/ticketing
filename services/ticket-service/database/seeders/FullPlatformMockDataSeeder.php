@@ -173,6 +173,8 @@ class FullPlatformMockDataSeeder extends Seeder
                     }
                 } else {
                     $mId = DB::table('machines')->insertGetId([
+                        // These rows imitate machines pushed by the CRMS.
+                        'source' => 'crms',
                         'category_ID' => $t['cat'],
                         'client_ID' => $cId,
                         'branch_id' => $clientBranch,

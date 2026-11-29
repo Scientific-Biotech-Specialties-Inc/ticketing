@@ -190,10 +190,11 @@ class HospitalSharedAccountsTest extends TestCase
         DB::table('ticket_priorities')->updateOrInsert(['priority_ID' => 1], ['priority_name' => 'Low', 'created_at' => now(), 'updated_at' => now()]);
     }
 
-    private function machine(Client $owner, string $serial, string $branch, ?int $contractId = null, string $type = 'equipment'): int
+    private function machine(Client $owner, string $serial, string $branch, ?int $contractId = null, string $type = 'equipment', string $source = 'crms'): int
     {
         return (int) DB::table('machines')->insertGetId([
             'client_ID' => $owner->id,
+            'source' => $source,
             'category_ID' => app(\App\Services\CrmsMachineSyncService::class)->defaultCategoryId(),
             'machine_name' => "Item {$serial}",
             'serial_number' => $serial,
@@ -336,7 +337,7 @@ class HospitalSharedAccountsTest extends TestCase
         $this->machine($this->two, "D2-{$this->uid}", $this->branchA, $active);
         $this->machine($this->three, "D3-{$this->uid}", $this->branchB, null);
         // Seeded starter software never counts.
-        $this->machine($this->one, "SW-{$this->one->id}-LIS", $this->branchB, null, 'software');
+        $this->machine($this->one, "SW-{$this->one->id}-LIS", $this->branchB, null, 'software', 'seed');
 
         $rows = collect($this->asSuper()->getJson('/api/superadmin/customers/directory?search=' . urlencode($this->uid))->assertOk()->json('data'))->keyBy('organization_id');
 

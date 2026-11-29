@@ -6,12 +6,16 @@ import { Button } from '@/components/ui/button';
 import { DataTableSkeleton } from '@/components/ui/skeleton';
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@/components/ui/table';
 import { getOrganizationEquipment } from '@/services/superadminCustomerService';
-import { contractStatusLabel, contractStatusVariant } from '@/utils/contractStatus';
+import { contractStatusLabel, contractStatusVariant, itemSourceLabel, itemSourceVariant } from '@/utils/contractStatus';
+import ItemManageActions from './ItemManageActions';
 
 const UNAVAILABLE = 'Unavailable';
 
-/** Every item of the hospital with its contract status and the login that registered it. */
-export default function EquipmentTab({ organizationId, reloadKey = 0 }) {
+/**
+ * Every item of the hospital with its source, contract status and the login that registered it.
+ * Hand made items can be edited or deleted from their row; the rest show who manages them.
+ */
+export default function EquipmentTab({ organizationId, reloadKey = 0, branches = [], onChanged }) {
   const [rows, setRows] = useState([]);
   const [directoryAvailable, setDirectoryAvailable] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -40,7 +44,7 @@ export default function EquipmentTab({ organizationId, reloadKey = 0 }) {
   }, [organizationId, reloadKey, retryKey]);
 
   if (loading) {
-    return <div data-testid="equipment-tab-skeleton"><DataTableSkeleton columns={6} rows={4} /></div>;
+    return <div data-testid="equipment-tab-skeleton"><DataTableSkeleton columns={8} rows={4} /></div>;
   }
 
   if (failed) {
@@ -80,8 +84,10 @@ export default function EquipmentTab({ organizationId, reloadKey = 0 }) {
             <TableHead>Brand</TableHead>
             <TableHead>Type</TableHead>
             <TableHead>Serial Number</TableHead>
+            <TableHead>Source</TableHead>
             <TableHead>Contract Status</TableHead>
             <TableHead>Registered By</TableHead>
+            <TableHead className="text-right">Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -96,12 +102,21 @@ export default function EquipmentTab({ organizationId, reloadKey = 0 }) {
               </TableCell>
               <TableCell className="font-mono text-xs text-slate-600">{row.serial_number || '—'}</TableCell>
               <TableCell>
+                <Badge variant={itemSourceVariant(row.source)} size="sm">
+                  {/* Element child keeps the CMS and CRMS acronyms; Badge title cases plain strings. */}
+                  <span>{itemSourceLabel(row.source)}</span>
+                </Badge>
+              </TableCell>
+              <TableCell>
                 <Badge variant={contractStatusVariant(row.contract_status)} size="sm">
                   {contractStatusLabel(row.contract_status)}
                 </Badge>
               </TableCell>
               <TableCell className="text-xs text-slate-700 break-all">
                 {directoryAvailable ? (row.registered_by_email || '—') : UNAVAILABLE}
+              </TableCell>
+              <TableCell className="text-right whitespace-nowrap">
+                <ItemManageActions item={row} branches={branches} onChanged={onChanged} compact />
               </TableCell>
             </TableRow>
           ))}

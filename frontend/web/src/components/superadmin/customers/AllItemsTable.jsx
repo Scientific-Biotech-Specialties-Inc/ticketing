@@ -15,7 +15,10 @@ import {
   contractStatusLabel,
   contractStatusVariant,
   formatContractDate,
+  itemSourceLabel,
+  itemSourceVariant,
 } from '@/utils/contractStatus';
+import ItemManageActions from './ItemManageActions';
 
 const SEARCH_DEBOUNCE_MS = 300;
 const UNAVAILABLE = 'Unavailable';
@@ -27,9 +30,10 @@ function errorMessage(err, fallback) {
 
 /**
  * Every customer item, one row per machine, filtered on the server by type, contract status and
- * search, and scoped by the header branch.
+ * search, and scoped by the header branch. Hand made items can be edited or deleted from the
+ * detail dialog; onChanged lets the page reload after a change.
  */
-export default function AllItemsTable({ branchScope, branchName, reloadKey = 0 }) {
+export default function AllItemsTable({ branchScope, branchName, reloadKey = 0, branches = [], onChanged }) {
   const toast = useToast();
 
   const [rows, setRows] = useState([]);
@@ -209,7 +213,7 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0 }
 
         {loading ? (
           <div className="p-6" data-testid="customers-skeleton">
-            <DataTableSkeleton columns={6} rows={pageSize > 10 ? 8 : 5} />
+            <DataTableSkeleton columns={8} rows={pageSize > 10 ? 8 : 5} />
           </div>
         ) : rows.length === 0 ? (
           <div className="p-12 text-center">
@@ -235,6 +239,7 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0 }
                 <TableHead>Type</TableHead>
                 <TableHead>Serial Number</TableHead>
                 <TableHead>SBSI Branch</TableHead>
+                <TableHead>Source</TableHead>
                 <TableHead>Contract Status</TableHead>
                 <TableHead className="w-[64px] text-right">Actions</TableHead>
               </TableRow>
@@ -259,6 +264,12 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0 }
                   </TableCell>
                   <TableCell className="font-mono text-xs text-slate-600">{row.type === 'software' ? '' : cell(row.serial_number)}</TableCell>
                   <TableCell className="text-xs text-slate-700">{cell(row.branch_name || row.branch_id)}</TableCell>
+                  <TableCell>
+                    <Badge variant={itemSourceVariant(row.source)} size="sm">
+                      {/* Element child keeps the CMS and CRMS acronyms; Badge title cases plain strings. */}
+                      <span>{itemSourceLabel(row.source)}</span>
+                    </Badge>
+                  </TableCell>
                   <TableCell>
                     <Badge variant={contractStatusVariant(row.contract_status)} size="sm">
                       {contractStatusLabel(row.contract_status)}
@@ -328,8 +339,10 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0 }
                     ...(selectedRow.type === 'software' ? [] : [['Serial Number', selectedRow.serial_number]]),
                     ['Type', TYPE_LABEL[selectedRow.type]],
                     ['SBSI Branch', selectedRow.branch_name || selectedRow.branch_id],
+                    ['Source', itemSourceLabel(selectedRow.source)],
                     ['Contract Status', contractStatusLabel(selectedRow.contract_status)],
                     ['Contract Code', selectedRow.contract_code],
+                    ['Contract Start Date', selectedRow.contract_start_date ? formatContractDate(selectedRow.contract_start_date) : null],
                     ['Contract End Date', selectedRow.contract_end_date ? formatContractDate(selectedRow.contract_end_date) : null],
                     ['Added', selectedRow.created_at ? new Date(selectedRow.created_at).toLocaleDateString() : null],
                   ].map(([label, value]) => (
@@ -340,6 +353,17 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0 }
                   ))}
                 </dl>
               </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 flex justify-end">
+              <ItemManageActions
+                item={selectedRow}
+                branches={branches}
+                onChanged={() => {
+                  setSelectedRow(null);
+                  onChanged?.();
+                }}
+              />
             </div>
           </DialogContent>
         </Dialog>
