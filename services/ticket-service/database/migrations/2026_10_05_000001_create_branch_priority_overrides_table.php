@@ -15,17 +15,16 @@ return new class extends Migration
                 $table->string('slug', 64)->unique();
                 $table->string('name');
                 $table->string('code', 16)->nullable();
-                $table->string('region')->nullable();
                 $table->boolean('is_active')->default(true);
                 $table->timestamps();
             });
 
             $now = now();
             DB::table('branches')->insert([
-                ['slug' => 'main', 'name' => 'Main Branch', 'code' => 'MAIN', 'region' => 'NCR', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
-                ['slug' => 'luzon', 'name' => 'Luzon Regional Center', 'code' => 'LUZ', 'region' => 'Luzon', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
-                ['slug' => 'visayas', 'name' => 'Visayas Medical Hub', 'code' => 'VIS', 'region' => 'Visayas', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
-                ['slug' => 'mindanao', 'name' => 'Mindanao Regional Branch', 'code' => 'MIN', 'region' => 'Mindanao', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
+                ['slug' => 'main', 'name' => 'Main Branch', 'code' => 'MAIN', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
+                ['slug' => 'luzon', 'name' => 'Luzon Regional Center', 'code' => 'LUZ', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
+                ['slug' => 'visayas', 'name' => 'Visayas Medical Hub', 'code' => 'VIS', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
+                ['slug' => 'mindanao', 'name' => 'Mindanao Regional Branch', 'code' => 'MIN', 'is_active' => true, 'created_at' => $now, 'updated_at' => $now],
             ]);
         }
 

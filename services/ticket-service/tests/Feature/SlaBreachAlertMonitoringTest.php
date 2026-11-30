@@ -39,6 +39,10 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
     protected function setUpDatabaseSchema(): void
     {
+        if (DB::getDriverName() === 'mysql') {
+            return;
+        }
+
         if (DB::getDriverName() === 'sqlite') {
             DB::statement('PRAGMA foreign_keys = OFF');
         }
@@ -210,6 +214,15 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
     protected function seedTestData(): void
     {
+        // Another suite reconnecting the mysql connection can leave this file's rows committed in
+        // ticketing_system_test, so a rerun hits the unique ticket numbers. Clear this file's own
+        // tickets first, and only ever in the test database.
+        if (DB::getDriverName() === 'mysql' && DB::connection()->getDatabaseName() === 'ticketing_system_test') {
+            DB::table('tickets')
+                ->whereIn('ticket_number', ['TKT-1001', 'TKT-1002', 'TKT-1003', 'TKT-1004', 'TKT-1005', 'TKT-1006'])
+                ->delete();
+        }
+
         DB::table('clients')->updateOrInsert(['id' => $this->testClientId], [
             'client_name' => 'Metro General Hospital',
             'email' => 'sla_metro_' . $this->testClientId . '@metrogeneral.test',
@@ -552,7 +565,7 @@ class SlaBreachAlertMonitoringTest extends TestCase
         $this->assertSame([305], json_decode($escalations[0]->details, true)['manager_ids']);
 
         $managers = app(\App\Services\EscalationParticipants::class)->managersFor($ticketId);
-        $this->assertSame([['id' => 305, 'name' => 'Marta Lim', 'department' => 'Biomedical', 'automatic' => true]], $managers);
+        $this->assertSame([['id' => 305, 'name' => 'Marta Lim', 'department' => 'Biomedical', 'automatic' => true, 'level' => null]], $managers);
     }
 
     public function test_reassignment_of_breached_ticket_alerts_new_employee(): void

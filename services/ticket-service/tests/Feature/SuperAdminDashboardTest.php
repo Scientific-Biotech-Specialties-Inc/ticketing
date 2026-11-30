@@ -50,7 +50,6 @@ class SuperAdminDashboardTest extends TestCase
                 'slug' => 'branch-alpha-911',
                 'name' => 'Branch Alpha',
                 'code' => 'BAL',
-                'region' => 'North',
                 'is_active' => 1,
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -63,7 +62,6 @@ class SuperAdminDashboardTest extends TestCase
                 'slug' => 'branch-beta-912',
                 'name' => 'Branch Beta',
                 'code' => 'BBE',
-                'region' => 'South',
                 'is_active' => 1,
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -234,7 +232,6 @@ class SuperAdminDashboardTest extends TestCase
                         'csat_score',
                     ],
                 ],
-                'recent_activity',
                 'meta' => [
                     'cached',
                     'generated_at',
@@ -338,6 +335,99 @@ class SuperAdminDashboardTest extends TestCase
             ->getJson('/api/superadmin/system-dashboard?sort_by=malicious_sql_injection_attempt')
             ->assertStatus(422)
             ->assertJsonValidationErrors(['sort_by']);
+    }
+
+    private function seedTicket(string $number, int $branchId, array $overrides = []): void
+    {
+        $now = Carbon::now();
+        DB::table('tickets')->insert(array_merge([
+            'ticket_number' => $number,
+            'title' => $number,
+            'description' => 'Fixture',
+            'created_by' => 9101,
+            'assigned_to' => null,
+            'branch_id' => $branchId,
+            'problem_category_ID' => 1,
+            'ticket_type_ID' => 1,
+            'ticket_status_ID' => 1,
+            'priority_ID' => 1,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ], $overrides));
+    }
+
+    public function test_branch_filter_scopes_every_kpi_to_that_branch(): void
+    {
+        $this->seedTicket('TCK-SCOPE-A1', 911, ['assigned_to' => $this->technician->emp_id]);
+        $this->seedTicket('TCK-SCOPE-A2', 911);
+        $this->seedTicket('TCK-SCOPE-B1', 912);
+
+        $summary = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/system-dashboard?branch=branch-alpha-911&force_refresh=true')
+            ->assertOk()
+            ->assertJsonPath('meta.filters_applied.branch', 'branch-alpha-911')
+            ->json('summary');
+
+        $this->assertSame(2, $summary['total_tickets']);
+        $this->assertSame(2, $summary['active_tickets']);
+        $this->assertSame(1, $summary['unassigned_tickets']);
+        $this->assertSame(2, $summary['tickets_created_today']);
+
+        // A numeric id selects the same branch.
+        $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/system-dashboard?branch=912&force_refresh=true')
+            ->assertOk()
+            ->assertJsonPath('summary.total_tickets', 1);
+    }
+
+    public function test_unknown_branch_is_rejected(): void
+    {
+        $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/system-dashboard?branch=no-such-branch')
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['branch']);
+    }
+
+    public function test_backlog_counts_respect_the_selected_window_and_previous_period_is_returned(): void
+    {
+        $now = Carbon::now();
+        // Open ticket inside the last 7 days, and one open ticket from 10 days ago (previous window).
+        $this->seedTicket('TCK-WIN-NOW', 911, ['escalation_reason' => 'Customer escalated']);
+        $this->seedTicket('TCK-WIN-OLD', 911, [
+            'created_at' => $now->copy()->subDays(10),
+            'updated_at' => $now->copy()->subDays(10),
+            'escalation_reason' => 'Customer escalated',
+        ]);
+
+        $data = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/system-dashboard?branch=branch-alpha-911&preset=last_7_days&force_refresh=true')
+            ->assertOk()
+            ->json();
+
+        $this->assertSame(1, $data['summary']['total_tickets']);
+        $this->assertSame(1, $data['summary']['active_tickets'], 'the 10 day old open ticket is outside the window');
+        $this->assertSame(1, $data['summary']['escalated_tickets']);
+        $this->assertSame(1, $data['summary']['previous_total_tickets']);
+        $this->assertSame($now->copy()->subDays(7)->toDateString(), $data['meta']['previous_period']['date_to']);
+    }
+
+    public function test_first_response_and_csat_fields_are_returned(): void
+    {
+        $now = Carbon::now();
+        $this->seedTicket('TCK-FR-1', 911, [
+            'created_at' => $now->copy()->subHours(4),
+            'first_response_at' => $now->copy()->subHours(2),
+        ]);
+
+        $kpis = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/system-dashboard?branch=branch-alpha-911&force_refresh=true')
+            ->assertOk()
+            ->json('kpis');
+
+        $this->assertEquals(2.0, $kpis['avg_first_response_hours']);
+        $this->assertArrayHasKey('csat_responses', $kpis);
+        $this->assertArrayHasKey('csat_response_rate', $kpis);
+        $this->assertArrayHasKey('csat_available', $kpis);
     }
 
     public function test_period_and_date_range_query_names_select_the_window(): void

@@ -26,6 +26,14 @@ class CheckSlaAlertsCommand extends Command
      */
     public function handle(SLAService $slaService): int
     {
+        // SLA clocks are paused during system maintenance (tickets:sync-maintenance-sla), so no
+        // breach or at risk alert may fire until it ends.
+        $maintenance = app(\App\Services\MaintenanceSlaPauseService::class);
+        if ($maintenance->isUnderMaintenance($maintenance->fetchSystemStatus())) {
+            $this->info('System is Under Maintenance; SLA alerts are paused.');
+            return Command::SUCCESS;
+        }
+
         $this->info('Starting SLA alert evaluation across active tickets...');
 
         $maxAttempts = 3;
@@ -40,10 +48,22 @@ class CheckSlaAlertsCommand extends Command
                 $this->info("Breach alerts dispatched: {$result['breach_notifications_sent']}");
                 $this->info("At-risk alerts dispatched: {$result['risk_notifications_sent']}");
 
+                // Escalation countdowns: reminders and automatic step ups to the branch admin. Kept
+                // apart so a countdown failure never re-runs (or fails) the SLA alerts above.
+                $stepUp = null;
+                try {
+                    $stepUp = app(\App\Services\EscalationStepUpService::class)->processDue();
+                    $this->info("Escalation step ups: {$stepUp['stepped_up']}, reminders: {$stepUp['reminded']}, stopped: " . ($stepUp['stopped'] + $stepUp['disabled']));
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::error('Escalation step up check failed: ' . $e->getMessage());
+                    $this->warn('Escalation step up check failed: ' . $e->getMessage());
+                }
+
                 \Illuminate\Support\Facades\Log::info('SLA alert evaluation completed successfully.', [
                     'evaluated' => $result['evaluated_tickets'],
                     'breach_sent' => $result['breach_notifications_sent'],
                     'risk_sent' => $result['risk_notifications_sent'],
+                    'escalation_step_up' => $stepUp,
                     'attempt' => $attempt,
                 ]);
 

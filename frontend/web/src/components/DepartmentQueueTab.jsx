@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Inbox, RefreshCw, Undo2, UserCheck, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { FormModal } from '@/components/ui/form-modal';
+import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import { useAuth } from '@/context/AuthContext';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import {
@@ -70,24 +72,33 @@ export function useDepartmentQueue() {
  * Wraps a manager ticket page. Department managers get an "All Tickets | Department Queue" switch;
  * everyone else sees the page exactly as before.
  */
-export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets' }) {
+export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extraTabs = [], view: controlledView, onViewChange }) {
   const queue = useDepartmentQueue();
-  const [view, setView] = useState('all');
+  const [localView, setLocalView] = useState('all');
+  const view = controlledView ?? localView;
+  const setView = (next) => {
+    setLocalView(next);
+    if (onViewChange) onViewChange(next);
+  };
 
-  if (!queue.available) {
+  // Pages may add their own views (e.g. "My Tickets"); those show even without a Department queue.
+  if (!queue.available && extraTabs.length === 0) {
     return children;
   }
 
   const tabs = [
     { key: 'all', label: allLabel },
-    { key: 'department', label: `Department Queue (${queue.tickets.length})` },
+    ...extraTabs.map(({ key, label, icon }) => ({ key, label, icon })),
+    ...(queue.available ? [{ key: 'department', label: `Department Queue (${queue.tickets.length})` }] : []),
   ];
+  const extra = extraTabs.find((tab) => tab.key === view);
+  const activeView = tabs.some((tab) => tab.key === view) ? view : 'all';
 
   return (
     <div className="space-y-4">
       <div role="tablist" aria-label="Ticket views" className="flex gap-4 border-b border-border">
         {tabs.map((tab) => {
-          const isActive = view === tab.key;
+          const isActive = activeView === tab.key;
           return (
             <button
               key={tab.key}
@@ -101,13 +112,14 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets' }) {
               }`}
             >
               {tab.key === 'department' && <Inbox className="w-4 h-4" />}
+              {tab.icon}
               {tab.label}
             </button>
           );
         })}
       </div>
 
-      {view === 'all' ? children : <DepartmentQueuePanel queue={queue} />}
+      {activeView === 'department' ? <DepartmentQueuePanel queue={queue} /> : extra ? extra.content : children}
     </div>
   );
 }
@@ -120,6 +132,7 @@ export function DepartmentQueuePanel({ queue }) {
   const [claimTicket, setClaimTicket] = useState(null);
   const [delegateTicket, setDelegateTicket] = useState(null);
   const [returnTicket, setReturnTicket] = useState(null);
+  const [detailTicket, setDetailTicket] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null); // { tone: 'success' | 'error', text }
 
@@ -197,17 +210,19 @@ export function DepartmentQueuePanel({ queue }) {
             {queue.loading ? (
               <DataTableSkeleton columns={6} rows={4} />
             ) : queue.tickets.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={6} className="h-48 text-center">
-                  <DataTableEmptyState
-                    title="Your Department queue is empty"
-                    description="Tickets CS routes to your department show up here until a manager acts on them."
-                  />
-                </TableCell>
-              </TableRow>
+              <DataTableEmptyState
+                colSpan={6}
+                title="Your Department queue is empty"
+                description="Tickets CS routes to your department show up here until a manager acts on them."
+              />
             ) : (
               queue.tickets.map((t) => (
-                <TableRow key={t.ticket_id} data-testid={`department-queue-row-${t.ticket_id}`}>
+                <TableRow
+                  key={t.ticket_id}
+                  data-testid={`department-queue-row-${t.ticket_id}`}
+                  onClick={() => setDetailTicket(t)}
+                  className="cursor-pointer hover:bg-slate-50/80 transition-colors duration-150"
+                >
                   <TableCell className="font-mono text-xs font-bold text-primary">{t.ticket_number}</TableCell>
                   <TableCell>
                     <p className="font-semibold text-xs text-slate-dark line-clamp-1">{t.title}</p>
@@ -215,7 +230,7 @@ export function DepartmentQueuePanel({ queue }) {
                     {t.note && <p className="text-[11px] text-slate-muted italic line-clamp-2">Note: {t.note}</p>}
                   </TableCell>
                   <TableCell>
-                    {t.priority ? <Badge variant={getStatusBadgeVariant(t.priority)} size="sm">{t.priority}</Badge> : <span className="text-xs text-slate-muted">None</span>}
+                    {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" /> : <span className="text-xs text-slate-muted">None</span>}
                   </TableCell>
                   <TableCell>
                     <Badge variant={getStatusBadgeVariant(t.sla_label)} size="sm">{t.sla_label}</Badge>
@@ -226,13 +241,13 @@ export function DepartmentQueuePanel({ queue }) {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-2">
-                      <Button size="sm" onClick={() => { setNotice(null); setClaimTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
+                      <Button size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setClaimTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
                         <UserCheck className="w-4 h-4 mr-1" /> Accept
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => { setNotice(null); setDelegateTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
+                      <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setDelegateTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
                         <Users className="w-4 h-4 mr-1" /> Assign Members
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => { setNotice(null); setReturnTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
+                      <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setReturnTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
                         <Undo2 className="w-4 h-4 mr-1" /> Return
                       </Button>
                     </div>
@@ -269,6 +284,60 @@ export function DepartmentQueuePanel({ queue }) {
           ticket={returnTicket}
           onClose={() => setReturnTicket(null)}
           onDone={(text, tone) => { setReturnTicket(null); finish(text, tone); }}
+        />
+      )}
+
+      {detailTicket && (
+        <CustomerTicketDetailModal
+          ticket={{
+            ...detailTicket,
+            ticket_ID: detailTicket.ticket_id,
+            id: detailTicket.ticket_number,
+            status: 'Pending Assignment',
+          }}
+          isOpen
+          onClose={() => setDetailTicket(null)}
+          hideMessageButton
+          assignLabel="Assign Members"
+          onAssign={() => {
+            const t = detailTicket;
+            setDetailTicket(null);
+            setNotice(null);
+            setDelegateTicket(t);
+          }}
+          extraActions={
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const t = detailTicket;
+                  setDetailTicket(null);
+                  setNotice(null);
+                  setReturnTicket(t);
+                }}
+                className="h-9 px-3.5 text-xs font-semibold gap-1.5 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>Return</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  const t = detailTicket;
+                  setDetailTicket(null);
+                  setNotice(null);
+                  setClaimTicket(t);
+                }}
+                className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold gap-1.5 cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Accept</span>
+              </Button>
+            </>
+          }
         />
       )}
     </div>

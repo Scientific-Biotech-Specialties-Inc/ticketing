@@ -16,6 +16,8 @@ vi.mock('@/context/AuthContext', () => ({
   useAuth: vi.fn(() => ({
     user: mockUser,
   })),
+  checkIsServiceManager: vi.fn(() => false),
+  checkIsItManager: vi.fn(() => false),
 }));
 
 // Mock react-router-dom
@@ -89,6 +91,8 @@ vi.mock('@/services/configurationService', () => ({
   getMessagingConfiguration: vi.fn(() =>
     Promise.resolve({ allow_delegated_employee: true })
   ),
+  getWindowConfiguration: vi.fn(() => Promise.resolve({ archiveOnClosureEnabled: true })),
+  TS100_WINDOW_CONFIG_CACHE_KEY: 'ts100_ticket_window_config',
 }));
 
 // Mock axiosInstance
@@ -700,5 +704,55 @@ describe('MessagingPage Component Tests (Acceptance Criteria)', () => {
     // Close drawer via close button
     fireEvent.click(closeBtn);
     expect(screen.queryByTestId('mobile-contacts-backdrop')).not.toBeInTheDocument();
+  });
+
+  it('gives assigned employees read-only access when CS & Requester Only policy is enabled', async () => {
+    const authModule = await import('@/context/AuthContext');
+    const configModule = await import('@/services/configurationService');
+    authModule.useAuth.mockReturnValue({
+      user: {
+        emp_id: 202,
+        first_name: 'Alex',
+        last_name: 'Tech',
+        department: 'Service',
+        role: 'Technician',
+      },
+    });
+    configModule.getMessagingConfiguration.mockResolvedValue({
+      allow_delegated_employee: false,
+      internal: { mode: 'requestor_cs_only', allow_direct_assigned: false },
+    });
+    ticketService.getCSIncomingTickets.mockResolvedValue([]);
+    ticketService.getEmployeeInternalTickets.mockResolvedValue({ tickets: [] });
+    ticketService.getEmployeeAssignedTickets.mockResolvedValue([
+      {
+        ticket_ID: 101,
+        id: 101,
+        subject: 'Printer jam troubleshooting',
+        status: 'In Progress',
+        status_name: 'In Progress',
+        priority: 'High',
+        is_internal: false,
+        customer: { name: 'Acme Corp' },
+      },
+    ]);
+    const readOnlyMsgs = [...initialMessages];
+    Object.defineProperty(readOnlyMsgs, 'canReply', { value: false, enumerable: false });
+    Object.defineProperty(readOnlyMsgs, 'readOnlyReason', {
+      value: 'Only Customer Support and the customer can reply on this ticket thread. Your access is read-only.',
+      enumerable: false,
+    });
+    messagingService.getTicketMessages.mockResolvedValue(readOnlyMsgs);
+
+    try {
+      render(<MessagingPage />);
+
+      expect(await screen.findByText('Hello, our printer is not responding.')).toBeInTheDocument();
+      expect(await screen.findByTestId('messaging-readonly-banner')).toHaveTextContent(/read-only/i);
+      expect(screen.queryByPlaceholderText(/Type a message/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Send message/i })).not.toBeInTheDocument();
+    } finally {
+      authModule.useAuth.mockReturnValue({ user: mockUser });
+    }
   });
 });

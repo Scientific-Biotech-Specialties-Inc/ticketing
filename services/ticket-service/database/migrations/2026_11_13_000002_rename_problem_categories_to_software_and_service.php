@@ -40,10 +40,14 @@ return new class extends Migration
                 ->where('problem_category_ID', '!=', $id)
                 ->update(['category_name' => $name . ' (old ' . $now->format('YmdHis') . ')', 'is_active' => false, 'updated_at' => $now]);
 
+            $attributes = ['category_name' => $name, 'description' => $description, 'is_active' => true, 'updated_at' => $now];
+            if (Schema::hasColumn('problem_categories', 'branch_id')) {
+                $attributes['branch_id'] = null;
+            }
+
             DB::table('problem_categories')->updateOrInsert(
                 ['problem_category_ID' => $id],
-                ['category_name' => $name, 'description' => $description, 'is_active' => true, 'updated_at' => $now]
-                    + (DB::table('problem_categories')->where('problem_category_ID', $id)->exists() ? [] : ['created_at' => $now])
+                $attributes + (DB::table('problem_categories')->where('problem_category_ID', $id)->exists() ? [] : ['created_at' => $now])
             );
         }
 

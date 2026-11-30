@@ -3,6 +3,7 @@ import axiosInstance from '@/api/axiosInstance';
 import { TICKET_API_URL, EMPLOYEE_API_URL, AUTH_ENDPOINTS, AI_API_URL, NOTIFICATION_API_URL, ANALYTICS_API_URL } from '@/config/api.config';
 import tokenStore from '@/auth/tokenStore';
 import { refreshAccessToken } from '@/auth/refreshSession';
+import { syncPriorityColorMap } from '@/utils/priorityColor';
 
 const ticketClient = axios.create({
   baseURL: TICKET_API_URL,
@@ -84,6 +85,9 @@ const attachTicketInterceptors = (client) => {
 };
 
 attachTicketInterceptors(ticketClient);
+
+// Shared with feature service modules that call ticket-service with the same auth handling.
+export { ticketClient };
 attachTicketInterceptors(analyticsClient);
 
 const employeeClient = axios.create({
@@ -420,15 +424,39 @@ export const saveCustomerTicketDetail = (ticket = {}) => {
   writeJsonStore(CUSTOMER_TICKET_DETAILS_KEY, details);
 };
 
-export const discardCustomerTicket = async (ticketId) => {
-  const response = await ticketClient.delete(`/tickets/${ticketId}`);
+/** Cancels a ticket. Customer Service and admins must pass a reason; customers may omit it. */
+export const discardCustomerTicket = async (ticketId, reason = '') => {
+  const trimmed = String(reason || '').trim();
+  const response = await ticketClient.delete(`/tickets/${ticketId}`, trimmed ? { data: { reason: trimmed } } : undefined);
   return response.data;
+};
+
+export const cancelTicket = discardCustomerTicket;
+
+// Spec 3.1: last recorded CMS equipment sync state. Never calls the CMS itself.
+export const getCmsSyncStatus = async () => {
+  const response = await ticketClient.get('/integrations/cms/status');
+  return response.data;
+};
+
+// Spec 3.1: Admin / SuperAdmin "Sync now". Resolves with the outcome even when the CMS is down.
+export const triggerCmsSync = async () => {
+  try {
+    const response = await ticketClient.post('/integrations/cms/sync');
+    return response.data;
+  } catch (error) {
+    if (error?.response?.data) return error.response.data;
+    throw error;
+  }
 };
 
 const fetchTicketFormOptions = async () => {
   const response = await ticketClient.get('/ticket-form-options');
   optionsCache = response.data;
   optionsCacheAt = Date.now();
+  if (Array.isArray(response.data?.ticket_priorities)) {
+    syncPriorityColorMap(response.data.ticket_priorities);
+  }
   return response.data;
 };
 
@@ -509,6 +537,9 @@ export const getCustomerFilterOptions = async (createdBy = 1) => {
   const response = await ticketClient.get('/customer/filter-options', {
     params: { created_by: createdBy },
   });
+  if (Array.isArray(response.data?.priorities)) {
+    syncPriorityColorMap(response.data.priorities);
+  }
   return response.data;
 };
 
@@ -536,7 +567,7 @@ export const saveTicketDraft = async (data) => {
     description: data.description ?? '',
     machine_ID: data.machine_ID || undefined,
     problem_category_ID: data.problem_category_ID || undefined,
-    priority_ID: data.priority_ID || 1,
+    priority_ID: data.priority_ID || undefined,
     attachments: uploadedAttachments,
   };
 
@@ -884,7 +915,7 @@ export const assignTicketToEmployees = async ({ ticketId, employeeIds, assignedB
 
 // ─── Spec 0043: department codes (superadmin; employee-service owns `departments`) ───
 
-/** Every department with its code, active state and accepts_tickets switch (spec 0051). */
+/** Every department with its code and active state. */
 export const getDepartmentsWithCodes = async () => {
   const response = await employeeClient.get('/departments', { params: { include_inactive: 1 } });
   return response.data?.departments ?? [];
@@ -904,7 +935,7 @@ export const createDepartment = async ({ name, code, description }) => {
   return response.data?.department;
 };
 
-/** PUT /departments/{id}: any of name, code, description, is_active, accepts_tickets. */
+/** PUT /departments/{id}: any of name, code, description, is_active. */
 export const updateDepartment = async (id, fields) => {
   const response = await employeeClient.put(`/departments/${id}`, fields);
   clearDepartmentsCache();
@@ -919,7 +950,7 @@ const departmentRoutingDone = () => {
   notifyCsTicketRefresh();
 };
 
-/** Active departments CS may route to, with manager_count and routable flags. */
+/** Departments switched on in Ticketing Access that CS may route to, with manager_count and routable flags. */
 export const getAssignableDepartments = async () => {
   const response = await employeeClient.get('/assignable-departments');
   return response.data?.departments ?? [];
@@ -1045,10 +1076,12 @@ export const closeTicket = async (ticketId, remarks) => {
   return response.data;
 };
 
-export const holdTicket = async (ticketId, reason) => {
+export const holdTicket = async (ticketId, reason, customStatusId = null) => {
   const numericId = Number(String(ticketId).replace(/\D/g, ''));
   const response = await ticketClient.post(`/tickets/${numericId}/hold`, {
     reason: String(reason || '').trim(),
+    // An On Hold based custom status (e.g. Pending Parts) shown instead of plain On Hold.
+    ...(customStatusId ? { custom_status_id: Number(customStatusId) } : {}),
   });
   clearCustomerDashboardCache();
   clearIncomingTicketsCache();
@@ -1101,10 +1134,11 @@ export const submitTicketReimbursement = async (ticketId, fields, receipts) => {
 };
 
 /** Employee asks CS to put an assigned ticket On Hold (remarks 3 to 250 characters). */
-export const requestHoldTicket = async (ticketId, remarks) => {
+export const requestHoldTicket = async (ticketId, remarks, customStatusId = null) => {
   const numericId = Number(String(ticketId).replace(/\D/g, ''));
   const response = await ticketClient.post(`/tickets/${numericId}/hold-requests`, {
     remarks: String(remarks || '').trim(),
+    ...(customStatusId ? { custom_status_id: Number(customStatusId) } : {}),
   });
   afterHoldRequestChange(numericId);
   return response.data;
@@ -1571,6 +1605,9 @@ export const markNotificationRead = async (id) => {
 
 export const getSuperAdminConfig = async () => {
   const response = await ticketClient.get('/superadmin/config');
+  if (Array.isArray(response.data?.priorities)) {
+    syncPriorityColorMap(response.data.priorities, { replace: true });
+  }
   return response.data;
 };
 
@@ -1636,16 +1673,25 @@ export const deleteSuperAdminTicketCategory = async (id) => {
 
 export const createSuperAdminPriority = async (payload) => {
   const response = await ticketClient.post('/superadmin/priority', payload);
+  clearTicketFormOptionsCache();
+  if (payload?.name && payload?.color) {
+    syncPriorityColorMap([{ name: payload.name, color: payload.color }]);
+  }
   return response.data;
 };
 
 export const updateSuperAdminPriority = async (id, payload) => {
   const response = await ticketClient.put(`/superadmin/priority/${id}`, payload);
+  clearTicketFormOptionsCache();
+  if (payload?.name && payload?.color) {
+    syncPriorityColorMap([{ name: payload.name, color: payload.color }]);
+  }
   return response.data;
 };
 
 export const deleteSuperAdminPriority = async (id) => {
   const response = await ticketClient.delete(`/superadmin/priority/${id}`);
+  clearTicketFormOptionsCache();
   return response.data;
 };
 
@@ -1749,32 +1795,6 @@ export const resetWorkflowStatuses = async () => {
   return response.data;
 };
 
-// Escalation Rules
-export const getEscalationRules = async () => {
-  const response = await ticketClient.get('/superadmin/escalation-rules');
-  return response.data;
-};
-
-export const createEscalationRule = async (payload) => {
-  const response = await ticketClient.post('/superadmin/escalation-rules', payload);
-  return response.data;
-};
-
-export const updateEscalationRule = async (id, payload) => {
-  const response = await ticketClient.put(`/superadmin/escalation-rules/${id}`, payload);
-  return response.data;
-};
-
-export const toggleEscalationRule = async (id) => {
-  const response = await ticketClient.patch(`/superadmin/escalation-rules/${id}/toggle`);
-  return response.data;
-};
-
-export const deleteEscalationRule = async (id) => {
-  const response = await ticketClient.delete(`/superadmin/escalation-rules/${id}`);
-  return response.data;
-};
-
 export const getWindowConfig = async () => {
   const response = await ticketClient.get('/superadmin/window-config');
   return response.data?.value || response.data;
@@ -1804,6 +1824,22 @@ export const resetTicketDefaultsConfig = async () => {
 export const getBranches = async () => {
   const response = await ticketClient.get('/superadmin/branches');
   return response.data?.branches || response.data || [];
+};
+
+// System-wide Priority SLAs
+export const getPrioritySlas = async () => {
+  const response = await ticketClient.get('/superadmin/priority-slas');
+  return response.data;
+};
+
+export const updatePrioritySla = async (id, payload) => {
+  const response = await ticketClient.put(`/superadmin/priority-slas/${encodeURIComponent(id)}`, payload);
+  return response.data;
+};
+
+export const savePrioritySlas = async (payload) => {
+  const response = await ticketClient.put('/superadmin/priority-slas', payload);
+  return response.data;
 };
 
 export const getPublicBranches = async () => {
@@ -2020,6 +2056,78 @@ export const getManagerTickets = async () => {
   return response.data;
 };
 
+/**
+ * Who an escalation would reach: { first_level, departments: [{ department, team_leads }], branch_admins,
+ * has_branch_admin }. Pass employeeIds to preview employees about to be assigned; omit to use
+ * the ticket's current assignees.
+ */
+export const getEscalationPreview = async (ticketId, employeeIds, { department } = {}) => {
+  const params = {};
+  if (Array.isArray(employeeIds) && employeeIds.length > 0) {
+    params.employee_ids = employeeIds.join(',');
+  } else if (department && String(department).trim() !== '') {
+    params.department = String(department).trim();
+  }
+  const response = await ticketClient.get(`/tickets/${ticketId}/escalation-preview`, { params });
+  return response.data;
+};
+
+/** The team lead an escalated ticket went to passes it on to the branch admin (reason: 10 to 1000 characters). */
+export const escalateTicketToBranchAdmin = async (ticketId, reason) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/escalate-to-branch-admin`, { reason });
+  return response.data;
+};
+
+/**
+ * The latest countdown after which a team lead escalation moves to the branch admin on its own, or
+ * null. Staff only: { state, due_at, paused_at, remaining_minutes, window_minutes, clock,
+ * team_lead_ids, stop_reason, stepped_up_at, can_acknowledge, server_time }.
+ */
+export const getEscalationTimer = async (ticketId) => {
+  const response = await ticketClient.get(`/tickets/${ticketId}/escalation-timer`);
+  return response.data ?? null;
+};
+
+/** A team lead on the countdown takes ownership, so the ticket never moves up on its own. */
+export const acknowledgeEscalation = async (ticketId) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/escalation/acknowledge`);
+  return response.data;
+};
+
+/**
+ * The team lead an escalated ticket went to takes it over: their department's assignees are
+ * released and the ticket moves to In Progress under the team lead.
+ */
+export const takeOverTicket = async (ticketId) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/take-over`);
+  clearIncomingTicketsCache();
+  clearCSDashboardCache();
+  clearEmployeeTicketsCache();
+  notifyCsTicketRefresh();
+  return response.data;
+};
+
+/** Window event fired after a branch admin acts on an escalation, so the sidebar count refreshes. */
+export const ADMIN_ESCALATIONS_CHANGED = 'admin-escalations:changed';
+
+/**
+ * The branch admin's escalations: { branch_id, tab, open_count, tickets, server_time }.
+ * tab is 'open' (held by the branch admin now) or 'handled'.
+ */
+export const getAdminEscalations = async (tab = 'open') => {
+  const response = await ticketClient.get('/admin/escalations', { params: { tab } });
+  return response.data;
+};
+
+/** The branch admin sends an escalation back down. target: 'team_lead' or 'cs'; note is required. */
+export const returnAdminEscalation = async (ticketId, target, note) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/admin/return`, { target, note });
+  clearIncomingTicketsCache();
+  clearCSDashboardCache();
+  window.dispatchEvent(new Event(ADMIN_ESCALATIONS_CHANGED));
+  return response.data;
+};
+
 export const getAdminReports = async (params = {}) => {
   const response = await ticketClient.get('/admin/reports', { params });
   return response.data;
@@ -2067,6 +2175,12 @@ export const triggerEtlSync = async (payload = {}) => {
   return response.data;
 };
 
+// When the data behind the dashboards was last synced: { state: healthy|stale|failed, last_synced_at, last_error, ... }.
+export const getEtlSyncStatus = async () => {
+  const response = await analyticsClient.get('/etl/status');
+  return response.data;
+};
+
 /**
  * Ask the AI service to pick a problem category from the supplied list.
  * Resolves to `{ category_id: null }` on any failure so the customer simply chooses manually
@@ -2086,5 +2200,43 @@ export const suggestProblemCategory = async (title, description, categories) => 
     console.warn('AI category suggestion unavailable; category left for manual selection:', err);
     return none;
   }
+};
+
+// ---------------------------------------------------------------------------
+// Employee Leave Requests & Approvals
+// ---------------------------------------------------------------------------
+
+export const LEAVE_REQUESTS_CHANGED = 'leave-requests:changed';
+
+export const getMyLeaveRequests = async () => {
+  const response = await employeeClient.get('/employee/leave-requests');
+  return response.data;
+};
+
+export const submitLeaveRequest = async (payload) => {
+  const response = await employeeClient.post('/employee/leave-requests', payload);
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  return response.data;
+};
+
+export const cancelLeaveRequest = async (id) => {
+  const response = await employeeClient.post(`/employee/leave-requests/${id}/cancel`);
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  return response.data;
+};
+
+export const getLeaveRequestsForApproval = async (status = '') => {
+  const params = status ? { status } : {};
+  const response = await employeeClient.get('/leave-requests', { params });
+  return response.data;
+};
+
+export const respondToLeaveRequest = async (id, action, decisionNote = '') => {
+  const response = await employeeClient.post(`/leave-requests/${id}/respond`, {
+    action,
+    decision_note: decisionNote || null,
+  });
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  return response.data;
 };
 

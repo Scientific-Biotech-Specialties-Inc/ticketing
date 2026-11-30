@@ -31,7 +31,7 @@ class ForecastReaderTest extends TestCase
 
         foreach ([self::A => 'reader-a', self::B => 'reader-b'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
-                'slug' => $slug, 'name' => "Reader {$id}", 'code' => strtoupper($slug), 'region' => 'Test',
+                'slug' => $slug, 'name' => "Reader {$id}", 'code' => strtoupper($slug), 
                 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }

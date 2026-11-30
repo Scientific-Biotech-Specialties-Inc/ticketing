@@ -33,6 +33,7 @@ export default function DepartmentPerformanceView({
   dateFrom = null,
   dateTo = null,
   onSelectEmployee = null,
+  onDataLoaded = null,
 }) {
   const navigate = useNavigate();
   const branchCtx = useContext(BranchContext);
@@ -151,6 +152,12 @@ export default function DepartmentPerformanceView({
     return { totalHandled, avgSla, totalOverdue, highImbalanceCount };
   }, [deptData]);
 
+  useEffect(() => {
+    if (typeof onDataLoaded === 'function' && deptData) {
+      onDataLoaded({ departments: sortedDepartments, summary: branchSummary });
+    }
+  }, [onDataLoaded, deptData, sortedDepartments, branchSummary]);
+
   if (loading && !deptData) {
     return (
       <div className="space-y-4" aria-busy="true" aria-label="Loading department performance">
@@ -223,7 +230,12 @@ export default function DepartmentPerformanceView({
       </div>
 
       {/* Workload Distribution Chart: Spotting Team Imbalance */}
-      <div className="bg-card rounded-xl shadow-xs border border-border p-4">
+      <div
+        className="bg-card rounded-xl shadow-xs border border-border p-4"
+        data-pdf-chart="dept-workload"
+        data-pdf-chart-title="Workload Distribution & Team Imbalance"
+        data-pdf-chart-subtitle={`Open tickets per active employee across ${branchName}`}
+      >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">

@@ -8,6 +8,7 @@ CREATE TABLE `tickets` (
   `ticket_ID` bigint unsigned NOT NULL AUTO_INCREMENT,
   `ticket_number` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `machine_ID` bigint unsigned DEFAULT NULL,
+  `contract_status_at_open` varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `equipment_name` varchar(150) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `problem_category_ID` bigint unsigned DEFAULT NULL,
   `created_by` bigint unsigned NOT NULL,
@@ -183,7 +184,6 @@ CREATE TABLE `branches` (
   `slug` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `code` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `region` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT '1',
   `created_at` timestamp NULL DEFAULT NULL,
   `updated_at` timestamp NULL DEFAULT NULL,
@@ -196,11 +196,10 @@ CREATE TABLE `machines` (
   `equipment_uid` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `category_ID` bigint unsigned NOT NULL,
   `client_ID` bigint unsigned NOT NULL,
+  `contract_id` bigint unsigned DEFAULT NULL,
   `asset_type` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'equipment',
+  `source` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'crms',
   `cms_customer_uid` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `contract_code` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  `contract_end_date` date DEFAULT NULL,
-  `cms_contract_active` tinyint(1) DEFAULT NULL,
   `branch_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `machine_name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `serial_number` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -218,7 +217,9 @@ CREATE TABLE `machines` (
   KEY `machines_client_id_foreign` (`client_ID`),
   KEY `machines_branch_id_index` (`branch_id`),
   KEY `machines_cms_customer_uid_index` (`cms_customer_uid`),
-  KEY `machines_client_asset_type_index` (`client_ID`,`asset_type`)
+  KEY `machines_client_asset_type_index` (`client_ID`,`asset_type`),
+  KEY `machines_source_index` (`source`),
+  KEY `machines_contract_id_index` (`contract_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE `problem_categories` (
   `problem_category_ID` bigint unsigned NOT NULL AUTO_INCREMENT,

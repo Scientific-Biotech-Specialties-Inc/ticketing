@@ -70,7 +70,15 @@ function NavList({ items, collapsed, expanded }) {
         }
         title={!showLabel ? item.name : undefined}
       >
-        <span className="flex-shrink-0 w-5 h-5 flex items-center justify-center">{item.icon}</span>
+        <span className="relative flex-shrink-0 w-5 h-5 flex items-center justify-center">
+          {item.icon}
+          {item.badge > 0 && !showLabel && (
+            <>
+              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-[#2E85D8]" aria-hidden="true" />
+              <span className="sr-only">{item.badge} open</span>
+            </>
+          )}
+        </span>
         <span
           className={`font-semibold text-sm whitespace-nowrap transition-opacity duration-200 ${
             showLabel ? 'opacity-100' : 'opacity-0 hidden sm:block'
@@ -78,6 +86,14 @@ function NavList({ items, collapsed, expanded }) {
         >
           {item.name}
         </span>
+        {item.badge > 0 && showLabel && (
+          <span
+            className="ml-auto min-w-5 rounded-full bg-[#2E85D8] px-1 text-center text-[10px] font-bold leading-5 text-white"
+            aria-label={`${item.badge} open`}
+          >
+            {item.badge > 99 ? '99+' : item.badge}
+          </span>
+        )}
       </NavLink>
     );
   });
@@ -85,6 +101,7 @@ function NavList({ items, collapsed, expanded }) {
 
 export default function SidebarBase({ navItems, bottomItems, collapsed = true, onHoverChange }) {
   const [isHovered, setIsHovered] = useState(false);
+  const [isPinnedOpen, setIsPinnedOpen] = useState(false);
   const [isTouchOpen, setIsTouchOpen] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isFocusWithin, setIsFocusWithin] = useState(false);
@@ -116,14 +133,12 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
   const handleMouseEnter = useCallback(() => {
     if (isMobile || isCoarsePointer) return;
     setIsHovered(true);
-    onHoverChange?.(true);
-  }, [isMobile, isCoarsePointer, onHoverChange]);
+  }, [isMobile, isCoarsePointer]);
 
   const handleMouseLeave = useCallback(() => {
     if (isMobile || isCoarsePointer) return;
     setIsHovered(false);
-    onHoverChange?.(false);
-  }, [isMobile, isCoarsePointer, onHoverChange]);
+  }, [isMobile, isCoarsePointer]);
 
   const handleRailClick = () => {
     if (isMobile) {
@@ -156,14 +171,45 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
       if (e.key === 'Escape') {
         setIsMobileOpen(false);
         setIsTouchOpen(false);
+        setIsPinnedOpen(false);
+        setIsHovered(false);
+        setIsFocusWithin(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const isExpanded = isMobile ? isMobileOpen : isFocusWithin || (hoverCapable ? isHovered : isTouchOpen);
+  useEffect(() => {
+    const handleToggleSidebar = () => {
+      if (isMobile) {
+        setIsMobileOpen((v) => !v);
+        return;
+      }
+      setIsPinnedOpen((prev) => {
+        const next = !prev;
+        if (!next) {
+          setIsHovered(false);
+          setIsTouchOpen(false);
+          setIsFocusWithin(false);
+        }
+        return next;
+      });
+    };
+    window.addEventListener('toggle-sidebar', handleToggleSidebar);
+    return () => window.removeEventListener('toggle-sidebar', handleToggleSidebar);
+  }, [isMobile]);
+
+  const isExpanded = isMobile
+    ? isMobileOpen
+    : isPinnedOpen || isFocusWithin || (hoverCapable ? isHovered : isTouchOpen);
   const showLabel = isExpanded;
+
+  useEffect(() => {
+    if (!isMobile) {
+      onHoverChange?.(isExpanded);
+    }
+  }, [isMobile, isExpanded, onHoverChange]);
 
   if (isMobile) {
     return (
@@ -261,13 +307,13 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
 
   return (
     <>
-      {isExpanded && (
+      {isExpanded && !isPinnedOpen && (
         <div
           className="fixed inset-0 z-30 bg-black/10 hidden sm:block"
           onClick={() => {
+            setIsPinnedOpen(false);
             setIsTouchOpen(false);
             setIsHovered(false);
-            onHoverChange?.(false);
           }}
           aria-hidden="true"
         />

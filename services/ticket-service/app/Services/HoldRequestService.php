@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\CustomStatusUnavailableException;
 use App\Exceptions\HoldRequestConflictException;
 use App\Exceptions\InvalidTicketTransitionException;
 use App\Helpers\RoleHelper;
@@ -30,7 +31,7 @@ class HoldRequestService
     /**
      * POST /tickets/{ticketId}/hold-requests (AC-3, AC-4).
      */
-    public function create(int $ticketId, $user, string $remarks): array
+    public function create(int $ticketId, $user, string $remarks, ?int $customStatusId = null): array
     {
         $empId = $this->employeeId($user);
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
@@ -42,7 +43,7 @@ class HoldRequestService
         }
 
         try {
-            $requestId = DB::transaction(function () use ($ticketId, $empId, $remarks) {
+            $requestId = DB::transaction(function () use ($ticketId, $empId, $remarks, $customStatusId) {
                 // Serialises concurrent requests for one ticket: at most one pending row.
                 $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
 
@@ -55,6 +56,20 @@ class HoldRequestService
                     $this->stateMachine->validateTransition($locked, $currentState, TicketStateMachine::STATE_ON_HOLD);
                 } catch (InvalidTicketTransitionException $e) {
                     throw new HoldRequestConflictException('INVALID_TICKET_TRANSITION', $e->getMessage(), 422);
+                }
+
+                // The requested custom status must be an active On Hold based one the matrix allows
+                // from the ticket's current state. It is checked again when CS approves.
+                if ($customStatusId !== null) {
+                    $row = app(CustomTicketStatusService::class)->findActive($customStatusId);
+                    if (!$row || $row['base_state'] !== CustomStatusLabel::BASE_ON_HOLD) {
+                        throw new HoldRequestConflictException('CUSTOM_STATUS_UNAVAILABLE', CustomStatusUnavailableException::MESSAGE, 422);
+                    }
+                    try {
+                        $this->stateMachine->assertCustomAllowed($locked, $currentState, $customStatusId);
+                    } catch (InvalidTicketTransitionException $e) {
+                        throw new HoldRequestConflictException('INVALID_TICKET_TRANSITION', $e->getMessage(), 422);
+                    }
                 }
 
                 if ($this->pendingQuery($ticketId)->exists()) {
@@ -73,16 +88,22 @@ class HoldRequestService
                     'ticket_ID' => $ticketId,
                     'requested_by_emp_id' => $empId,
                     'remarks' => $remarks,
+                    'custom_status_id' => $customStatusId,
                     'status' => HoldRequestRecorder::STATUS_PENDING,
                     'requested_at' => now(),
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
 
-                $this->recorder->writeAudit($ticketId, 'hold_requested', $empId, 'employee', [
+                $details = [
                     'hold_request_id' => (int) $id,
                     'remarks' => $remarks,
-                ]);
+                ];
+                if ($customStatusId !== null) {
+                    $details['custom_status_id'] = $customStatusId;
+                    $details['requested_label'] = app(CustomTicketStatusService::class)->findActive($customStatusId)['name'] ?? null;
+                }
+                $this->recorder->writeAudit($ticketId, 'hold_requested', $empId, 'employee', $details);
 
                 return (int) $id;
             });
@@ -182,6 +203,10 @@ class HoldRequestService
                 'hold_request_id' => $requestId,
                 'hold_request_note' => $note,
                 'skip_assignee_notify_emp_id' => $requesterId,
+                // Checked again at approval: an archived or no longer allowed status falls back
+                // to plain On Hold, with "requested status no longer available" in the audit entry.
+                'custom_status_id' => !empty($row->custom_status_id) ? (int) $row->custom_status_id : null,
+                'custom_status_fallback' => true,
             ]);
         } catch (HoldRequestConflictException $e) {
             return $this->error($e->httpStatus, $e->getMessage(), $e->errorCode);
@@ -399,6 +424,7 @@ class HoldRequestService
             'ticket_id' => (int) $row->ticket_ID,
             'status' => $row->status,
             'remarks' => $row->remarks,
+            'custom_status' => $this->presentCustomStatus($row->custom_status_id ?? null),
             'requested_by' => ['id' => $requesterId, 'name' => $this->employeeName($requesterId)],
             'requested_at' => $iso($row->requested_at),
             'reviewed_by' => $reviewerId ? ['id' => $reviewerId, 'name' => $this->employeeName($reviewerId)] : null,
@@ -408,6 +434,16 @@ class HoldRequestService
     }
 
     // ─── helpers ────────────────────────────────────────────────────────────
+
+    /** The requested custom status (name and color), or null when none or no longer active. */
+    protected function presentCustomStatus($customStatusId): ?array
+    {
+        if (empty($customStatusId)) {
+            return null;
+        }
+        $row = app(CustomTicketStatusService::class)->findActive((int) $customStatusId);
+        return $row ? ['id' => $row['id'], 'name' => $row['name'], 'color_code' => $row['color_code']] : null;
+    }
 
     protected function find(int $requestId): ?object
     {

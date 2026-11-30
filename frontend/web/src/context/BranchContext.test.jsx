@@ -11,8 +11,8 @@ vi.mock('../services/ticketService', () => ({
 }));
 
 const mockBranches = [
-  { id: 1, name: 'Cebu Main Branch', code: 'CEB', region: 'Visayas', address: 'Osmeña Blvd, Cebu City' },
-  { id: 2, name: 'Davao South Branch', code: 'DVO', region: 'Mindanao', address: 'Quirino Ave, Davao City' },
+  { id: 1, name: 'Cebu Main Branch', code: 'CEB', address: 'Osmeña Blvd, Cebu City' },
+  { id: 2, name: 'Davao South Branch', code: 'DVO', address: 'Quirino Ave, Davao City' },
 ];
 
 function TestConsumer() {

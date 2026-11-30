@@ -57,6 +57,12 @@ class TicketController extends Controller
                 'label' => $a['label'],
                 'asset_type' => $a['asset_type'],
             ], $assets);
+        } elseif ($user && !empty($user->emp_id)) {
+            // Per caller, so it is added after the shared cached block. The staff form shows only
+            // categories visible to this branch; ticket create re-checks on the server.
+            $options['effective_branch_id'] = app(\App\Services\TicketBranchResolver::class)
+                ->toSlug($user->branch_id ?? $user->branch ?? null)
+                ?? ($options['default_branch_id'] ?? null);
         }
 
         return response()->json($options);
@@ -358,7 +364,7 @@ class TicketController extends Controller
     }
 
     /**
-     * Discard an open, unassigned ticket.
+     * Cancel a ticket. Customer Service and admins must send a reason.
      */
     public function destroy(Request $request, int $ticketId)
     {
@@ -367,7 +373,11 @@ class TicketController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
-        $result = $this->ticketService->destroyTicket($ticketId, $user);
+        $validated = $request->validate([
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        $result = $this->ticketService->destroyTicket($ticketId, $user, $validated['reason'] ?? null);
         return response()->json($result['data'], $result['status']);
     }
 
@@ -380,8 +390,14 @@ class TicketController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthorized'], 401);
         }
+        $validated = $request->validate([
+            'custom_status_id' => 'nullable|integer|min:1',
+        ]);
         $reason = $request->input('reason');
-        $result = $this->ticketService->holdTicket($ticketId, $user, $reason);
+        $options = !empty($validated['custom_status_id'])
+            ? ['custom_status_id' => (int) $validated['custom_status_id']]
+            : [];
+        $result = $this->ticketService->holdTicket($ticketId, $user, $reason, $options);
         return response()->json($result['data'], $result['status']);
     }
 
@@ -475,7 +491,7 @@ class TicketController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthorized'], 401);
         }
-        $result = $this->ticketService->cancelTicket($ticketId, $user);
+        $result = $this->ticketService->cancelTicket($ticketId, $user, $request->input('reason'));
         return response()->json($result['data'], $result['status']);
     }
 

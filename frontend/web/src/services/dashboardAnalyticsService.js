@@ -6,6 +6,7 @@
  */
 
 import { DEFAULT_BRANCHES } from '@/data/branchConfig';
+import { getBranchHealth, healthFromSlaCompliance } from '@/utils/branchHealth';
 
 export const METRIC_DEFINITIONS = {
   totalTickets: 'Total number of tickets logged within the selected reporting period for this scope.',
@@ -247,75 +248,15 @@ export function getSystemDashboardData(period = 'Last 7 Days') {
       id: b.id,
       name: b.name,
       code: b.code,
-      region: b.region,
       totalTickets: branchData.kpis.totalTickets,
       resolvedTickets: branchData.kpis.resolvedTickets,
       slaCompliance: branchData.kpis.slaCompliance,
       avgResolutionTime: branchData.kpis.avgResolutionTime,
       avgCsat: branchData.kpis.avgCsat,
       activeTickets: branchData.kpis.statusDistribution.open + branchData.kpis.statusDistribution.inProgress + branchData.kpis.statusDistribution.onHold,
-      healthStatus: branchData.kpis.slaCompliance >= 92 ? 'Healthy' : branchData.kpis.slaCompliance >= 88 ? 'Attention' : 'Critical',
+      healthStatus: healthFromSlaCompliance(branchData.kpis.slaCompliance),
     };
   });
-
-  // Recent Activity Feed with direct ticket links
-  const recentActivity = [
-    {
-      id: 'EVT-1092',
-      ticketId: 'TCK-2026-0891',
-      ticketSubject: 'Cobas C111 Photometer Drift calibration needed',
-      eventType: 'Escalation Triggered',
-      branch: 'Main Branch',
-      actor: 'System Automated Sentinel',
-      timestamp: new Date(Date.now() - 1000 * 60 * 8).toISOString(),
-      priority: 'Critical',
-      status: 'In Progress',
-    },
-    {
-      id: 'EVT-1091',
-      ticketId: 'TCK-2026-0890',
-      ticketSubject: 'Centrifuge rotor latch replacement requested',
-      eventType: 'Status Changed',
-      branch: 'Luzon Regional Center',
-      actor: 'Roberto Gomez',
-      timestamp: new Date(Date.now() - 1000 * 60 * 24).toISOString(),
-      priority: 'High',
-      status: 'On Hold',
-    },
-    {
-      id: 'EVT-1090',
-      ticketId: 'TCK-2026-0889',
-      ticketSubject: 'New biochemistry analyzer installation verification',
-      eventType: 'Ticket Created',
-      branch: 'Visayas Medical Hub',
-      actor: 'St. Paul Hospital Lab Tech',
-      timestamp: new Date(Date.now() - 1000 * 60 * 42).toISOString(),
-      priority: 'Medium',
-      status: 'Open',
-    },
-    {
-      id: 'EVT-1089',
-      ticketId: 'TCK-2026-0888',
-      ticketSubject: 'Emergency ultrasound probe transducer repair',
-      eventType: 'SLA Breach Warning',
-      branch: 'Mindanao Regional Branch',
-      actor: 'SLA Monitor Engine',
-      timestamp: new Date(Date.now() - 1000 * 60 * 65).toISOString(),
-      priority: 'High',
-      status: 'In Progress',
-    },
-    {
-      id: 'EVT-1088',
-      ticketId: 'TCK-2026-0885',
-      ticketSubject: 'Periodic quarterly preventive maintenance complete',
-      eventType: 'Ticket Resolved',
-      branch: 'Main Branch',
-      actor: 'Engr. Mark Reyes',
-      timestamp: new Date(Date.now() - 1000 * 60 * 95).toISOString(),
-      priority: 'Low',
-      status: 'Resolved',
-    },
-  ];
 
   return {
     period,
@@ -326,7 +267,6 @@ export function getSystemDashboardData(period = 'Last 7 Days') {
     ticketsCreatedToday,
     systemKpis,
     branchComparison,
-    recentActivity,
   };
 }
 
@@ -471,35 +411,22 @@ export function adaptSystemDashboard(api, period = 'Last 7 Days') {
   const branchComparison = (api?.branch_comparisons || []).map((b) => {
     const sla = b.sla_compliance_rate ?? null;
     const total = b.total_tickets ?? 0;
-    return {
+    const row = {
       id: b.branch_id,
+      slug: b.branch_slug != null ? String(b.branch_slug) : String(b.branch_id ?? ''),
       name: b.branch_name || 'Unknown branch',
       code: b.branch_code || '',
-      region: b.region || '',
       totalTickets: total,
       resolvedTickets: b.resolved_tickets ?? 0,
       slaCompliance: sla,
-      avgResolutionTime: b.avg_resolution_hours ?? 0,
+      avgResolutionTime: b.avg_resolution_hours ?? null,
       avgCsat: b.csat_score ?? null,
       activeTickets: b.active_tickets ?? 0,
       escalatedTickets: b.escalated_tickets ?? 0,
-      healthStatus: total === 0 ? 'No Data' : sla >= 92 ? 'Healthy' : sla >= 88 ? 'Attention' : 'Critical',
+      slaBreaches: b.sla_breaches ?? 0,
     };
+    return { ...row, healthStatus: getBranchHealth(row) };
   });
-
-  const recentActivity = (api?.recent_activity || []).map((a) => ({
-    id: a.log_id,
-    ticketId: a.ticket_number || (a.ticket_id ? `Ticket #${a.ticket_id}` : '—'),
-    ticketDbId: a.ticket_id ?? null,
-    ticketSubject: a.ticket_title || '',
-    eventType: String(a.event_type || a.action_type || 'update').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-    branch: a.branch_name || '—',
-    actor: a.is_system ? 'System' : a.actor_name || 'System',
-    timestamp: a.created_at,
-    priority: '',
-    status: '',
-    details: a.details || '',
-  }));
 
   return {
     period,
@@ -514,15 +441,22 @@ export function adaptSystemDashboard(api, period = 'Last 7 Days') {
     totalTickets: summary.total_tickets ?? 0,
     activeEscalated: summary.active_tickets ?? 0,
     escalatedTickets: summary.escalated_tickets ?? 0,
+    unassignedTickets: summary.unassigned_tickets ?? null,
+    resolvedTickets: summary.resolved_tickets ?? null,
+    previousTotalTickets: summary.previous_total_tickets ?? null,
     slaBreaches: summary.sla_breaches ?? 0,
     ticketsCreatedToday: summary.tickets_created_today ?? 0,
     systemKpis: {
       overallSlaCompliance: kpis.sla_compliance_rate ?? null,
       overallAvgCsat: kpis.csat_score ?? null,
       overallResolutionTime: kpis.avg_resolution_hours ?? null,
+      avgFirstResponseTime: kpis.avg_first_response_hours ?? null,
+      // Older payloads have no flag: a missing score then reads as unavailable, as before.
+      csatAvailable: kpis.csat_available ?? kpis.csat_score != null,
+      csatResponses: kpis.csat_responses ?? null,
+      csatResponseRate: kpis.csat_response_rate ?? null,
     },
     branchComparison,
-    recentActivity,
   };
 }
 

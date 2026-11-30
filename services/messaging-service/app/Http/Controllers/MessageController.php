@@ -7,6 +7,7 @@ use App\Events\MessageUpdated;
 use App\Events\MessageDeleted;
 use App\Models\Message;
 use App\Services\EscalationAccess;
+use App\Services\HospitalScope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -23,6 +24,45 @@ class MessageController extends Controller
     /**
      * Get parsed messaging configuration from MySQL ticket_configurations.
      */
+    protected function hospital(): HospitalScope
+    {
+        return app(HospitalScope::class);
+    }
+
+    /**
+     * Customer recipients of a chat message on an external ticket: the creator plus every account
+     * of the creator's hospital that has posted in this chat. Inactive accounts are skipped; the
+     * sender is removed later with the other recipients.
+     *
+     * @return array<int, array{id:int, type:string}>
+     */
+    protected function chatClientRecipients(int $ticketId, int $creatorId): array
+    {
+        $active = $this->hospital()->activeMemberIds($creatorId);
+
+        $ids = [$creatorId];
+        try {
+            $posters = Message::where('ticket_id', $ticketId)
+                ->where('sender_type', 'customer')
+                ->whereNotNull('sender_id')
+                ->get(['sender_id']);
+            foreach ($posters as $poster) {
+                $ids[] = (int) $poster->sender_id;
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Could not read chat posters for recipients: ' . $e->getMessage());
+        }
+
+        $recipients = [];
+        foreach (array_unique($ids) as $id) {
+            if ($id > 0 && in_array($id, $active, true)) {
+                $recipients[] = ['id' => $id, 'type' => 'client'];
+            }
+        }
+
+        return $recipients;
+    }
+
     protected function getMessagingConfig(): array
     {
         $defaultConfig = [
@@ -59,6 +99,60 @@ class MessageController extends Controller
         } catch (\Throwable $e) {}
 
         return $defaultConfig;
+    }
+
+    /**
+     * Whether a Closed ticket's thread is locked read-only. Super Admin controls this
+     * from the closure windows settings; defaults to locked when unset or unreadable.
+     */
+    protected function isEmployeeAssignedToTicket(int $empId, object $ticketRecord): bool
+    {
+        if ((int) $ticketRecord->assigned_to === $empId) {
+            return true;
+        }
+
+        return \Illuminate\Support\Facades\DB::connection('mysql')
+            ->table('ticket_assignments')
+            ->where('ticket_ID', (int) $ticketRecord->ticket_ID)
+            ->where('employee_ID', $empId)
+            ->exists();
+    }
+
+    /**
+     * Returns the read-only reason when system policy prevents an assigned employee from replying, or null if allowed.
+     */
+    protected function assignedEmployeePolicyReadOnlyReason(object $ticketRecord, array $messagingConfig): ?string
+    {
+        if (!empty($ticketRecord->is_internal)) {
+            $internalMode = $messagingConfig['internal']['mode'] ?? 'requestor_cs_delegated';
+            if ($internalMode === 'requestor_cs_only') {
+                return 'Only Customer Support and the requesting employee can reply on this internal ticket thread. Your access is read-only.';
+            }
+            return null;
+        }
+
+        $allowDelegated = (bool) ($messagingConfig['allow_delegated_employee'] ?? true);
+        if (!$allowDelegated) {
+            return 'Only Customer Support and the customer can reply on this ticket thread. Your access is read-only.';
+        }
+
+        return null;
+    }
+
+    protected function isArchiveOnClosureEnabled(): bool
+    {
+        try {
+            $row = \Illuminate\Support\Facades\DB::connection('mysql')
+                ->table('ticket_configurations')
+                ->where('key', 'windows')
+                ->value('value');
+            $parsed = is_string($row) ? json_decode($row, true) : $row;
+            if (is_array($parsed) && array_key_exists('archiveOnClosureEnabled', $parsed)) {
+                return (bool) $parsed['archiveOnClosureEnabled'];
+            }
+        } catch (\Throwable $e) {}
+
+        return true;
     }
 
     /** Convert a php.ini size such as "8M" to bytes. */
@@ -118,6 +212,8 @@ class MessageController extends Controller
 
         $isInternal = !empty($ticketRecord->is_internal);
         $messagingConfig = $this->getMessagingConfig();
+        $canReply = true;
+        $readOnlyReason = null;
 
         // Check access authorization on the ticket
         if ($user instanceof \App\Models\Employee) {
@@ -127,56 +223,24 @@ class MessageController extends Controller
             $cleanRole = str_replace([' ', '_', '-'], '', $role);
             $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin']);
 
-            if (!$isCS && !$isAdmin) {
-                $empId = (int)$user->emp_id;
-                $isRequester = ((int)$ticketRecord->requested_by === $empId);
+            $empId = (int) $user->emp_id;
+            $isRequester = ((int) $ticketRecord->requested_by === $empId);
 
-                if ($isInternal) {
-                    if (!$isRequester) {
-                        $isAssigned = ((int)$ticketRecord->assigned_to === $empId);
-                        if (!$isAssigned) {
-                            $isAssigned = \Illuminate\Support\Facades\DB::connection('mysql')
-                                ->table('ticket_assignments')
-                                ->where('ticket_ID', (int)$ticket_id)
-                                ->where('employee_ID', $empId)
-                                ->exists();
-                        }
-
-                        if (!$isAssigned) {
-                            // Managers the ticket was escalated to may read the thread (and join to post).
-                            if (!$this->escalation()->isEscalationManager((int) $ticket_id, $empId)) {
-                                return response()->json(['message' => 'You are not authorized to view this internal ticket thread.'], 403);
-                            }
-                        } else {
-                            $internalMode = $messagingConfig['internal']['mode'] ?? 'requestor_cs_delegated';
-                            if ($internalMode === 'requestor_cs_only') {
-                                return response()->json(['message' => 'Assigned employee messaging on internal tickets is disabled by system policy.'], 403);
-                            }
-                        }
+            if ($isCS && !$isInternal && $isRequester) {
+                $canReply = false;
+                $readOnlyReason = 'You cannot send messages on an external ticket you created.';
+            } elseif (!$isCS && !$isAdmin && !$isRequester) {
+                $isAssigned = $this->isEmployeeAssignedToTicket($empId, $ticketRecord);
+                if ($isAssigned) {
+                    $readOnlyReason = $this->assignedEmployeePolicyReadOnlyReason($ticketRecord, $messagingConfig);
+                    if ($readOnlyReason !== null) {
+                        $canReply = false;
                     }
-                } else {
-                    if (!$isRequester) {
-                        $isAssigned = ((int)$ticketRecord->assigned_to === $empId);
-                        if (!$isAssigned) {
-                            $isAssigned = \Illuminate\Support\Facades\DB::connection('mysql')
-                                ->table('ticket_assignments')
-                                ->where('ticket_ID', (int)$ticket_id)
-                                ->where('employee_ID', $empId)
-                                ->exists();
-                        }
-
-                        if (!$isAssigned) {
-                            // Managers the ticket was escalated to may read the thread (and join to post).
-                            if (!$this->escalation()->isEscalationManager((int) $ticket_id, $empId)) {
-                                return response()->json(['message' => 'You are not assigned to this ticket.'], 403);
-                            }
-                        } else {
-                            $allowDelegated = (bool)($messagingConfig['allow_delegated_employee'] ?? true);
-                            if (!$allowDelegated) {
-                                return response()->json(['message' => 'Delegated employee messaging is disabled by system policy.'], 403);
-                            }
-                        }
-                    }
+                } elseif (!$this->escalation()->isEscalationManager((int) $ticket_id, $empId)) {
+                    $msg = $isInternal
+                        ? 'You are not authorized to view this internal ticket thread.'
+                        : 'You are not assigned to this ticket.';
+                    return response()->json(['message' => $msg], 403);
                 }
             }
         } else {
@@ -184,7 +248,7 @@ class MessageController extends Controller
             if ($isInternal) {
                 return response()->json(['message' => 'Customers cannot access internal ticket threads.'], 403);
             }
-            if (!empty($ticketRecord->created_by) && (int)$ticketRecord->created_by !== (int)$user->id) {
+            if (!empty($ticketRecord->created_by) && !$this->hospital()->sharesHospital((int)$user->id, (int)$ticketRecord->created_by)) {
                 return response()->json(['message' => 'You do not have access to this ticket thread.'], 403);
             }
         }
@@ -240,7 +304,9 @@ class MessageController extends Controller
         });
 
         return response()->json([
-            'messages' => $messages
+            'messages' => $messages,
+            'can_reply' => $canReply,
+            'read_only_reason' => $readOnlyReason,
         ]);
     }
 
@@ -263,7 +329,7 @@ class MessageController extends Controller
         if (!$ticketRecord) {
             return response()->json(['message' => 'Ticket not found.'], 404);
         }
-        if ((int) $ticketRecord->ticket_status_ID === 4) {
+        if ((int) $ticketRecord->ticket_status_ID === 4 && $this->isArchiveOnClosureEnabled()) {
             return response()->json(['message' => 'This conversation is archived because the ticket has been closed.'], 403);
         }
 
@@ -406,7 +472,7 @@ class MessageController extends Controller
         $statusId = (int)$ticketRecord->ticket_status_ID;
         $isClosed = ($statusId === 4);
 
-        if ($isClosed) {
+        if ($isClosed && $this->isArchiveOnClosureEnabled()) {
             return response()->json([
                 'message' => 'This conversation is archived because the ticket has been closed. Reopen the ticket to restore the conversation.'
             ], 403);
@@ -513,7 +579,7 @@ class MessageController extends Controller
             if ($isInternalTicket) {
                 return response()->json(['message' => 'Customers cannot access internal ticket threads.'], 403);
             }
-            if (!empty($ticketRecord->created_by) && (int)$ticketRecord->created_by !== (int)$user->id) {
+            if (!empty($ticketRecord->created_by) && !$this->hospital()->sharesHospital((int)$user->id, (int)$ticketRecord->created_by)) {
                 return response()->json(['message' => 'You do not have access to this ticket thread.'], 403);
             }
             $senderId = $user->id;
@@ -524,7 +590,7 @@ class MessageController extends Controller
             if ($isInternalTicket) {
                 return response()->json(['message' => 'Customers cannot access internal ticket threads.'], 403);
             }
-            if (!empty($ticketRecord->created_by) && (int)$ticketRecord->created_by !== (int)$user->id) {
+            if (!empty($ticketRecord->created_by) && !$this->hospital()->sharesHospital((int)$user->id, (int)$ticketRecord->created_by)) {
                 return response()->json(['message' => 'You do not have access to this ticket thread.'], 403);
             }
             $senderId = $user->id;
@@ -626,6 +692,9 @@ class MessageController extends Controller
             'sender_name' => $senderName,
             'sender_type' => $senderType,
             'sender_role' => $senderRole,
+            // Set from the authenticated account, never from the request, so a hospital colleague
+            // cannot post under another login's email.
+            'sender_email' => ($senderType === 'customer' && $user instanceof \App\Models\Client) ? ($user->email ?? null) : null,
             'message' => $rawMessage ? trim($rawMessage) : '',
             'attachments' => $processedAttachments,
             'is_internal' => (bool)$isInternalTicket,
@@ -670,7 +739,7 @@ class MessageController extends Controller
                 if (!empty($ticket->is_internal) && !empty($ticket->requested_by)) {
                     $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
                 } elseif (!empty($ticket->created_by)) {
-                    $recipients[] = ['id' => (int)$ticket->created_by, 'type' => 'client'];
+                    array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
                 }
 
                 // 2. Thread participant: Currently Assigned Employee(s) from MySQL at send-time
@@ -740,7 +809,7 @@ class MessageController extends Controller
                         if ($ticket->is_internal) {
                             $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
                         } else {
-                            $recipients[] = ['id' => (int)$ticket->created_by, 'type' => 'client'];
+                            array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
                         }
                     } elseif ($token === 'role_cs') {
                         $csIds = \Illuminate\Support\Facades\DB::connection('mysql')
@@ -801,7 +870,7 @@ class MessageController extends Controller
                     if ($ticket->is_internal) {
                         $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
                     } else {
-                        $recipients[] = ['id' => (int)$ticket->created_by, 'type' => 'client'];
+                        array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
                     }
                 }
 
@@ -1079,11 +1148,30 @@ class MessageController extends Controller
                 ->where('ticket_ID', (int)$ticket_id)
                 ->first();
 
-            if ($ticketRecord && (int)$ticketRecord->ticket_status_ID === 4) {
+            if ($ticketRecord && (int)$ticketRecord->ticket_status_ID === 4 && $this->isArchiveOnClosureEnabled()) {
                 return response()->json([
                     'message' => 'This conversation is archived because the ticket has been closed. Messages cannot be edited.',
                     'code' => 'CONVERSATION_ARCHIVED',
                 ], 403);
+            }
+
+            if ($ticketRecord && $user instanceof \App\Models\Employee) {
+                $dept = strtolower($user->department ?? '');
+                $role = strtolower($user->role ?? '');
+                $isCS = str_contains($dept, 'customer service') || str_contains($dept, 'support') || $dept === 'cs' || str_contains($role, 'cs');
+                $cleanRole = str_replace([' ', '_', '-'], '', $role);
+                $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin']);
+                $empId = (int) $user->emp_id;
+                $isRequester = ((int) $ticketRecord->requested_by === $empId);
+                if (!$isCS && !$isAdmin && !$isRequester && $this->isEmployeeAssignedToTicket($empId, $ticketRecord)) {
+                    $policyReason = $this->assignedEmployeePolicyReadOnlyReason($ticketRecord, $this->getMessagingConfig());
+                    if ($policyReason !== null) {
+                        return response()->json([
+                            'message' => $policyReason,
+                            'code' => 'READ_ONLY_POLICY',
+                        ], 403);
+                    }
+                }
             }
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('Error checking ticket status in message update: ' . $e->getMessage());

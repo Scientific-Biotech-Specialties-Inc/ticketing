@@ -201,6 +201,34 @@ class TicketNotificationService
         return null;
     }
 
+
+    /**
+     * Fills ticket_status / previous_status for status templates when the caller did not pass them,
+     * so the email never shows a guessed status. The new status comes from the change message
+     * ("from \"X\" to \"Y\"" or "updated to \"Y\"") or the ticket's current row.
+     */
+    protected function withStatusData(int $ticketId, string $message, array $data): array
+    {
+        if (preg_match('/from\s+"([^"]+)"\s+to\s+"([^"]+)"/i', $message, $m)) {
+            $data['previous_status'] = $data['previous_status'] ?? $m[1];
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[2];
+        } elseif (preg_match('/updated to\s+"([^"]+)"/i', $message, $m)) {
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[1];
+        }
+
+        if (empty($data['ticket_status'])) {
+            $current = DB::table('tickets')
+                ->join('ticket_statuses', 'ticket_statuses.ticket_status_ID', '=', 'tickets.ticket_status_ID')
+                ->where('tickets.ticket_ID', $ticketId)
+                ->value('ticket_statuses.status_name');
+            if ($current) {
+                $data['ticket_status'] = $current;
+            }
+        }
+
+        return $data;
+    }
+
     /**
      * Dispatches a template-driven email via configuration-service.
      */
@@ -267,8 +295,10 @@ class TicketNotificationService
             return;
         }
 
-        $ticketRef = 'TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT);
-        $ticketLink = url("/tickets/{$ticketId}");
+        $ticketRef = DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_number')
+            ?: ('TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT));
+        $employeeBaseUrl = env('EMPLOYEE_PORTAL_URL', env('EMPLOYEE_FRONTEND_URL', 'http://localhost:5006/ticketing'));
+        $ticketLink = rtrim($employeeBaseUrl, '/') . '/machine';
 
         $inferredKey = $eventKey ?? $this->inferEventKey($subject);
         $templateDispatched = $this->dispatchTemplateEmail($employee->email, $inferredKey, array_merge([
@@ -280,7 +310,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -295,7 +325,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                trim(($employee->first_name ?? '') . ' ' . ($employee->last_name ?? ''))
             ), $alertKey, ConfigServiceMailer::CATEGORY_NOTIFICATION);
         } catch (\Throwable $e) {
             Log::warning("Failed to send ticket email to employee {$empId}: {$e->getMessage()}");
@@ -339,8 +370,10 @@ class TicketNotificationService
             return;
         }
 
-        $ticketRef = 'TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT);
-        $ticketLink = url("/tickets/{$ticketId}");
+        $ticketRef = DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_number')
+            ?: ('TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT));
+        $customerBaseUrl = env('CUSTOMER_PORTAL_URL', env('CUSTOMER_FRONTEND_URL', 'http://localhost:5006'));
+        $ticketLink = rtrim($customerBaseUrl, '/') . "/my-tickets?ticketId={$ticketId}";
 
         $inferredKey = $eventKey ?? $this->inferEventKey($subject);
         $templateDispatched = $this->dispatchTemplateEmail($client->email, $inferredKey, array_merge([
@@ -351,7 +384,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -366,7 +399,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                (string) ($client->client_name ?? '')
             ), $alertKey, ConfigServiceMailer::CATEGORY_NOTIFICATION);
         } catch (\Throwable $e) {
             Log::warning("Failed to send customer email to client {$customerId}: {$e->getMessage()}");

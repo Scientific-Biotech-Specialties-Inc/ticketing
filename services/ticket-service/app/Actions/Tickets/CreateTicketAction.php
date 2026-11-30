@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use App\Models\Client;
+use App\Services\CategoryVisibilityService;
 use App\Services\SLAService;
 use App\Services\TicketCacheService;
 use App\Services\TicketLimitService;
@@ -45,20 +46,23 @@ class CreateTicketAction
 
         $externalTypeId = DB::table('ticket_types')->where('type_name', 'External')->value('ticket_type_ID') ?? 2;
 
-        // Spec 0043 (AC-7): the department segment is the department's own code, read at creation.
-        // An unclassified ticket has no department, so the segment is left out.
-        $deptCodeParam = $departmentId
-            ? (DB::table('departments')->where('id', $departmentId)->value('code') ?: null)
-            : null;
-        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber($deptCodeParam);
-
-        $defaults = TicketConfigurationService::getDefaultsConfig();
-
         // Every ticket gets a branch (request, then equipment, then the default), so branch staff see it.
+        // Resolved before the number so the branch code segment and the visibility check use it.
         $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
             $validated['branch_id'] ?? null,
             $validated['machine_ID'] ?? null
         );
+
+        // A category scoped to other branches cannot be filed here (fails with a 422).
+        app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
+
+        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
+            null,
+            null,
+            $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
+        );
+
+        $defaults = TicketConfigurationService::getDefaultsConfig();
 
         $priorityId = $validated['priority_ID'] ?? null;
         if (empty($priorityId)) {
@@ -80,6 +84,10 @@ class CreateTicketAction
             $ticketData = [
                 'ticket_number' => $ticketNumber,
                 'machine_ID' => !empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null,
+                // The machine's contract status at this moment, kept even if the contract changes later.
+                'contract_status_at_open' => app(\App\Services\ContractService::class)->statusForMachine(
+                    !empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null
+                ),
                 'problem_category_ID' => $validated['problem_category_ID'] ?? null,
                 'created_by' => $clientId,
                 'requested_by' => null,

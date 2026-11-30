@@ -19,6 +19,8 @@ class TicketNotificationMail extends Mailable
     public string $category;
     public string $priority;
     public string $ticketLink;
+    public string $recipientName;
+    public string $fromName;
 
     public function __construct(
         string $notificationTitle,
@@ -27,7 +29,9 @@ class TicketNotificationMail extends Mailable
         string $ticketTitle,
         string $category,
         string $priority,
-        string $ticketLink
+        string $ticketLink,
+        string $recipientName = '',
+        ?string $fromName = null
     ) {
         $this->notificationTitle = $notificationTitle;
         $this->notificationMessage = $notificationMessage;
@@ -36,6 +40,8 @@ class TicketNotificationMail extends Mailable
         $this->category = $category;
         $this->priority = $priority;
         $this->ticketLink = $ticketLink;
+        $this->recipientName = trim($recipientName);
+        $this->fromName = $fromName ?: 'SBSI Support';
     }
 
     public function envelope(): Envelope

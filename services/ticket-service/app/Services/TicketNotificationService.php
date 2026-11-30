@@ -44,7 +44,7 @@ class TicketNotificationService
         if (!$eventKey) return null;
         return match ($eventKey) {
             'ticket_created' => 'new_ticket',
-            'ticket_assigned', 'ticket_escalated' => 'escalation_delegation',
+            'ticket_assigned', 'ticket_escalated', 'escalation_step_up_reminder', 'escalation_stepped_up' => 'escalation_delegation',
             'ticket_status_changed', 'ticket_resolved', 'ticket_closed' => 'status_update',
             'new_message' => 'new_message',
             'sla_breach_warning', 'overdue_sla_breach' => 'overdue_sla_breach',
@@ -209,9 +209,11 @@ class TicketNotificationService
                         $recipients[] = ['id' => $reqId, 'type' => 'employee'];
                     }
                 } elseif (!empty($ticket->created_by)) {
-                    $cId = (int) $ticket->created_by;
-                    if (!($excludeUserId && $excludeUserType === 'client' && $cId === (int) $excludeUserId)) {
-                        $recipients[] = ['id' => $cId, 'type' => 'client'];
+                    $actorClientId = ($excludeUserId && $excludeUserType === 'client') ? (int) $excludeUserId : null;
+                    foreach ($this->customerRecipientIds((int) $ticket->ticket_ID, (int) $ticket->created_by, $actorClientId) as $cId) {
+                        if ($cId !== $actorClientId) {
+                            $recipients[] = ['id' => $cId, 'type' => 'client'];
+                        }
                     }
                 }
             }
@@ -417,6 +419,50 @@ class TicketNotificationService
     }
 
     /**
+     * The hospital accounts a customer notification about this ticket goes to: the addressed
+     * customer (normally the creator) plus every account of the creator's hospital with a customer
+     * event on the ticket. Inactive accounts are skipped, and so is the acting account, except the
+     * addressed customer, who is notified as before. When the hospital lookup fails only the
+     * addressed customer is notified.
+     *
+     * @return array<int, int>
+     */
+    public function customerRecipientIds(int $ticketId, int $customerId, ?int $actorClientId = null): array
+    {
+        $active = app(HospitalScope::class)->activeMemberIds($customerId);
+
+        $ids = in_array($customerId, $active, true) ? [$customerId] : [];
+
+        $participants = DB::table('ticket_audit_logs')
+            ->where('ticket_ID', $ticketId)
+            ->whereIn('actor_type', ['customer', 'client'])
+            ->where('action_by_ID', '>', 0)
+            ->distinct()
+            ->pluck('action_by_ID');
+
+        foreach ($participants as $id) {
+            $id = (int) $id;
+            if ($id !== $customerId && $id !== $actorClientId && in_array($id, $active, true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** The authenticated customer making this request, if any, so they are not notified of their own action. */
+    private function actingClientId(): ?int
+    {
+        try {
+            $user = request()?->user();
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return $user instanceof \App\Models\Client ? (int) $user->id : null;
+    }
+
+    /**
      * Notify customer (and requested_by employee if internal).
      */
     public function notifyCustomer(int $customerId, string $title, string $message, ?int $ticketId = null, ?array $data = null, ?string $alertKey = null): void
@@ -427,7 +473,12 @@ class TicketNotificationService
 
         // Internal tickets store a placeholder client in created_by; the real requester is requested_by.
         if (!$ticket || empty($ticket->is_internal)) {
-            $this->notifyRecipient($customerId, 'client', $title, $message, $ticketId, $data, $alertKey);
+            $clientIds = $ticketId
+                ? $this->customerRecipientIds($ticketId, $customerId, $this->actingClientId())
+                : [$customerId];
+            foreach ($clientIds as $clientId) {
+                $this->notifyRecipient($clientId, 'client', $title, $message, $ticketId, $data, $alertKey);
+            }
         }
 
         if ($ticket && $ticket->requested_by) {
@@ -450,6 +501,34 @@ class TicketNotificationService
         if (str_contains($normalized, 'message')) return 'new_message';
         if (str_contains($normalized, 'sla')) return 'sla_breach_warning';
         return null;
+    }
+
+
+    /**
+     * Fills ticket_status / previous_status for status templates when the caller did not pass them,
+     * so the email never shows a guessed status. The new status comes from the change message
+     * ("from \"X\" to \"Y\"" or "updated to \"Y\"") or the ticket's current row.
+     */
+    protected function withStatusData(int $ticketId, string $message, array $data): array
+    {
+        if (preg_match('/from\s+"([^"]+)"\s+to\s+"([^"]+)"/i', $message, $m)) {
+            $data['previous_status'] = $data['previous_status'] ?? $m[1];
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[2];
+        } elseif (preg_match('/updated to\s+"([^"]+)"/i', $message, $m)) {
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[1];
+        }
+
+        if (empty($data['ticket_status'])) {
+            $current = DB::table('tickets')
+                ->join('ticket_statuses', 'ticket_statuses.ticket_status_ID', '=', 'tickets.ticket_status_ID')
+                ->where('tickets.ticket_ID', $ticketId)
+                ->value('ticket_statuses.status_name');
+            if ($current) {
+                $data['ticket_status'] = $current;
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -547,7 +626,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -561,7 +640,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                trim(($employee->first_name ?? '') . ' ' . ($employee->last_name ?? ''))
             );
             $this->dispatchEmail($employee->email, $mailable, $alertKey);
         } catch (\Exception $e) {
@@ -592,6 +672,23 @@ class TicketNotificationService
             return;
         }
 
+        foreach ($this->customerRecipientIds($ticketId, $customerId, $this->actingClientId()) as $clientId) {
+            $this->sendCustomerEmailTo($clientId, $subject, $message, $ticketId, $ticketTitle, $category, $priority, $eventKey, $extraData);
+        }
+    }
+
+    /** Emails one customer account about a ticket, honoring its delivery channel and preferences. */
+    private function sendCustomerEmailTo(
+        int $customerId,
+        string $subject,
+        string $message,
+        int $ticketId,
+        string $ticketTitle,
+        string $category,
+        string $priority,
+        ?string $eventKey,
+        array $extraData
+    ): void {
         $client = DB::table('clients')->where('id', $customerId)->first();
         if (!$client || !$client->email) {
             return;
@@ -634,7 +731,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -648,7 +745,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                (string) ($client->client_name ?? '')
             );
             $this->dispatchEmail($client->email, $mailable, $alertKey);
         } catch (\Exception $e) {

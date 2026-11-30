@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -27,6 +28,7 @@ import { getTicketDetails, reopenTicket } from '@/services/ticketService';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -538,21 +540,9 @@ export default function EmployeeHistoryDetail() {
                 Closed automatically
               </Badge>
             ) : (
-              <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                {ticket.status}
-              </Badge>
+              <TicketStatusBadge ticket={ticket} />
             )}
-            <Badge
-              variant={
-                ticket.priority?.toLowerCase() === 'critical'
-                  ? 'destructive'
-                  : ticket.priority?.toLowerCase() === 'high'
-                  ? 'warning'
-                  : 'secondary'
-              }
-            >
-              {ticket.priority}
-            </Badge>
+            <PriorityBadge priority={ticket.priority} color={ticket.priority_color} />
             {!isCustomer && (ticket.title?.startsWith('[Internal]') || ticket.is_internal || ticket.ticket_type === 'Internal' || ticket.type === 'Internal') && (
               <Badge variant="secondary">
                 Internal

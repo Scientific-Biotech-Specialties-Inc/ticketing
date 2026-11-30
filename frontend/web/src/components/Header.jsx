@@ -14,6 +14,7 @@ import { getSystemStatus } from '@/services/configurationService';
 import tokenStore from '@/auth/tokenStore';
 import { isReassignmentDenied } from '@/utils/reassignmentUtils';
 import { checkIsRequestor } from '@/utils/ticketingAccess';
+import { setDocumentTitleBadge } from '@/components/PageTitleUpdater';
 
 /**
  * Profile card role line. Department managers read as their manager title rather than
@@ -44,6 +45,19 @@ const checkUserIsCS = (u) => {
     dept.includes('customer support') ||
     dept === 'cs'
   );
+};
+
+/**
+ * Display name in the top-right profile card. Customer /me and /login payloads carry `client_name`
+ * without `name`, while staff payloads carry `name` or `first_name` / `last_name`.
+ */
+export const headerDisplayName = (u) => {
+  if (!u) return 'User';
+  const full =
+    u.client_name ||
+    u.name ||
+    [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
+  return String(full || '').trim() || 'User';
 };
 
 /**
@@ -142,6 +156,13 @@ export default function Header({ sidebarHovered }) {
   useEffect(() => {
     fetchNotifications();
   }, [fetchNotifications]);
+
+  // Mirror the bell's unread count in the browser tab; clear it when the header unmounts (logout).
+  useEffect(() => {
+    setDocumentTitleBadge(notificationCount);
+  }, [notificationCount]);
+
+  useEffect(() => () => setDocumentTitleBadge(0), []);
 
   useEffect(() => {
     const handleNotificationsUpdated = () => {
@@ -261,6 +282,20 @@ export default function Header({ sidebarHovered }) {
       }
       const numericId = Number(String(ticketId).replace(/\D/g, ''));
       navigate(`/employee/ticket-update?ticketId=${numericId}`, { state: { ticketId: numericId } });
+      return;
+    }
+
+    // Branch admin escalations open on the admin's Escalations page.
+    if (typeof parsed.link === 'string' && parsed.link.startsWith('/admin/escalations')) {
+      try {
+        await markNotificationRead(n.id);
+        setNotificationCount((prev) => Math.max(0, prev - 1));
+        setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, is_read: true, unread: false } : item)));
+        window.dispatchEvent(new Event('notifications:updated'));
+      } catch (err) {
+        console.warn('Failed to mark escalation notification as read:', err);
+      }
+      navigate(parsed.link);
       return;
     }
 
@@ -407,7 +442,8 @@ export default function Header({ sidebarHovered }) {
     return 'Ticketing System';
   };
 
-  const userInitial = user?.name?.charAt(0)?.toUpperCase() || 'U';
+  const displayName = headerDisplayName(user);
+  const userInitial = displayName.charAt(0).toUpperCase() || 'U';
 
   return (
     <>
@@ -472,7 +508,7 @@ export default function Header({ sidebarHovered }) {
                 {userInitial}
               </div>
               <div className="hidden sm:flex flex-col items-start leading-tight text-left">
-                <span className="text-sm font-semibold text-dark-slate">{user?.name || 'User'}</span>
+                <span className="text-sm font-semibold text-dark-slate">{displayName}</span>
                 {/* Spec 0045: the auth module gives most staff the generic role "service", so show their real department instead. */}
                 <span className="text-xs text-muted-slate capitalize">{headerRoleLabel(user)}</span>
               </div>

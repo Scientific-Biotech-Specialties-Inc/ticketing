@@ -69,11 +69,12 @@ class EmployeeAssignmentController extends Controller
         $track = EmployeeDirectoryController::resolveCategoryTrack($ticket);
         $role = strtolower(trim((string) ($user->role ?? '')));
         $isAdmin = in_array($role, ['admin', 'superadmin', 'super admin'], true);
+        $excludeTeamLeads = EmployeeDirectoryController::isCustomerServiceActor($user);
         $overrideTrack = filter_var($request->input('override_track', false), FILTER_VALIDATE_BOOLEAN);
         $overrideReason = trim((string) $request->input('override_reason', ''));
 
         foreach ($employees as $row) {
-            $eligibility = EmployeeDirectoryController::checkEligibility($row, $ticket, $track);
+            $eligibility = EmployeeDirectoryController::checkEligibility($row, $ticket, $track, null, false, $excludeTeamLeads);
             if (!$eligibility['eligible']) {
                 if ($isAdmin && $overrideTrack) {
                     if (empty($overrideReason)) {
@@ -92,6 +93,12 @@ class EmployeeAssignmentController extends Controller
                     ], 422);
                 }
             }
+        }
+
+        // A branch admin may only assign within their own branch.
+        $branchViolation = app(\App\Services\BranchAdminAssignmentScope::class)->violation($user, $ticket, $validated['employee_ids']);
+        if ($branchViolation !== null) {
+            return response()->json(['message' => $branchViolation, 'code' => 'OUTSIDE_BRANCH'], 403);
         }
 
         // A Service or IT manager may only add or remove staff from their own department.
@@ -148,8 +155,10 @@ class EmployeeAssignmentController extends Controller
                     ->select('emp_id as id', 'first_name', 'last_name', 'role', 'department', 'position_level', 'technical_role', 'branch')
                     ->get();
 
+                $excludeTeamLeads = EmployeeDirectoryController::isCustomerServiceActor($user);
+
                 foreach ($assignees as $row) {
-                    $eligibility = EmployeeDirectoryController::checkEligibility($row, $ticket, $track);
+                    $eligibility = EmployeeDirectoryController::checkEligibility($row, $ticket, $track, null, false, $excludeTeamLeads);
                     if (!$eligibility['eligible']) {
                         return response()->json([
                             'message' => 'Selected employee is not eligible for this ticket category.',

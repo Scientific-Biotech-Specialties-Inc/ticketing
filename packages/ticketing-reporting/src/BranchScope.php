@@ -90,7 +90,6 @@ final class BranchScope
                 'slug' => 'main',
                 'name' => 'Main Branch',
                 'code' => 'MAIN',
-                'region' => 'NCR',
             ];
         }
 
@@ -135,7 +134,6 @@ final class BranchScope
             'slug' => 'all',
             'name' => 'All Branches',
             'code' => 'ALL',
-            'region' => 'Global',
         ];
     }
 }

@@ -203,10 +203,19 @@ const normalizeUser = (userData) => {
     address: userData.profile.branch.address,
   } : null);
 
+  const resolvedFirstName = firstName || userData.name || '';
+  const resolvedLastName = lastName || '';
+  const resolvedName = String(
+    userData.client_name ||
+    userData.name ||
+    [resolvedFirstName, resolvedLastName].filter(Boolean).join(' ')
+  ).trim();
+
   return {
     ...userData,
-    first_name: firstName || userData.name || '',
-    last_name: lastName || '',
+    name: resolvedName,
+    first_name: resolvedFirstName,
+    last_name: resolvedLastName,
     phone: userData.phone || userData.contact_number || userData.profile?.phone || '',
     department,
     role,

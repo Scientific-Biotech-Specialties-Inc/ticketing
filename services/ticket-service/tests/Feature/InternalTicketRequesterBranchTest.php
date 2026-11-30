@@ -67,6 +67,7 @@ class InternalTicketRequesterBranchTest extends TestCase
         return $this->actingAs($user)->postJson('/api/tickets/internal', array_merge([
             'department_id' => 2,
             'problem_category_ID' => (int) DB::table('problem_categories')->value('problem_category_ID'),
+            'equipment_name' => 'Office Printer',
             'title' => 'Printer Not Working',
             'description' => 'The office printer shows a paper jam.',
         ], $over));
@@ -100,6 +101,7 @@ class InternalTicketRequesterBranchTest extends TestCase
 
     public function test_stays_null_when_the_requester_has_no_branch(): void
     {
+        config(['services.tickets.default_branch' => null]);
         $this->create($this->requester(['branch_id' => null, 'branch' => null]))->assertSuccessful();
 
         $this->assertNull($this->savedBranch());

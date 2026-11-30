@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { downloadAttachment } from '@/utils/attachmentFiles';
 import { useLocation } from 'react-router-dom';
 import { useAuth, checkIsServiceManager, checkIsItManager } from '@/context/AuthContext';
@@ -25,11 +26,12 @@ import {
   updateTicket,
   getManagerTickets,
 } from '@/services/ticketService';
-import { getMessagingConfiguration } from '@/services/configurationService';
+import { getMessagingConfiguration, getWindowConfiguration } from '@/services/configurationService';
 import axiosInstance from '@/api/axiosInstance';
 import { AI_API_URL } from '@/config/api.config';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { isMessageArchivalOnClosureEnabled } from '@/data/messageArchivalConfig';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 
 // ─── Badge Styling Helpers ──────────────────────────────────────────────────
 const statusBadges = {
@@ -40,13 +42,6 @@ const statusBadges = {
   'Reopened': 'bg-purple-50 text-purple-700 border-purple-100',
   'Pending Assignment': 'bg-indigo-50 text-indigo-700 border-indigo-100',
   'Pending': 'bg-amber-50 text-amber-700 border-amber-100',
-};
-
-const priorityBadges = {
-  'Low': 'bg-gray-50 text-gray-600 border-gray-200',
-  'Medium': 'bg-blue-50 text-blue-600 border-blue-200',
-  'High': 'bg-orange-50 text-orange-600 border-orange-200',
-  'Critical': 'bg-red-50 text-red-600 border-red-200',
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -88,6 +83,12 @@ const checkIsEmployee = (user) => {
   return role === 'employee' || role.includes('service') || role.includes('engineer');
 };
 
+const checkIsAdminRole = (user) => {
+  if (!user) return false;
+  const role = (user.role || user.profile?.role?.name || '').toLowerCase().replace(/[\s_-]/g, '');
+  return ['superadmin', 'admin', 'itadmin'].includes(role);
+};
+
 // ─── Avatar Component ─────────────────────────────────────────────────────
 
 function Avatar({ name, size = 'md' }) {
@@ -111,6 +112,7 @@ export default function MessagingPage() {
 
   const isCS = checkIsCS(user);
   const isEmployee = checkIsEmployee(user);
+  const isAdmin = checkIsAdminRole(user);
   const isCustomer = !isCS && !isEmployee;
   // Service and IT managers also get the tickets escalated to them (they join to post).
   const isDeptManager = !isCS && (checkIsServiceManager(user) || checkIsItManager(user));
@@ -164,13 +166,21 @@ export default function MessagingPage() {
     };
   }, [selectedContactId]);
 
-  // TS067: Message archival gate from Super Admin config
-  // TEMPORARY: localStorage is used here only as a same-session demo bridge between
-  // Super Admin and Customer/Employee/CS portals for this sprint's frontend-only scope.
-  // This must be replaced with a real backend-persisted setting, read by all portals
-  // via API, before this is production-ready — localStorage does not sync across
-  // different users/devices/browsers.
+  // Message archival gate from the Super Admin closure windows setting. Starts from the
+  // cached value, then refreshes from configuration-service so every portal follows it.
   const [archiveOnClosureEnabled, setArchiveOnClosureEnabled] = useState(() => isMessageArchivalOnClosureEnabled());
+
+  useEffect(() => {
+    let active = true;
+    getWindowConfiguration()
+      .then((cfg) => {
+        if (active && cfg && typeof cfg.archiveOnClosureEnabled !== 'undefined') {
+          setArchiveOnClosureEnabled(Boolean(cfg.archiveOnClosureEnabled));
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const handleToggleChanged = (e) => {
@@ -180,16 +190,21 @@ export default function MessagingPage() {
         setArchiveOnClosureEnabled(isMessageArchivalOnClosureEnabled());
       }
     };
+    const handleWindowConfigUpdated = () => setArchiveOnClosureEnabled(isMessageArchivalOnClosureEnabled());
     window.addEventListener('message_archival_toggle_changed', handleToggleChanged);
+    window.addEventListener('ticket_window_config_updated', handleWindowConfigUpdated);
     window.addEventListener('storage', handleToggleChanged);
     return () => {
       window.removeEventListener('message_archival_toggle_changed', handleToggleChanged);
+      window.removeEventListener('ticket_window_config_updated', handleWindowConfigUpdated);
       window.removeEventListener('storage', handleToggleChanged);
     };
   }, []);
 
   const [messages, setMessages] = useState([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagingPolicy, setMessagingPolicy] = useState(null);
+  const [threadAccess, setThreadAccess] = useState({ canReply: true, readOnlyReason: null });
   const [messageInput, setMessageInput] = useState('');
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [uploadError, setUploadError] = useState(null);
@@ -261,11 +276,11 @@ export default function MessagingPage() {
           let assignedList = [];
           try {
             const msgConfig = await getMessagingConfiguration().catch(() => null);
-            const allowDelegated = Boolean(msgConfig?.allow_delegated_employee ?? true);
-            if (allowDelegated) {
-              const assigned = await getEmployeeAssignedTickets({ employeeEmail: user?.email, forceRefresh: true }).catch(() => []);
-              assignedList = Array.isArray(assigned) ? assigned : (assigned?.tickets || []);
+            if (active && msgConfig) {
+              setMessagingPolicy(msgConfig);
             }
+            const assigned = await getEmployeeAssignedTickets({ employeeEmail: user?.email, forceRefresh: true }).catch(() => []);
+            assignedList = Array.isArray(assigned) ? assigned : (assigned?.tickets || []);
           } catch (e) {
             console.warn('Failed loading assigned tickets for employee messaging', e);
           }
@@ -411,8 +426,8 @@ export default function MessagingPage() {
       const statusNormalized = String(statusName).trim().toLowerCase();
       const isClosed = statusNormalized === 'closed' || Number(t.ticket_status_ID || t.status_id) === 4;
 
-      // Closed tickets route directly to the Archive tab
-      const isArchived = isClosed;
+      // Closed tickets move to the Archive tab (read-only) only while archival on closure is on.
+      const isArchived = isClosed && archiveOnClosureEnabled;
       const ticketTitle = t.title || t.subject || `Ticket #${ticketId}`;
 
       return {
@@ -436,6 +451,7 @@ export default function MessagingPage() {
         equipment: t.equipment || (t.machine_name ? `${t.machine_name} - ${t.serial_number}` : 'Unspecified equipment'),
         date: t.date_created || t.created_at || t.date || '',
         priority: t.priority || t.priority_name || 'Low',
+        priority_color: t.priority_color || null,
         // Escalated to this manager: they read the thread and join before posting.
         escalatedToMe: Boolean(t.escalated_to_me || t.can_join_conversation),
       };
@@ -489,6 +505,26 @@ export default function MessagingPage() {
     isDeptManager && selectedContact?.escalatedToMe && !messagesLoading && !hasJoinedConversation
   );
 
+  const isPolicyReadOnly = useMemo(() => {
+    if (!selectedContact) return false;
+    if (threadAccess.canReply === false) return true;
+    if (!isEmployee || isCS || isAdmin) return false;
+    const isRequester = selectedContact.requested_by != null && Number(selectedContact.requested_by) === Number(userId);
+    if (isRequester || selectedContact.escalatedToMe) return false;
+    if (selectedContact.is_internal || selectedContact.type === 'internal') {
+      return messagingPolicy?.internal?.mode === 'requestor_cs_only';
+    }
+    return messagingPolicy?.allow_delegated_employee === false;
+  }, [selectedContact, threadAccess.canReply, isEmployee, isCS, isAdmin, userId, messagingPolicy]);
+
+  const policyReadOnlyReason = useMemo(() => {
+    if (threadAccess.readOnlyReason) return threadAccess.readOnlyReason;
+    if (selectedContact?.is_internal || selectedContact?.type === 'internal') {
+      return 'Read-only access: Only Customer Support and the requesting employee can reply in this thread. Use Internal Notes to communicate with CS.';
+    }
+    return 'Read-only access: Only Customer Support and the customer can reply in this thread. Use Internal Notes to communicate with CS.';
+  }, [threadAccess.readOnlyReason, selectedContact]);
+
   useEffect(() => { setJoinError(''); }, [selectedContactId]);
 
   const handleJoinConversation = useCallback(async () => {
@@ -521,12 +557,17 @@ export default function MessagingPage() {
     setMessagesLoading(true);
     setMessages([]);
     setLastMessageIdOnLoad(null);
+    setThreadAccess({ canReply: true, readOnlyReason: null });
 
     const numericTargetId = Number(String(selectedContactId).replace(/\D/g, ''));
 
     getTicketMessages(selectedContactId)
       .then(msgs => {
         if (active) {
+          setThreadAccess({
+            canReply: msgs?.canReply !== false,
+            readOnlyReason: msgs?.readOnlyReason || null,
+          });
           const filtered = (msgs || []).filter(m => !m.ticket_id || Number(m.ticket_id) === numericTargetId);
           setMessages(filtered);
           setMessagesLoading(false);
@@ -564,6 +605,7 @@ export default function MessagingPage() {
             ticket_id: e.ticket_id,
             sender_id: e.sender_id,
             sender_name: e.sender_name,
+            sender_email: e.sender_email,
             sender_type: e.sender_type,
             event: e.event,
             joined_emp_id: e.joined_emp_id,
@@ -767,6 +809,7 @@ export default function MessagingPage() {
               status_name: updatedStatus,
               priority: updatedPriority,
               priority_name: updatedPriority,
+              priority_color: rawTicket.priority_color !== undefined ? rawTicket.priority_color : t.priority_color,
               description: updatedDescription,
               category: updatedCategory,
               equipment: updatedEquipment,
@@ -1372,7 +1415,7 @@ export default function MessagingPage() {
                         <div className={`flex ${isMine ? 'justify-end' : 'justify-start'} group/msg`}>
                           <div className="max-w-[75%] flex flex-col">
                           <div className={`text-[10px] text-slate-muted mb-0.5 px-1 flex items-center gap-1.5 flex-wrap ${isMine ? 'justify-end' : 'justify-start'}`}>
-                            <span className="font-semibold text-slate-700">{msg.sender_name}</span>
+                            <span className="font-semibold text-slate-700">{chatSenderLabel(msg)}</span>
                             {renderRoleBadge(msg)}
                           </div>
                           
@@ -1597,7 +1640,7 @@ export default function MessagingPage() {
                                 {activeMenuMsgId === msgId && (
                                   <div className={`absolute bottom-6 bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-10 w-32 text-left text-xs ${isMine ? 'right-0' : 'left-0'}`}>
                                     {/* Spec 0037 (AC-17): a message that carries files stays exactly as sent. */}
-                                    {isAuthor && isWithinEditWindow(msg) && !(msg.attachments?.length > 0) && (
+                                    {!isPolicyReadOnly && isAuthor && isWithinEditWindow(msg) && !(msg.attachments?.length > 0) && (
                                       <button
                                         onClick={() => handleStartEdit(msg)}
                                         className="w-full px-3 py-1.5 hover:bg-gray-50 flex items-center gap-1.5 text-gray-700 cursor-pointer font-medium whitespace-nowrap"
@@ -1680,6 +1723,16 @@ export default function MessagingPage() {
                   <AlertCircle className="text-amber-800 shrink-0" size={18} />
                   <p className="text-xs text-amber-950 font-semibold">
                     You cannot send messages on an external ticket you created.
+                  </p>
+                </div>
+              ) : isPolicyReadOnly ? (
+                <div
+                  data-testid="messaging-readonly-banner"
+                  className="flex items-center justify-center gap-2 px-6 py-4 border-t border-amber-300 bg-amber-50 flex-shrink-0"
+                >
+                  <AlertCircle className="text-amber-800 shrink-0" size={18} />
+                  <p className="text-xs text-amber-950 font-semibold">
+                    {policyReadOnlyReason}
                   </p>
                 </div>
               ) : (
@@ -1872,11 +1925,11 @@ export default function MessagingPage() {
                         <div className="flex-1">
                           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Priority</p>
                           <div className="mt-1">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                              priorityBadges[selectedContact.priority] || 'bg-gray-50 text-gray-700 border-gray-100'
-                            }`}>
-                              {selectedContact.priority}
-                            </span>
+                            <PriorityBadge
+                              priority={selectedContact.priority}
+                              color={selectedContact.priority_color}
+                              size="sm"
+                            />
                           </div>
                         </div>
                       </div>

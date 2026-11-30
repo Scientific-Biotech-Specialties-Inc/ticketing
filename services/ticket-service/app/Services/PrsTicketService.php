@@ -9,6 +9,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 /**
  * PRS -> TS internal ticket intake.
@@ -72,11 +73,22 @@ class PrsTicketService
             'attachments' => $attachmentIds,
         ];
 
-        $result = $this->ticketService->createInternalTicket(
-            $validated,
-            $employee,
-            $this->categoryTrack->departmentIdFor($categoryId)
-        );
+        try {
+            $result = $this->ticketService->createInternalTicket(
+                $validated,
+                $employee,
+                $this->categoryTrack->departmentIdFor($categoryId)
+            );
+        } catch (ValidationException $e) {
+            // The only validation createInternalTicket raises is category branch visibility.
+            if (array_key_exists('problem_category_ID', $e->errors())) {
+                throw new PrsRequestException(
+                    CategoryVisibilityService::NOT_AVAILABLE_MESSAGE,
+                    'CATEGORY_NOT_AVAILABLE'
+                );
+            }
+            throw $e;
+        }
 
         $ticketId = (int) ($result['ticket']->ticket_ID ?? 0);
         if ($ticketId <= 0) {

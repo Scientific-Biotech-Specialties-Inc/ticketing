@@ -4,13 +4,15 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import AdminReports from './AdminReports';
 import * as ticketService from '@/services/ticketService';
 
+const mockUseBranch = vi.fn(() => ({
+  selectedBranch: { id: 1, name: 'Downtown Health Clinic' },
+  selectedBranchId: 1,
+  isSuperAdmin: false,
+}));
+
 // Mock BranchContext
 vi.mock('@/context/BranchContext', () => ({
-  useBranch: () => ({
-    selectedBranch: { id: 1, name: 'Downtown Health Clinic' },
-    selectedBranchId: 1,
-    isSuperAdmin: false,
-  }),
+  useBranch: () => mockUseBranch(),
 }));
 
 // Mock BranchSelector component
@@ -35,6 +37,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 vi.mock('@/services/ticketService', () => ({
   getAdminReports: vi.fn(),
   exportAdminReport: vi.fn(),
+  getDepartments: vi.fn(),
 }));
 
 describe('AdminReports Component Tests', () => {
@@ -58,6 +61,12 @@ describe('AdminReports Component Tests', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    ticketService.getDepartments.mockResolvedValue([{ id: 1, name: 'Service' }, { id: 2, name: 'IT Support' }]);
+    mockUseBranch.mockReturnValue({
+      selectedBranch: { id: 1, name: 'Downtown Health Clinic' },
+      selectedBranchId: 1,
+      isSuperAdmin: false,
+    });
   });
 
   it('covers AC-14: renders filter controls, branch scope, and generate button', async () => {
@@ -68,7 +77,7 @@ describe('AdminReports Component Tests', () => {
     expect(screen.getByText('Report Generator & Document Exporter')).toBeInTheDocument();
     expect(screen.getByLabelText('Report Type')).toBeInTheDocument();
     expect(screen.getByLabelText('Date Range')).toBeInTheDocument();
-    expect(screen.getByLabelText('Department Filter')).toBeInTheDocument();
+    expect(screen.getByLabelText('Technician Department')).toBeInTheDocument();
     expect(screen.getByLabelText('Severity / Priority')).toBeInTheDocument();
 
     await waitFor(() => {
@@ -117,7 +126,7 @@ describe('AdminReports Component Tests', () => {
       );
     });
 
-    const deptSelect = screen.getByLabelText('Department Filter');
+    const deptSelect = screen.getByLabelText('Technician Department');
     fireEvent.change(deptSelect, { target: { value: 'Service' } });
 
     await waitFor(() => {
@@ -214,6 +223,74 @@ describe('AdminReports Component Tests', () => {
     fireEvent.click(screen.getByText('Export as CSV'));
     await waitFor(() => expect(ticketService.exportAdminReport).toHaveBeenCalledTimes(3));
     expect(ticketService.exportAdminReport).toHaveBeenLastCalledWith(expect.objectContaining({ format: 'csv' }));
+    // Every format downloads the server rendered file rather than rebuilding it in the browser.
+    await waitFor(() => expect(window.URL.createObjectURL).toHaveBeenCalledTimes(3));
+  });
+
+  it('shows the server message when an export has too many rows', async () => {
+    ticketService.getAdminReports.mockResolvedValueOnce(sampleTicketVolumeResponse);
+    ticketService.exportAdminReport.mockRejectedValueOnce({
+      response: {
+        status: 422,
+        data: new Blob([JSON.stringify({ message: 'This report has too many rows for a PDF export. Narrow the filters and try again.' })]),
+      },
+    });
+
+    render(<AdminReports />);
+    await waitFor(() => expect(screen.getByText('MRI Network Drop')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Export as PDF'));
+    await waitFor(() => {
+      expect(screen.getByText('This report has too many rows for a PDF export. Narrow the filters and try again.')).toBeInTheDocument();
+    });
+  });
+
+  it('lists departments from the managed departments API', async () => {
+    ticketService.getAdminReports.mockResolvedValue(sampleTicketVolumeResponse);
+
+    render(<AdminReports />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'IT Support' })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('option', { name: 'All Departments' })).toBeInTheDocument();
+  });
+
+  it('shows the applied filter summary next to the preview', async () => {
+    ticketService.getAdminReports.mockResolvedValue(sampleTicketVolumeResponse);
+
+    render(<AdminReports />);
+
+    await waitFor(() => {
+      const summary = screen.getByTestId('applied-filter-summary');
+      expect(summary).toHaveTextContent('Branch: Downtown Health Clinic');
+      expect(summary).toHaveTextContent('Period: Last 30 Days');
+      expect(summary).toHaveTextContent('Department: All Departments');
+    });
+  });
+
+  it('ignores an outdated preview response that arrives after a newer one', async () => {
+    let resolveFirst;
+    ticketService.getAdminReports
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce({
+        ...sampleTicketVolumeResponse,
+        rows: [{ ...sampleTicketVolumeResponse.rows[0], Subject: 'Newer Result' }],
+      });
+
+    render(<AdminReports />);
+    await waitFor(() => expect(ticketService.getAdminReports).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('Severity / Priority'), { target: { value: 'High' } });
+    await waitFor(() => expect(screen.getByText('Newer Result')).toBeInTheDocument());
+
+    resolveFirst({
+      ...sampleTicketVolumeResponse,
+      rows: [{ ...sampleTicketVolumeResponse.rows[0], Subject: 'Stale Result' }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText('Stale Result')).not.toBeInTheDocument();
+    expect(screen.getByText('Newer Result')).toBeInTheDocument();
   });
 
   it('shows an error message when the server export fails', async () => {
@@ -253,5 +330,137 @@ describe('AdminReports Component Tests', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('End date cannot be earlier than start date.');
     expect(endInput.value).toBe('2026-11-12');
     expect(ticketService.getAdminReports).toHaveBeenCalledTimes(callsBeforeInvalid);
+  });
+
+  it('renders branch breakdown toggle when provided without KPI cards', async () => {
+    ticketService.getAdminReports.mockResolvedValueOnce({
+      ...sampleTicketVolumeResponse,
+      summary: {
+        total_tickets: 12,
+        open_tickets: 4,
+        unassigned_tickets: 2,
+        resolved_tickets: 8,
+        compliance_rate: 91.7,
+      },
+      branch_breakdown: [
+        {
+          Branch: 'Makati Branch',
+          'Total Tickets': 8,
+          Open: 3,
+          Unassigned: 1,
+          Resolved: 5,
+          Breached: 1,
+          'SLA Compliance (%)': '87.5%',
+        },
+        {
+          Branch: 'Cebu Branch',
+          'Total Tickets': 4,
+          Open: 1,
+          Unassigned: 1,
+          Resolved: 3,
+          Breached: 0,
+          'SLA Compliance (%)': '100%',
+        },
+      ],
+    });
+
+    render(<AdminReports />);
+
+    const summaryTab = await screen.findByRole('tab', { name: /Summary by Branch \(2\)/i });
+    const detailsTab = screen.getByRole('tab', { name: /Detailed Records \(1\)/i });
+    expect(summaryTab).toBeInTheDocument();
+    expect(detailsTab).toBeInTheDocument();
+    expect(screen.queryByTestId('report-kpi-strip')).not.toBeInTheDocument();
+
+    fireEvent.click(summaryTab);
+    expect(screen.getByText('Makati Branch')).toBeInTheDocument();
+    expect(screen.getByText('87.5%')).toBeInTheDocument();
+
+    fireEvent.click(detailsTab);
+    expect(screen.getByText('MRI Network Drop')).toBeInTheDocument();
+  });
+
+  it('supports selecting Branch Performance & Comparison report and paginates large previews', async () => {
+    const thirtyRows = Array.from({ length: 30 }, (_, i) => ({
+      Branch: `Branch ${i + 1}`,
+      'Total Tickets': 10 + i,
+      Open: 2,
+      Unassigned: 1,
+      Resolved: 8 + i,
+      Breached: 0,
+      'SLA Compliance (%)': '100%',
+      'Avg Resolution (hrs)': '2.5h',
+      'CSAT Score': '4.8 / 5.0',
+    }));
+
+    ticketService.getAdminReports.mockResolvedValue({
+      headers: ['Branch', 'Total Tickets', 'Open', 'Unassigned', 'Resolved', 'Breached', 'SLA Compliance (%)', 'Avg Resolution (hrs)', 'CSAT Score'],
+      rows: thirtyRows,
+      branch: { name: 'All Branches' },
+      summary: { total_branches: 30, total_tickets: 300, open_tickets: 60, unassigned_tickets: 30, compliance_rate: 100 },
+    });
+
+    render(<AdminReports />);
+    await waitFor(() => expect(ticketService.getAdminReports).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByLabelText('Report Type'), { target: { value: 'branch_performance' } });
+    await waitFor(() => {
+      expect(ticketService.getAdminReports).toHaveBeenCalledWith(
+        expect.objectContaining({ report_type: 'branch_performance' })
+      );
+    });
+
+    expect(screen.getByText('Previewing 1–25 of 30 records (full dataset included in export)')).toBeInTheDocument();
+    expect(screen.getByText('Branch 1')).toBeInTheDocument();
+    expect(screen.queryByText('Branch 26')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Branch 26')).toBeInTheDocument();
+    expect(screen.getByText('Previewing 26–30 of 30 records (full dataset included in export)')).toBeInTheDocument();
+  });
+
+  it('allows superadmin to click a branch row to drill down into that branch', async () => {
+    const setSelectedBranchId = vi.fn();
+    mockUseBranch.mockReturnValue({
+      selectedBranch: { id: null, slug: 'all', name: 'All Branches (Global Scope)' },
+      selectedBranchId: null,
+      isSuperAdmin: true,
+      branches: [
+        { id: 10, slug: 'makati', name: 'Makati Branch' },
+        { id: 11, slug: 'cebu', name: 'Cebu Branch' },
+      ],
+      setSelectedBranchId,
+    });
+
+    ticketService.getAdminReports.mockResolvedValue({
+      ...sampleTicketVolumeResponse,
+      branch_breakdown: [
+        {
+          Branch: 'Makati Branch',
+          'Total Tickets': 8,
+          Open: 3,
+          Unassigned: 1,
+          Resolved: 5,
+          Breached: 1,
+          'SLA Compliance (%)': '87.5%',
+        },
+        {
+          Branch: 'Cebu Branch',
+          'Total Tickets': 4,
+          Open: 1,
+          Unassigned: 1,
+          Resolved: 3,
+          Breached: 0,
+          'SLA Compliance (%)': '100%',
+        },
+      ],
+    });
+
+    render(<AdminReports />);
+
+    const makatiCell = await screen.findByText('Makati Branch');
+    fireEvent.click(makatiCell);
+
+    expect(setSelectedBranchId).toHaveBeenCalledWith(10);
   });
 });

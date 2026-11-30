@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { chatSenderLabel } from '@/utils/chatSender';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   X,
   RotateCcw,
@@ -35,6 +36,7 @@ import {
   getAllAssignees,
   getFileName,
   getFileUrl,
+  getMessagesPath,
 } from './ticket-modal';
 import { isFeedbackFormEnabled } from '@/data/mockFeedbackData';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
@@ -42,7 +44,9 @@ import { getTicketTimeline, getNotifications } from '@/services/ticketService';
 import { getTicketMessages } from '@/services/messagingService';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import useLiveTicket from '@/hooks/useLiveTicket';
+import useLiveTicket, { toNumericTicketId } from '@/hooks/useLiveTicket';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
+import ContractInfoCard from '@/components/ticket-modal/ContractInfoCard';
 
 const checkUserIsCS = (u) => {
   if (!u) return false;
@@ -70,15 +74,28 @@ export default function CustomerTicketDetailModal({
   customerName,
   isHistoryView = false,
   onAssign,
+  assignLabel = null,
   onViewTicket,
   onFeedbackSubmitted,
   readOnly = false,
   onDone,
+  // Hides every message button (footer and assignee row), e.g. for managers with no chat access.
+  hideMessageButton = false,
+  // Extra footer buttons rendered just before the primary action (e.g. a manager's Accept).
+  extraActions = null,
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuth();
 
   const isCSUser = useMemo(() => checkUserIsCS(user), [user]);
+
+  // Department managers have no direct line to staff: there is no private messaging, only the
+  // ticket's shared thread. They get "Open messages" instead of per-staff message buttons.
+  const isManagerViewer = useMemo(() => {
+    const role = String(user?.role || user?.role_name || '').toLowerCase().trim();
+    return ['service_manager', 'service manager', 'it_manager', 'it manager', 'cs_manager', 'cs manager'].includes(role);
+  }, [user]);
 
   const isCSSide = useMemo(() => {
     if (import.meta.env.VITE_APP_MODE === 'employee') return true;
@@ -246,8 +263,16 @@ export default function CustomerTicketDetailModal({
   const handleUpdateTicket = useCallback(() => {
     onClose?.();
     const tId = effectiveTicket.ticket_ID || effectiveTicket.id;
-    navigate('/employee/ticket-update', { state: { ticketId: tId, ticket: effectiveTicket } });
-  }, [onClose, effectiveTicket, navigate]);
+    const role = String(user?.role || user?.role_name || '').toLowerCase().trim();
+    const path = location.pathname.toLowerCase();
+    let target = '/employee/ticket-update';
+    if (path.startsWith('/service-manager') || role === 'service_manager' || role === 'service manager' || role === 'service department manager') {
+      target = '/service-manager/ticket-update';
+    } else if (path.startsWith('/it-manager') || role === 'it_manager' || role === 'it manager' || role === 'it department manager') {
+      target = '/it-manager/ticket-update';
+    }
+    navigate(target, { state: { ticketId: tId, ticket: effectiveTicket, returnTo: location.pathname } });
+  }, [onClose, effectiveTicket, navigate, user, location.pathname]);
 
   // Window Configuration for Reopening
   const [windowConfig, setWindowConfig] = useState(() => {
@@ -363,7 +388,7 @@ export default function CustomerTicketDetailModal({
                   id: att.id || att.attachment_id || `msg-att-${m._id || m.id || 'm'}-${attIdx}`,
                   source: 'message',
                   is_from_message: true,
-                  sender_name: m.sender_name || (m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
+                  sender_name: chatSenderLabel(m, m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
                   sender_role: m.sender_role || (m.sender_type === 'customer' ? 'Customer' : 'Staff'),
                   created_at: att.created_at || m.created_at || m.timestamp,
                 });
@@ -486,22 +511,16 @@ export default function CustomerTicketDetailModal({
     if (!effectiveTicket) return;
     onClose?.();
     const tId = effectiveTicket.ticket_ID || effectiveTicket.id;
-    let path = '/messages';
-    if (typeof window !== 'undefined') {
-      const pathname = window.location.pathname;
-      if (pathname.startsWith('/cs-manager')) path = '/cs-manager/messages';
-      else if (pathname.startsWith('/service-manager')) path = '/service-manager/messages';
-      else if (pathname.startsWith('/it-manager')) path = '/it-manager/messages';
-      else if (pathname.startsWith('/cs')) path = '/cs/messages';
-      else if (pathname.startsWith('/employee')) path = '/employee/messages';
-      else if (import.meta.env.VITE_APP_MODE === 'employee') {
-        const role = String(user?.role || user?.role_name || '').toLowerCase();
-        if (role === 'cs_manager') path = '/cs-manager/messages';
-        else if (role === 'service_manager') path = '/service-manager/messages';
-        else if (role === 'it_manager') path = '/it-manager/messages';
-        else if (role === 'cs') path = '/cs/messages';
-        else path = '/employee/messages';
-      }
+    // Router-relative pathname: the employee app is served under a basename (/ticketing), so
+    // window.location.pathname would never match the portal prefixes.
+    let path = getMessagesPath(location.pathname);
+    if (path === '/messages' && import.meta.env.VITE_APP_MODE === 'employee') {
+      const role = String(user?.role || user?.role_name || '').toLowerCase();
+      if (role === 'cs_manager') path = '/cs-manager/messages';
+      else if (role === 'service_manager') path = '/service-manager/messages';
+      else if (role === 'it_manager') path = '/it-manager/messages';
+      else if (role === 'cs') path = '/cs/messages';
+      else path = '/employee/messages';
     }
     navigate(path, { state: { selectedTicketId: tId } });
   };
@@ -559,7 +578,25 @@ export default function CustomerTicketDetailModal({
         footer={
           <ModalFooter
             leftContent={
-              isStaffView ? (
+              hideMessageButton ? null : isStaffView && isManagerViewer ? (
+                <button
+                  type="button"
+                  onClick={handleRedirectToMessages}
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title="Open this ticket's message thread"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>Open messages</span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
+                </button>
+              ) : isStaffView ? (
                 <button
                   type="button"
                   onClick={handleRedirectToMessages}
@@ -628,7 +665,9 @@ export default function CustomerTicketDetailModal({
               )
             }
             primaryAction={
-              typeof onDone === 'function' ? (
+              <>
+              {extraActions}
+              {typeof onDone === 'function' ? (
                 <button
                   type="button"
                   onClick={onDone}
@@ -645,9 +684,9 @@ export default function CustomerTicketDetailModal({
                   className="h-9 px-4 rounded-lg bg-[#252578] hover:bg-[#1a1a5c] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>{hasAssignment ? 'Reassign Employee' : 'Assign Employee'}</span>
+                  <span>{assignLabel || (hasAssignment ? 'Reassign Employee' : 'Assign Employee')}</span>
                 </button>
-              ) : isAssignedToMe && effectiveTicket.status !== 'Closed' && effectiveTicket.status !== 'Discarded' ? (
+              ) : !isCSUser && isAssignedToMe && effectiveTicket.status !== 'Closed' && effectiveTicket.status !== 'Discarded' ? (
                 <button
                   type="button"
                   onClick={handleUpdateTicket}
@@ -667,7 +706,8 @@ export default function CustomerTicketDetailModal({
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reopen ticket</span>
                 </button>
-              ) : null
+              ) : null}
+              </>
             }
           />
         }
@@ -686,6 +726,7 @@ export default function CustomerTicketDetailModal({
         <TicketTitleBlock
           title={effectiveTicket.title}
           priority={effectiveTicket.priority}
+          priorityColor={effectiveTicket.priority_color}
           dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date}
           hideDateBadge={true}
           customBadges={
@@ -727,8 +768,8 @@ export default function CustomerTicketDetailModal({
             initials={assignee.initials}
             department={assignee.department}
             updatedText={`Updated ${formatPHT(effectiveTicket.last_updated || effectiveTicket.updated_at || effectiveTicket.date_created)}`}
-            onMessage={assignee.isAssigned ? handleRedirectToMessages : null}
-            messageLabel={allAssignees.length > 1 ? 'Message staff' : `Message ${assignee.firstName}`}
+            onMessage={assignee.isAssigned && !isManagerViewer && !hideMessageButton ? handleRedirectToMessages : null}
+            messageLabel="Open messages"
             assignees={allAssignees}
             onViewAllAssignees={() => setActiveTab('assignees')}
           />
@@ -744,6 +785,12 @@ export default function CustomerTicketDetailModal({
         {/* 4. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            {/* Escalation countdown to the branch admin: staff in the employee portal only. */}
+            <EscalationTimerPanel
+              ticketId={toNumericTicketId(effectiveTicket)}
+              enabled={isStaffView && import.meta.env.VITE_APP_MODE === 'employee' && !effectiveTicket?.isMock}
+            />
+
             {/* WHAT YOU REPORTED / PROBLEM DESCRIPTION */}
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-1.5">
@@ -775,6 +822,8 @@ export default function CustomerTicketDetailModal({
               department={effectiveTicket.department || null}
               dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date ? formatPHT(effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date) : null}
             />
+
+            <ContractInfoCard contract={effectiveTicket.contract} variant="customer" />
 
             {/* Hidden timeline container for test assertions and screen-reader accessibility */}
             <div className="sr-only" aria-hidden="true">

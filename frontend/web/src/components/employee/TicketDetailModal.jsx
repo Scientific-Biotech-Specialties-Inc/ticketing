@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { useNavigate } from 'react-router-dom';
 import { MessageSquare, Loader2, Bell, ChevronUp, ChevronDown, Pencil, Users, Mail } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -39,6 +40,7 @@ import InternalTicketMessageThread from '@/components/InternalTicketMessageThrea
 import FilePreviewModal from '@/components/FilePreviewModal';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { getTicketMessages } from '@/services/messagingService';
+import ContractInfoCard, { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 
 const TECHNICIAN_STEPS = [
   { id: 'submitted', label: 'Submitted' },
@@ -162,7 +164,7 @@ export default function TicketDetailModal({
                   id: att.id || att.attachment_id || `msg-att-${m._id || m.id || 'm'}-${attIdx}`,
                   source: 'message',
                   is_from_message: true,
-                  sender_name: m.sender_name || (m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
+                  sender_name: chatSenderLabel(m, m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
                   sender_role: m.sender_role || (m.sender_type === 'customer' ? 'Customer' : 'Staff'),
                   created_at: att.created_at || m.created_at || m.timestamp,
                 });
@@ -400,9 +402,11 @@ export default function TicketDetailModal({
         <TicketTitleBlock
           title={currentTicket.title}
           priority={currentTicket.priority || 'Low'}
+          priorityColor={currentTicket.priority_color}
           statusPill={canPerformTechnicianActions && !isAccepted ? 'Awaiting your acceptance' : null}
           hideStatusBadge={canPerformTechnicianActions && !isAccepted}
           subtitle={subtitle}
+          customBadges={<ExpiredAtOpenBadge ticket={currentTicket} size="default" />}
         />
 
         {/* 3. Status Stepper (Submitted > Assigned to you > In Progress > Resolved) */}
@@ -498,6 +502,8 @@ export default function TicketDetailModal({
                     : []
                 }
               />
+
+              <ContractInfoCard contract={currentTicket.contract} variant="staff" />
 
               {/* Unit test & screen-reader compatibility element */}
               <div className="sr-only">

@@ -39,7 +39,6 @@ class SystemSecurityAlertsFeatureTest extends TestCase
                 $table->id();
                 $table->string('name');
                 $table->string('code')->unique();
-                $table->string('region')->nullable();
                 $table->text('address')->nullable();
                 $table->boolean('is_active')->default(true);
                 $table->timestamps();

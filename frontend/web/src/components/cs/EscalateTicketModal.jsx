@@ -17,8 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import { getEligibleEmployees } from '@/services/ticketService';
-import { getAssigneeDepartments, getEscalationManagers } from '@/utils/escalationManagers';
+import EscalationChainPreview, { useEscalationPreview, firstStepRecipients } from '@/components/cs/EscalationChainPreview';
 
 /**
  * Categorize ticket into Service, IT, or Others
@@ -60,9 +59,9 @@ export const resolveCategoryType = (categoryName = '', departmentName = '') => {
 
 /**
  * TS032: Escalation Modal
- * Escalation goes to the manager of each assigned employee's department, not to a
- * category based target. Two assignees from IT and Service escalate to both managers.
- * The ticket-service resolves and notifies the real recipients; this modal previews them.
+ * Escalation goes to the team lead of each assigned employee's department (an IT and a Service
+ * assignee reach both team leads); with no team lead it goes straight to the branch admin.
+ * The recipients shown come from ticket-service, the same rules it uses when escalating.
  */
 export default function EscalateTicketModal({
   isOpen,
@@ -71,52 +70,22 @@ export default function EscalateTicketModal({
   employees = [],
   onConfirmEscalate,
   isEscalating = false,
+  error = '',
 }) {
   useLockBodyScroll(isOpen);
 
   const [escalationReason, setEscalationReason] = useState('');
   const [validationError, setValidationError] = useState('');
-  const [departmentManagers, setDepartmentManagers] = useState(null);
-  // Starts loading so no placeholder manager flashes before the real one arrives.
-  const [loadingManagers, setLoadingManagers] = useState(true);
-
   const categoryName = ticket?.category || ticket?.category_name || '';
   const categoryType = useMemo(
     () => resolveCategoryType(categoryName, ticket?.department || ticket?.department_name || ''),
     [categoryName, ticket?.department, ticket?.department_name]
   );
 
-  const assignees = useMemo(() => {
-    if (Array.isArray(ticket?.assigned_employees) && ticket.assigned_employees.length > 0) {
-      return ticket.assigned_employees;
-    }
-    return Array.isArray(ticket?.assigned) ? ticket.assigned : [];
-  }, [ticket?.assigned_employees, ticket?.assigned]);
+  const cleanTicketId = Number(ticket?.ticket_ID) || Number(String(ticket?.id || '').replace(/\D/g, '')) || null;
 
-  const ticketKey = ticket?.ticket_ID || ticket?.id;
-
-  // The configured department managers come with the eligibility payload.
-  useEffect(() => {
-    if (!isOpen || !ticketKey) return undefined;
-    let cancelled = false;
-    // Drop managers from a previously opened ticket so they never show for this one.
-    setDepartmentManagers(null);
-    setLoadingManagers(true);
-    getEligibleEmployees(ticket)
-      .then((data) => { if (!cancelled) setDepartmentManagers(data?.department_managers || null); })
-      .catch(() => { if (!cancelled) setDepartmentManagers(null); })
-      .finally(() => { if (!cancelled) setLoadingManagers(false); });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, ticketKey]);
-
-  // While the configured managers load, no directory guess is used: rows show a skeleton instead.
-  const escalationTargets = useMemo(
-    () => (loadingManagers
-      ? getAssigneeDepartments(assignees, employees).map((department) => ({ department, manager: null }))
-      : getEscalationManagers(assignees, departmentManagers, employees)),
-    [assignees, departmentManagers, employees, loadingManagers]
-  );
+  // Same rules the server uses when escalating: team leads first, or the branch admin when there are none.
+  const { preview, loading: loadingManagers, error: previewError } = useEscalationPreview(cleanTicketId, null, isOpen);
 
   useEffect(() => {
     setEscalationReason('');
@@ -125,13 +94,13 @@ export default function EscalateTicketModal({
 
   if (!isOpen || !ticket) return null;
 
-  const hasAssignees = escalationTargets.length > 0;
-  const recipients = escalationTargets.filter((t) => t.manager).map((t) => t.manager);
+  const recipients = firstStepRecipients(preview);
+  const hasRecipients = recipients.length > 0;
 
   const handleConfirm = async (e) => {
     e.preventDefault();
-    if (!hasAssignees) {
-      setValidationError("Assign the ticket before escalating, so it can go to the assignees' department managers.");
+    if (!hasRecipients) {
+      setValidationError('Nobody can receive this escalation: there is no team lead, branch admin or superadmin for it.');
       return;
     }
     if (!escalationReason.trim()) {
@@ -142,7 +111,7 @@ export default function EscalateTicketModal({
     setValidationError('');
     await onConfirmEscalate({
       managers: recipients,
-      departments: escalationTargets.map((t) => t.department),
+      departments: (preview?.departments || []).map((d) => d.department),
       reason: escalationReason.trim(),
       categoryType,
       categoryName,
@@ -196,65 +165,20 @@ export default function EscalateTicketModal({
               Escalation Routing
             </span>
             <p className="text-xs text-slate-600 leading-relaxed">
-              This ticket escalates to the manager of each assigned employee&apos;s department.
-              Assignees from different departments notify every one of those managers.
+              The ticket goes to the team lead of each assigned employee&apos;s department. With no team lead, it goes
+              straight to the branch admin. A team lead can pass it on to the branch admin later.
             </p>
           </div>
 
-          {!hasAssignees ? (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-3 text-rose-900 shadow-xs">
-              <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-              <div className="text-xs space-y-1">
-                <p className="font-bold text-rose-900">No Assigned Employees</p>
-                <p className="text-rose-700 leading-relaxed">
-                  Escalation goes to the managers of the assigned employees&apos; departments. Assign the ticket first, then escalate.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                  Escalation Recipients
-                </label>
-                <div className="space-y-2" data-testid="escalation-recipients">
-                  {escalationTargets.map(({ department, manager }) => (
-                    <div
-                      key={department}
-                      className="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        {loadingManagers ? (
-                          <Skeleton className="w-9 h-9 rounded-full shrink-0" />
-                        ) : (
-                          <div className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-xs shrink-0 bg-[#252578] text-white">
-                            {manager ? String(manager.name || 'M').charAt(0).toUpperCase() : <Building2 className="w-4 h-4" />}
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          {loadingManagers ? (
-                            <>
-                              <Skeleton className="h-3 w-32 mb-2" />
-                              <Skeleton className="h-3 w-24" />
-                            </>
-                          ) : (
-                            <>
-                              <p className="text-xs font-bold text-slate-900 truncate">
-                                {manager?.name || `${department} Department Manager`}
-                              </p>
-                              <p className="text-[11px] text-slate-500 truncate">
-                                Manager • {department}{manager?.email ? ` • ${manager.email}` : ''}
-                              </p>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      <Badge variant="outline" className="text-[10px] shrink-0">{department}</Badge>
-                    </div>
-                  ))}
-                </div>
-              </div>
+          <div className="space-y-2" data-testid="escalation-recipients">
+            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+              Escalation Recipients
+            </label>
+            <EscalationChainPreview preview={preview} loading={loadingManagers} error={previewError} />
+          </div>
 
+          {hasRecipients && (
+            <>
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label htmlFor="escalation-reason" className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
@@ -278,11 +202,11 @@ export default function EscalateTicketModal({
             </>
           )}
 
-          {/* Validation Error Banner */}
-          {validationError && (
+          {/* Validation / Server Error Banner */}
+          {(error || validationError) && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{validationError}</span>
+              <span>{error || validationError}</span>
             </div>
           )}
 
@@ -290,7 +214,7 @@ export default function EscalateTicketModal({
           <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 flex items-start gap-2.5 text-xs text-blue-900">
             <Clock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              Upon confirmation, the ticket moves to <strong>Escalated</strong> and each manager listed above is notified. The assigned employees keep the ticket.
+              Upon confirmation, the ticket moves to <strong>Escalated</strong> and everyone in the first step above is notified. The assigned employees keep the ticket.
             </p>
           </div>
 
@@ -307,7 +231,7 @@ export default function EscalateTicketModal({
             </Button>
             <Button
               type="submit"
-              disabled={isEscalating || !hasAssignees || loadingManagers}
+              disabled={isEscalating || !hasRecipients || loadingManagers}
               className="bg-[#252578] hover:bg-[#1e1e60] text-white px-5 flex items-center gap-1.5"
             >
               {isEscalating ? (

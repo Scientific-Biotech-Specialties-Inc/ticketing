@@ -20,6 +20,7 @@ export function MetricCard({
   variant = "default",
   showTooltip = true,
   wrapValue = false,
+  wrapSubtitle = false,
 }) {
   if (loading) {
     return (
@@ -142,7 +143,7 @@ export function MetricCard({
             </span>
           )}
           {subtitle && (
-            <p className="text-[10px] sm:text-xs text-muted-slate truncate">{subtitle}</p>
+            <p className={cn("text-[10px] sm:text-xs text-muted-slate", wrapSubtitle ? "leading-snug" : "truncate")}>{subtitle}</p>
           )}
         </div>
       )}

@@ -35,7 +35,7 @@ class SuperAdminAuditLogFilterTest extends TestCase
         foreach ([911 => 'alpha', 912 => 'beta'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
                 'slug' => "branch-{$slug}-{$id}", 'name' => "Branch {$slug}", 'code' => strtoupper(substr($slug, 0, 3)),
-                'region' => 'Test', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
+                'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }
         DB::table('problem_categories')->updateOrInsert(['problem_category_ID' => 1], ['category_name' => 'Hardware', 'created_at' => now(), 'updated_at' => now()]);

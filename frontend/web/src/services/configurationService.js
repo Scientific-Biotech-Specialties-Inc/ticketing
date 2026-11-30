@@ -78,7 +78,7 @@ async function getServiceEncryptionKey() {
 
 /**
  * Fetch the current email delivery configuration.
- * Returns { is_configured: boolean, data: { provider, api_key: 're_•••••••••', from_name, from_email, last_tested } | null }
+ * Returns { is_configured: boolean, data: { provider, api_key: 'xkeysib-•••••••••', from_name, from_email, last_tested } | null }
  */
 export async function getEmailConfiguration() {
   const response = await configClient.get('/email');
@@ -149,7 +149,7 @@ export async function removeEmailConfiguration() {
 }
 
 /**
- * Dispatches a test verification email via Resend.
+ * Dispatches a test verification email via Brevo.
  */
 export async function sendTestEmail({ recipientEmail, apiKey, fromName, fromEmail }) {
   const headers = {};
@@ -517,6 +517,26 @@ export async function updateWindowConfiguration(payload) {
 }
 
 /**
+ * Automatic step up of an escalation from the team lead to the branch admin:
+ * { enabled, reminder_percent, priorities: { [priority_ID]: { minutes, clock } },
+ *   fallback: { minutes, clock }, branches: { [branch_id]: { enabled, priorities } } }.
+ */
+export async function getEscalationStepUpConfig() {
+  const response = await configClient.get('/ticket-configurations/escalation_step_up');
+  return response.data?.value ?? response.data;
+}
+
+export async function saveEscalationStepUpConfig(value) {
+  const response = await configClient.put('/ticket-configurations/escalation_step_up', value);
+  return response.data?.value ?? response.data;
+}
+
+export async function resetEscalationStepUpConfig() {
+  const response = await configClient.post('/ticket-configurations/escalation_step_up/reset');
+  return response.data?.value ?? response.data;
+}
+
+/**
  * Reset ticket lifecycle window configurations to system defaults.
  */
 export async function resetWindowConfiguration() {
@@ -609,7 +629,26 @@ export async function resetLogLevel() {
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch SLA business hours: { enabled, timezone, startTime, endTime, workingDays }.
+ * Default Philippine regular and special non-working holidays for SLA business hours.
+ */
+export const DEFAULT_PH_HOLIDAYS = [
+  { date: '2026-01-01', name: "New Year's Day", recurring: true, enabled: true },
+  { date: '2026-04-09', name: 'Araw ng Kagitingan (Day of Valor)', recurring: true, enabled: true },
+  { date: '2026-05-01', name: 'Labor Day', recurring: true, enabled: true },
+  { date: '2026-06-12', name: 'Independence Day', recurring: true, enabled: true },
+  { date: '2026-08-21', name: 'Ninoy Aquino Day', recurring: true, enabled: true },
+  { date: '2026-08-31', name: 'National Heroes Day', recurring: false, enabled: true },
+  { date: '2026-11-01', name: "All Saints' Day", recurring: true, enabled: true },
+  { date: '2026-11-30', name: 'Bonifacio Day', recurring: true, enabled: true },
+  { date: '2026-12-08', name: 'Feast of the Immaculate Conception', recurring: true, enabled: true },
+  { date: '2026-12-24', name: 'Christmas Eve', recurring: true, enabled: true },
+  { date: '2026-12-25', name: 'Christmas Day', recurring: true, enabled: true },
+  { date: '2026-12-30', name: 'Rizal Day', recurring: true, enabled: true },
+  { date: '2026-12-31', name: 'Last Day of the Year', recurring: true, enabled: true },
+];
+
+/**
+ * Fetch SLA business hours: { enabled, timezone, startTime, endTime, workingDays, holidays }.
  * workingDays uses ISO numbering (1 = Monday ... 7 = Sunday).
  */
 export async function getBusinessHoursConfig() {

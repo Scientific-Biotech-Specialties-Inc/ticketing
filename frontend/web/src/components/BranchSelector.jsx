@@ -99,13 +99,12 @@ export default function BranchSelector({
   if (variant === 'inline') {
     const branchDisplayName = selectedBranch?.name || activeBranch.name || '';
     const showBranchLabel = !branchDisplayName.toLowerCase().includes('branch');
-    const branchRegion = selectedBranch?.region || activeBranch.region || '';
 
     if (!isSuperAdminUser) {
       return (
         <div
           className={`inline-flex items-center gap-2 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3 py-1.5 text-xs text-[#252578] font-semibold shadow-2xs ${className}`}
-          title={`Assigned Facility: ${branchDisplayName}${branchRegion ? ` (${branchRegion})` : ''}`}
+          title={`Assigned Facility: ${branchDisplayName}`}
         >
           <Building2 size={14} className="text-[#2E85D8] shrink-0" />
           <span className="text-slate-500 font-medium text-[11px]">Facility:</span>
@@ -131,7 +130,7 @@ export default function BranchSelector({
               ? 'border-[#2E85D8] ring-2 ring-[#2E85D8]/20 text-[#1E293B]'
               : 'border-slate-200 text-[#1E293B] hover:border-slate-300'
           }`}
-          title={`Active Branch: ${branchDisplayName}${branchRegion ? ` (${branchRegion})` : ''}`}
+          title={`Active Branch: ${branchDisplayName}`}
         >
           <Building2 size={14} className={isOpen ? 'text-[#2E85D8] shrink-0' : 'text-slate-600 shrink-0'} />
           {showBranchLabel && <span className="text-slate-400 font-normal">Branch:</span>}
@@ -247,11 +246,6 @@ export default function BranchSelector({
               </div>
               <h4 className="text-sm font-bold text-gray-900">
                 {activeBranch.name}
-                {activeBranch.region && (
-                  <span className="ml-2 text-xs font-normal text-gray-500">
-                    ({activeBranch.region})
-                  </span>
-                )}
               </h4>
             </div>
           </div>
@@ -465,11 +459,6 @@ export default function BranchSelector({
                             isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
                           }`}>
                             {branch.code}
-                          </span>
-                        )}
-                        {branch.region && (
-                          <span className={`text-[10px] ${isSelected ? 'text-white/80' : 'text-slate-400'}`}>
-                            ({branch.region})
                           </span>
                         )}
                       </div>

@@ -168,6 +168,7 @@ class TicketReminderTest extends TestCase
             'role' => 'customer service',
             'department' => 'Customer Service',
             'is_active' => 1,
+            'is_ticketing_employee' => 1,
             'password_hash' => 'hash',
         ]);
 
@@ -178,6 +179,7 @@ class TicketReminderTest extends TestCase
             'role' => 'service engineer',
             'department' => 'Biomedical Engineering',
             'is_active' => 1,
+            'is_ticketing_employee' => 1,
             'password_hash' => 'hash',
         ]);
 
@@ -321,6 +323,7 @@ class TicketReminderTest extends TestCase
             'role' => 'customer service',
             'department' => 'Customer Service',
             'is_active' => 1,
+            'is_ticketing_employee' => 1,
             'password_hash' => 'secret',
         ]);
         $csDashUser = Employee::where('emp_id', $csDashEmpId)->first();

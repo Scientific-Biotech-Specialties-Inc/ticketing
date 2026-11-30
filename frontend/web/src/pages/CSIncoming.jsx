@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, RotateCcw, Loader2, AlertTriangle, Clock, CheckCircle2, PauseCircle, ArrowUpDown } from 'lucide-react';
 import Pagination from '@/components/Pagination';
@@ -11,10 +12,12 @@ import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { ticketBroadcast } from '@/services/ticketBroadcast';
+import { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 import {
   getCSQueuePage,
   getAssignableEmployees,
@@ -27,6 +30,7 @@ import {
   updateTicket,
   getCSFilterOptions,
   closeTicket,
+  cancelTicket,
   CS_TICKET_REFRESH_EVENT,
 } from '@/services/ticketService';
 import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
@@ -79,7 +83,8 @@ const buildTicketSearchString = (t) => {
     getDisplayStatus(t) === 'Reopen' ? 'Reopened' : (getDisplayStatus(t) || '')
   );
   const reassignmentBadge = t.reassignmentRequested ? 'pending reassignment' : '';
-  const statusStr = `${rawStatus} ${displayStatus} ${reassignmentBadge}`;
+  const customStatusName = t.custom_status?.name ? String(t.custom_status.name) : '';
+  const statusStr = `${rawStatus} ${displayStatus} ${customStatusName} ${reassignmentBadge}`;
   const dept = String(t.department || '');
   const equip = String(t.equipment || t.machine_name || '');
   const facility = String(t.facility || '');
@@ -458,7 +463,7 @@ export default function CSIncoming() {
       } else if (numericTarget) {
         // The list is paged on the server, so the ticket may be on another page.
         window.history.replaceState({}, document.title);
-        getTicketDetails(numericTarget)
+        getTicketDetails(numericTarget, { forceRefresh: true })
           .then((details) => {
             if (details) setModal({ mode: assignId ? 'assign' : 'summary', ticket: { ...details, ticket_ID: details.ticket_ID ?? numericTarget } });
           })
@@ -579,7 +584,7 @@ export default function CSIncoming() {
       setModalLoading(true);
       try {
         const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
-        const details = await getTicketDetails(ticketId);
+        const details = await getTicketDetails(ticketId, { forceRefresh: true });
         setModal({
           mode: 'assign',
           ticket: {
@@ -600,7 +605,7 @@ export default function CSIncoming() {
       setModalLoading(true);
       try {
         const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
-        const details = await getTicketDetails(ticketId);
+        const details = await getTicketDetails(ticketId, { forceRefresh: true });
         setModal({ mode: 'summary', ticket: details });
       } catch (err) {
         console.warn('Failed to load full ticket details, fallback to list item:', err);
@@ -697,7 +702,7 @@ export default function CSIncoming() {
       if (action === 'approve') {
         try {
           const numericId = Number(String(ticketId).replace(/\D/g, ''));
-          const details = await getTicketDetails(numericId);
+          const details = await getTicketDetails(numericId, { forceRefresh: true });
           if (details) {
             setModal({ mode: 'assign', ticket: { ...(ticket || {}), ...details, ticket_ID: details.ticket_ID ?? numericId } });
           }
@@ -719,6 +724,16 @@ export default function CSIncoming() {
     loadLiveData({ forceRefresh: true, source: 'poll' });
     setModal(null);
     setCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was resolved.`);
+    setTimeout(() => setCloseNotice(''), 5000);
+  };
+
+  const handleCancelTicket = async (ticket, reason) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+    await cancelTicket(ticketId, reason);
+    setTickets((prev) => prev.filter((t) => (t.ticket_ID || t.id) !== (ticket.ticket_ID || ticket.id)));
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    setModal(null);
+    setCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was cancelled.`);
     setTimeout(() => setCloseNotice(''), 5000);
   };
 
@@ -983,21 +998,26 @@ export default function CSIncoming() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="font-medium text-foreground max-w-[18rem] truncate">
-                      {t.title}
+                    <TableCell className="font-medium text-foreground max-w-[18rem]">
+                      <div className="flex flex-col gap-1">
+                        <span className="truncate">{t.title}</span>
+                        <ExpiredAtOpenBadge ticket={t} />
+                      </div>
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority || 'Medium')}>
-                        {t.priority || 'Medium'}
-                      </Badge>
+                      <PriorityBadge priority={t.priority || 'Medium'} color={t.priority_color} />
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {t.category}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(getDisplayStatus(t))}>
-                        {getDisplayStatus(t) === 'Reopen' ? 'Reopened' : getDisplayStatus(t)}
-                      </Badge>
+                      {t.custom_status ? (
+                        <TicketStatusBadge ticket={t} />
+                      ) : (
+                        <Badge variant={getStatusBadgeVariant(getDisplayStatus(t))}>
+                          {getDisplayStatus(t) === 'Reopen' ? 'Reopened' : getDisplayStatus(t)}
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell>
                       <SlaStatusBadge ticket={t} showDueDate={false} />
@@ -1106,6 +1126,20 @@ export default function CSIncoming() {
           onClose={() => setModal(null)}
           onSave={handleSave}
           onCloseTicket={handleCloseWithoutAssigning}
+          onCancelTicket={handleCancelTicket}
+          onEscalated={(escalatedTicket, meta) => {
+            const targetId = escalatedTicket.ticket_ID || Number(String(escalatedTicket.id || '').replace(/\D/g, ''));
+            setTickets((prev) =>
+              prev.map((t) => {
+                const rowId = t.ticket_ID || Number(String(t.id || '').replace(/\D/g, ''));
+                return rowId === targetId ? { ...t, ...escalatedTicket, status: 'Escalated' } : t;
+              })
+            );
+            loadLiveData({ forceRefresh: true, source: 'poll' });
+            setModal(null);
+            setCloseNotice(`Ticket ${escalatedTicket.ticket_number || escalatedTicket.id} escalated to ${meta?.recipientText || 'the team lead'}.`);
+            setTimeout(() => setCloseNotice(''), 5000);
+          }}
         />
       )}
     </div>

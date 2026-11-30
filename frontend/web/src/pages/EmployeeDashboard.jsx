@@ -40,6 +40,7 @@ import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import { DashboardHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
@@ -678,9 +679,7 @@ export default function EmployeeDashboard() {
                               <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>{holdRequestDisplayStatus(t)}</Badge>
                             </TableCell>
                             <TableCell>
-                              <Badge variant={t.priority === 'Critical' ? 'destructive' : t.priority === 'High' ? 'warning' : 'secondary'}>
-                                {t.priority}
-                              </Badge>
+                              <PriorityBadge priority={t.priority} color={t.priority_color} />
                             </TableCell>
                           </TableRow>
                         ))

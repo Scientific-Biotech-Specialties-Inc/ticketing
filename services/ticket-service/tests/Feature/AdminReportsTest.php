@@ -57,7 +57,6 @@ class AdminReportsTest extends TestCase
                 'slug' => 'test-branch-901',
                 'name' => 'Test Branch 901',
                 'code' => 'TB901',
-                'region' => 'Region Test',
                 'is_active' => 1,
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -70,7 +69,6 @@ class AdminReportsTest extends TestCase
                 'slug' => 'other-branch-902',
                 'name' => 'Other Branch 902',
                 'code' => 'OB902',
-                'region' => 'Region Other',
                 'is_active' => 1,
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -851,5 +849,31 @@ class AdminReportsTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+    }
+
+    public function test_branch_performance_report_and_ticket_volume_branch_breakdown(): void
+    {
+        Cache::flush();
+
+        $res = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/admin/reports?report_type=branch_performance&branch_id=all&force_refresh=true')
+            ->assertOk();
+
+        $res->assertJsonPath('status', 'success');
+        $res->assertJsonPath('report_type', 'branch_performance');
+        $this->assertContains('Branch', $res->json('headers'));
+        $this->assertContains('SLA Compliance (%)', $res->json('headers'));
+        $this->assertIsArray($res->json('summary'));
+        $this->assertArrayHasKey('total_branches', $res->json('summary'));
+        $this->assertArrayHasKey('open_tickets', $res->json('summary'));
+        $this->assertArrayHasKey('unassigned_tickets', $res->json('summary'));
+
+        $vol = $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/admin/reports?report_type=ticket_volume&branch_id=all&force_refresh=true')
+            ->assertOk();
+
+        $this->assertIsArray($vol->json('branch_breakdown'));
+        $this->assertArrayHasKey('open_tickets', $vol->json('summary'));
+        $this->assertArrayHasKey('unassigned_tickets', $vol->json('summary'));
     }
 }

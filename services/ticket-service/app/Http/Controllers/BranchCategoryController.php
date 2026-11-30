@@ -36,15 +36,8 @@ class BranchCategoryController extends Controller
         $branches = DB::table('branches')
             ->where('is_active', true)
             ->orderBy('id')
-            ->get(['slug as id', 'name', 'code', 'region'])
+            ->get(['slug as id', 'name', 'code'])
             ->toArray();
-
-        array_unshift($branches, (object) [
-            'id' => 'system',
-            'name' => 'System-wide (Global)',
-            'code' => 'SYS',
-            'region' => 'All Regions',
-        ]);
 
         return response()->json(['branches' => $branches]);
     }
@@ -66,8 +59,9 @@ class BranchCategoryController extends Controller
 
         $data = $request->validate([
             'category_name' => ['required', 'string', 'min:1', 'max:100', 'regex:/^[\pL\pN\s\-_.\/()&]+$/u'],
-            'description' => ['nullable', 'string', 'max:255'],
             'is_active' => ['nullable', 'boolean'],
+            'branch_ids' => ['sometimes', 'nullable', 'array'],
+            'branch_ids.*' => ['string', 'max:64'],
         ]);
 
         return $this->guard(function () use ($request, $branchId, $data) {
@@ -89,8 +83,9 @@ class BranchCategoryController extends Controller
 
         $data = $request->validate([
             'category_name' => ['sometimes', 'required', 'string', 'min:1', 'max:100', 'regex:/^[\pL\pN\s\-_.\/()&]+$/u'],
-            'description' => ['nullable', 'string', 'max:255'],
             'is_active' => ['nullable', 'boolean'],
+            'branch_ids' => ['sometimes', 'nullable', 'array'],
+            'branch_ids.*' => ['string', 'max:64'],
         ]);
 
         return $this->guard(function () use ($request, $branchId, $id, $data) {

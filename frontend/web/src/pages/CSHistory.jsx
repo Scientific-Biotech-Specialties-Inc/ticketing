@@ -11,6 +11,7 @@ import { formatDisplayDate, parseUTCDate } from '@/utils/dateUtils';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
@@ -399,17 +400,7 @@ export default function CSHistory({ roleContext = 'cs' }) {
                   </TableCell>
                   <TableCell className="text-muted-foreground">{t.category}</TableCell>
                   <TableCell>
-                    <Badge
-                      variant={
-                        t.priority?.toLowerCase() === 'critical'
-                          ? 'destructive'
-                          : t.priority?.toLowerCase() === 'high'
-                          ? 'warning'
-                          : 'secondary'
-                      }
-                    >
-                      {t.priority}
-                    </Badge>
+                    <PriorityBadge priority={t.priority} color={t.priority_color} />
                   </TableCell>
                   <TableCell>
                     <Badge variant={getStatusBadgeVariant(getDisplayStatus(t))}>

@@ -15,6 +15,9 @@ class AppServiceProvider extends ServiceProvider
             \App\Repositories\SLARepositoryInterface::class,
             \App\Repositories\SLARepository::class
         );
+
+        // One instance per request or queued job, so its lookup memo never outlives the caller.
+        $this->app->scoped(\App\Services\HospitalScope::class);
     }
 
     /**

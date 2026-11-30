@@ -431,6 +431,9 @@ class AuthController extends Controller
         if (!$client && !$employee) {
             return response()->json(['message' => 'Client not found'], 401);
         }
+        if ($client && \App\Services\AuthService::isDeactivated($client)) {
+            return response()->json(['message' => 'Invalid or expired refresh token'], 401);
+        }
 
         $user = $client ?: $employee;
 

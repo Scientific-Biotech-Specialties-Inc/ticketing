@@ -1,12 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render as rtlRender, screen, fireEvent, waitFor } from '@testing-library/react';
-import { AssignModal } from './CSModals';
 import { MemoryRouter } from 'react-router-dom';
-
-// AssignModal uses useNavigate (Message button), so it must render inside a router.
-const render = (ui, options) => rtlRender(ui, { wrapper: MemoryRouter, ...options });
+import { AssignModal, TicketSummary } from './CSModals';
 import * as ticketService from '@/services/ticketService';
+import { chooseMoreAction } from './assignModalTestUtils';
+
+const render = (ui, options) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>, options);
 
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({
@@ -126,8 +126,17 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     expect(screen.queryByText(/Ineligible/i)).not.toBeInTheDocument();
   });
 
-  it('displays Department Managers with contact information on the Managers tab', async () => {
+  it('displays the escalation chain (team leads, then branch admin) when employees are selected', async () => {
     vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    const previewSpy = vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
+      has_branch_admin: true,
+    });
 
     render(
       <AssignModal
@@ -141,13 +150,17 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Department Managers')).toBeInTheDocument();
+      expect(screen.getAllByText('Juan Dela Cruz').length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByText('Department Managers'));
+    // Select Juan Dela Cruz (Service) so Service escalation manager is displayed
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
 
-    expect(screen.getAllByText('Reymie Gonzaga').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Ejay Detera').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByText(/Escalation Chain/i));
+
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    expect(screen.getByText('branchadmin@example.com')).toBeInTheDocument();
+    expect(previewSpy).toHaveBeenCalled();
   });
 
   it('distinguishes empty state with escalation guidance when no eligible candidates exist', async () => {
@@ -209,6 +222,13 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
 
   it('recalculates eligibility when ticket category changes', async () => {
     const fetchSpy = vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getTicketFormOptions').mockResolvedValue({
+      problem_categories: [
+        { problem_category_ID: 1, category_name: 'Software', branch_ids: [] },
+        { problem_category_ID: 2, category_name: 'Service', branch_ids: [] },
+      ],
+      ticket_priorities: [],
+    });
 
     render(
       <AssignModal
@@ -225,15 +245,296 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
+    await screen.findByRole('option', { name: 'Software' });
     const categorySelect = screen.getByDisplayValue('Biomedical Equipment');
-    fireEvent.change(categorySelect, { target: { value: 'IT' } });
+    fireEvent.change(categorySelect, { target: { value: 'Software' } });
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          category: 'IT',
+          category: 'Software',
         })
       );
     });
+    // One request per category change, not two.
+    expect(fetchSpy.mock.calls.filter(([arg]) => arg?.category === 'Software')).toHaveLength(1);
+  });
+
+  it('offers branch limited categories only on tickets of that branch', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getTicketFormOptions').mockResolvedValue({
+      problem_categories: [
+        { problem_category_ID: 1, category_name: 'Software', branch_ids: [] },
+        { problem_category_ID: 5, category_name: 'Network', branch_ids: ['sbsi-makati-branch'] },
+        { problem_category_ID: 6, category_name: 'Hardware', branch_ids: ['sbsi-isabela-branch'] },
+      ],
+      ticket_priorities: [],
+    });
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, branch_id: 'sbsi-makati-branch' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await screen.findByRole('option', { name: 'Network' });
+    const categorySelect = screen.getByDisplayValue('Biomedical Equipment');
+    const offered = Array.from(categorySelect.querySelectorAll('option')).map((o) => o.textContent);
+    expect(offered).toContain('Network');
+    expect(offered).toContain('Software');
+    expect(offered).not.toContain('Hardware');
+    expect(offered).not.toContain('IT');
+  });
+
+  it('excludes team leads and department managers from Eligible Staff when CS assigns in Members mode', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue({
+      ...mockEligibleData,
+      eligible_count: 3,
+      eligible_employees: [
+        ...mockEligibleData.eligible_employees,
+        {
+          id: 70,
+          name: 'Reymie Gonzaga',
+          department: 'Service',
+          branch: 'Main Branch',
+          position_level: 'Manager',
+          role: 'Service Manager',
+          technical_role: 'Service Manager',
+          is_active: true,
+        },
+        {
+          id: 71,
+          name: 'Alex Lead',
+          department: 'Service',
+          branch: 'Main Branch',
+          position_level: 'Lead',
+          role: 'Team Lead',
+          technical_role: 'Team Lead',
+          is_active: true,
+        },
+      ],
+    });
+
+    render(
+      <AssignModal
+        ticket={mockTicket}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Eligible Staff (1)')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Juan Dela Cruz')).toBeInTheDocument();
+    expect(screen.queryByText('Reymie Gonzaga')).not.toBeInTheDocument();
+    expect(screen.queryByText('Alex Lead')).not.toBeInTheDocument();
+  });
+
+  it('previews the escalation chain for the scoped department before any employee is selected', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    const previewSpy = vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
+      has_branch_admin: true,
+    });
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, department: 'Service' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Juan Dela Cruz').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByText(/Escalation Chain/i));
+
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    expect(screen.getByText('branchadmin@example.com')).toBeInTheDocument();
+    expect(previewSpy).toHaveBeenCalledWith(101, undefined, { department: 'Service' });
+  });
+
+  it('lets CS escalate a Pending Assignment ticket to the team lead from AssignModal', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
+      has_branch_admin: true,
+    });
+    const updateSpy = vi.spyOn(ticketService, 'updateTicket').mockResolvedValue({ status: 'success' });
+    const noteSpy = vi.spyOn(ticketService, 'addInternalNote').mockResolvedValue({});
+    const onClose = vi.fn();
+    const onEscalated = vi.fn();
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', assigned: [10], department: 'Service' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={onClose}
+        onSave={vi.fn()}
+        onEscalated={onEscalated}
+      />
+    );
+
+    await screen.findByTestId('assign-more-actions');
+    await chooseMoreAction('assign-escalate');
+
+    expect(await screen.findByRole('heading', { name: 'Escalate Ticket' })).toBeInTheDocument();
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
+      target: { value: 'Assigned technician has not accepted within SLA window.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Escalation' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        ticketId: 101,
+        statusId: 5,
+        escalation_reason: 'Assigned technician has not accepted within SLA window.',
+        assignedByEmail: 'cs@sbsi.com.ph',
+      });
+    });
+    expect(noteSpy).toHaveBeenCalled();
+    await waitFor(() => expect(onEscalated).toHaveBeenCalled());
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it('displays backend error inside EscalateTicketModal when escalating from AssignModal fails', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [],
+    });
+    vi.spyOn(ticketService, 'updateTicket').mockRejectedValue({
+      response: { data: { message: 'Transition not allowed.' } },
+    });
+    const onClose = vi.fn();
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', assigned: [10] }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={onClose}
+        onSave={vi.fn()}
+      />
+    );
+
+    await screen.findByTestId('assign-more-actions');
+    await chooseMoreAction('assign-escalate');
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
+      target: { value: 'Needs immediate lead intervention.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Escalation' }));
+
+    expect(await screen.findByText('Transition not allowed.')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('hides Escalate in AssignModal when already escalated or locked to a manager department', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+
+    const { rerender } = render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', sla_breached: true }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(ticketService.getEligibleEmployees).toHaveBeenCalled());
+    expect(screen.queryByTestId('assign-more-actions')).not.toBeInTheDocument();
+    expect(screen.getByTestId('assign-escalated-badge')).toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <AssignModal
+          ticket={{ ...mockTicket, status: 'Pending Assignment' }}
+          employees={[]}
+          departments={mockDepartments}
+          priorityOptions={mockPriorityOptions}
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+          lockedDepartment="Service"
+        />
+      </MemoryRouter>
+    );
+    expect(screen.queryByTestId('assign-more-actions')).not.toBeInTheDocument();
+  });
+
+  it('reflects equipment category in TicketSummary and dynamic categories in AssignModal', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getTicketFormOptions').mockResolvedValue({
+      problem_categories: [
+        { problem_category_ID: 1, category_name: 'Service' },
+        { problem_category_ID: 2, category_name: 'IT' },
+        { problem_category_ID: 7, category_name: 'Hiloo' },
+      ],
+      ticket_priorities: [],
+    });
+    vi.spyOn(ticketService, 'getInternalNotes').mockResolvedValue([]);
+
+    render(
+      <TicketSummary
+        ticket={{ ...mockTicket, equipment: 'Analyzer - SN-1', equipment_category: 'Hiloo' }}
+        employees={[]}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Equipment Category')).toBeInTheDocument();
+    expect(screen.getByText('Hiloo')).toBeInTheDocument();
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, equipment_category: 'Hiloo' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Hiloo' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Hiloo', { selector: 'strong' })).toBeInTheDocument();
   });
 });

@@ -44,6 +44,12 @@ class EmployeeReassignmentService
             return $blocked;
         }
 
+        // Super Admin can cap how many times one employee asks to be taken off the same ticket.
+        $limitBlocked = app(ReassignmentRequestLimit::class)->blockedResponse($ticketId, $empId);
+        if ($limitBlocked !== null) {
+            return $limitBlocked;
+        }
+
         DB::transaction(function () use ($ticketId, $empId, $reason) {
             DB::table('reassignment_requests')
                 ->where('ticket_id', $ticketId)
@@ -265,6 +271,7 @@ class EmployeeReassignmentService
                         ->value('ticket_status_ID') ?? 2;
                     $updateData['assigned_to'] = $newEmpId;
                     $updateData['ticket_status_ID'] = $inProgressId;
+                    $updateData['custom_status_id'] = null;
                     $updateData['in_progress_owner'] = 'employee';
                 } else {
                     $inProgressId = DB::table('ticket_statuses')
@@ -272,6 +279,7 @@ class EmployeeReassignmentService
                         ->value('ticket_status_ID') ?? 2;
                     $updateData['assigned_to'] = null;
                     $updateData['ticket_status_ID'] = $inProgressId;
+                    $updateData['custom_status_id'] = null;
                     $updateData['in_progress_owner'] = 'cs';
                 }
 
@@ -353,6 +361,8 @@ class EmployeeReassignmentService
                     ->update([
                         'assigned_to' => $targetEmpId,
                         'ticket_status_ID' => $inProgressId,
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
                         'in_progress_owner' => 'employee',
                         'updated_at' => now(),
                     ]);
@@ -601,7 +611,7 @@ class EmployeeReassignmentService
             );
 
         $role = strtolower(trim((string) ($user->role ?? '')));
-        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
+        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'cs_manager', 'cs manager', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
         if (!$isCS) {
             $query->where('rr.employee_id', $user->emp_id);
         } elseif (in_array($role, ['customer service', 'customer support', 'cs'], true)) {

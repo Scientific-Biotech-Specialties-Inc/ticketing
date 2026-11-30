@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Building2,
   Phone,
@@ -20,9 +21,11 @@ import {
   ShieldCheck,
   MapPin,
   Lock,
+  Database,
 } from 'lucide-react';
 import NotificationModal from '@/components/NotificationModal';
 import BranchSelector from '@/components/BranchSelector';
+import EtlPipelinePanel from '@/components/superadmin/EtlPipelinePanel';
 import { useBranch } from '@/context/BranchContext';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -112,8 +115,19 @@ const isValidUrl = (url) => {
 export default function SuperAdminSettings() {
   const { selectedBranch } = useBranch();
 
-  // Navigation tabs (reusing group-pill styling pattern)
-  const [activeTab, setActiveTab] = useState('all');
+  // Navigation tabs (reusing group-pill styling pattern). ?tab= opens a tab directly, e.g. ?tab=data from the
+  // overview's "Sync failed · View details" link.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTabState] = useState(() => searchParams.get('tab') || 'all');
+  const setActiveTab = (tab) => {
+    setActiveTabState(tab);
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (tab === 'all') next.delete('tab');
+      else next.set('tab', tab);
+      return next;
+    }, { replace: true });
+  };
 
   // 1. Company Information State (branch-scoped dictionary: { [branchId]: { address, contactNumber, contactEmail, socialLinks } })
   const [branchCompanyInfo, setBranchCompanyInfo] = useState(INITIAL_BRANCH_COMPANY_INFO);
@@ -490,6 +504,7 @@ export default function SuperAdminSettings() {
     { id: 'company', label: 'Company Information', icon: <Building2 size={14} /> },
     { id: 'status', label: 'System Status', icon: <Activity size={14} /> },
     { id: 'logs', label: 'Log Level', icon: <Terminal size={14} /> },
+    { id: 'data', label: 'Data & Integrations', icon: <Database size={14} /> },
   ];
 
 
@@ -1120,7 +1135,8 @@ export default function SuperAdminSettings() {
           </section>
         )}
 
-
+        {/* Data & Integrations: ETL pipeline status and manual runs */}
+        {(activeTab === 'all' || activeTab === 'data') && <EtlPipelinePanel />}
       </div>
 
       {/* Global Notification Modal */}

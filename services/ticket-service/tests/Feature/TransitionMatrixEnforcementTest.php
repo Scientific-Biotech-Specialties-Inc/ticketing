@@ -60,6 +60,17 @@ class TransitionMatrixEnforcementTest extends TestCase
         ]);
     }
 
+    private function createInProgressTicket(string $owner): int
+    {
+        $ticketId = $this->createOpenTicket();
+        DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+            'ticket_status_ID' => TicketStateMachine::STATUS_ID_IN_PROGRESS,
+            'in_progress_owner' => $owner,
+        ]);
+
+        return $ticketId;
+    }
+
     private function csUser(): Employee
     {
         $user = new Employee();
@@ -109,6 +120,65 @@ class TransitionMatrixEnforcementTest extends TestCase
         $ticketId = $this->createOpenTicket();
 
         $result = app(TicketService::class)->closeTicket($ticketId, $this->csUser());
+
+        $this->assertSame(422, $result['status']);
+        $this->assertSame('INVALID_TICKET_TRANSITION', $result['data']['code']);
+    }
+
+    public function test_default_matrix_allows_cancelling_a_cs_owned_in_progress_ticket(): void
+    {
+        $this->assertContains('Cancelled', TicketConfigurationService::DEFAULT_TRANSITIONS['In Progress (CS-owned)']['allowed']);
+        $this->assertNotContains('Cancelled', TicketConfigurationService::DEFAULT_TRANSITIONS['In Progress (Employee-owned)']['allowed']);
+    }
+
+    public function test_cs_cancel_requires_a_reason(): void
+    {
+        $this->useMatrix([]);
+        $ticketId = $this->createInProgressTicket(TicketStateMachine::OWNER_CS);
+
+        $result = app(TicketService::class)->cancelTicket($ticketId, $this->csUser(), '  ');
+
+        $this->assertSame(422, $result['status']);
+        $this->assertArrayHasKey('reason', $result['data']['errors']);
+        $this->assertSame(
+            TicketStateMachine::STATUS_ID_IN_PROGRESS,
+            (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_status_ID')
+        );
+    }
+
+    public function test_cs_can_cancel_cs_owned_in_progress_ticket_and_the_reason_is_audited(): void
+    {
+        $this->useMatrix([]);
+        $ticketId = $this->createInProgressTicket(TicketStateMachine::OWNER_CS);
+
+        $result = app(TicketService::class)->cancelTicket($ticketId, $this->csUser(), 'Duplicate ticket');
+
+        $this->assertSame(200, $result['status'], json_encode($result['data']));
+        $this->assertSame(
+            TicketStateMachine::STATUS_ID_CANCELLED,
+            (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_status_ID')
+        );
+        $details = DB::table('ticket_audit_logs')->where('ticket_ID', $ticketId)->where('action_type', 'cancel')->value('details');
+        $this->assertSame('Duplicate ticket', json_decode((string) $details, true)['reason'] ?? null);
+    }
+
+    public function test_employee_owned_in_progress_ticket_cannot_be_cancelled(): void
+    {
+        $this->useMatrix([]);
+        $ticketId = $this->createInProgressTicket(TicketStateMachine::OWNER_EMPLOYEE);
+
+        $result = app(TicketService::class)->cancelTicket($ticketId, $this->csUser(), 'Raised in error');
+
+        $this->assertSame(422, $result['status']);
+        $this->assertSame('INVALID_TICKET_TRANSITION', $result['data']['code']);
+    }
+
+    public function test_cancelling_cs_owned_in_progress_is_rejected_when_matrix_disallows_it(): void
+    {
+        $this->useMatrix(['In Progress (CS-owned)' => ['allowed' => ['Closed'], 'type' => 'editable']]);
+        $ticketId = $this->createInProgressTicket(TicketStateMachine::OWNER_CS);
+
+        $result = app(TicketService::class)->cancelTicket($ticketId, $this->csUser(), 'Raised in error');
 
         $this->assertSame(422, $result['status']);
         $this->assertSame('INVALID_TICKET_TRANSITION', $result['data']['code']);

@@ -8,6 +8,7 @@ import { getMaxOpenTicketsLimit } from '@/data/ticketLimitConfig';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useMaxFileCount from '@/hooks/useMaxFileCount';
+import { CATEGORY_UNAVAILABLE_MESSAGE, filterCategoriesForOptions } from '@/utils/categoryVisibility';
 
 const initialFormData = {
   title: '',
@@ -74,6 +75,7 @@ export default function TicketModal({
   const [touched, setTouched] = useState({});
   const [titleCasingData, setTitleCasingData] = useState(null);
   const [showTitleCasingModal, setShowTitleCasingModal] = useState(false);
+  const [categoryUnavailable, setCategoryUnavailable] = useState(false);
 
   const resolveCurrentUserId = () => {
     const authId = user?.client_ID ?? user?.client_id ?? user?.id ?? user?.emp_id;
@@ -155,6 +157,7 @@ export default function TicketModal({
     setTouched({});
     setTitleCasingData(null);
     setShowTitleCasingModal(false);
+    setCategoryUnavailable(false);
   };
 
   useEffect(() => {
@@ -414,12 +417,28 @@ export default function TicketModal({
       label: `${machine.machine_name} - ${machine.serial_number}`,
     }));
 
-  const categoryOptions = options.category_options?.length
-    ? options.category_options
-    : options.problem_categories.map((category) => ({
-      value: category.problem_category_ID,
-      label: category.category_name,
-    }));
+  // Staff only see categories visible to their branch (no filter for customers).
+  const categoryOptions = filterCategoriesForOptions(
+    options.category_options?.length
+      ? options.category_options
+      : (options.problem_categories || []).map((category) => ({
+        value: category.problem_category_ID,
+        label: category.category_name,
+        branch_ids: category.branch_ids,
+      })),
+    options
+  );
+
+  // A selected category that is not visible for this branch (a stale draft, or a rescope) resets.
+  const selectedCategoryHidden = Boolean(formData.problem_category_ID)
+    && !loadingOptions
+    && categoryOptions.length > 0
+    && !categoryOptions.some((o) => String(o.value) === String(formData.problem_category_ID));
+  useEffect(() => {
+    if (!selectedCategoryHidden) return;
+    setFormData((prev) => ({ ...prev, problem_category_ID: '' }));
+    setCategoryUnavailable(true);
+  }, [selectedCategoryHidden]);
 
   const isFormValid = Boolean(
     titleTrimmed.length >= MIN_TITLE_CHARS &&
@@ -500,7 +519,10 @@ export default function TicketModal({
               <BoundedSelect
                 name="problem_category_ID"
                 value={formData.problem_category_ID}
-                onChange={(val) => setFormData((prev) => ({ ...prev, problem_category_ID: val }))}
+                onChange={(val) => {
+                  setCategoryUnavailable(false);
+                  setFormData((prev) => ({ ...prev, problem_category_ID: val }));
+                }}
                 onBlur={() => touch('category')}
                 options={categoryOptions}
                 placeholder="Select Category"
@@ -508,7 +530,9 @@ export default function TicketModal({
                 hasError={Boolean(touched.category && categoryError)}
                 required
               />
-              {touched.category && categoryError && <p className="mt-1.5 text-xs text-red-500">{categoryError}</p>}
+              {categoryUnavailable
+                ? <p className="mt-1.5 text-xs text-red-500">{CATEGORY_UNAVAILABLE_MESSAGE}</p>
+                : touched.category && categoryError && <p className="mt-1.5 text-xs text-red-500">{categoryError}</p>}
               {departmentFromCategory && formData.problem_category_ID && selectedCategoryTrack && (
                 <p className="mt-1.5 text-xs text-muted-slate" data-testid="derived-department">
                   Routed to the {selectedCategoryTrack === 'it' ? 'IT' : 'Service'} department based on this category.

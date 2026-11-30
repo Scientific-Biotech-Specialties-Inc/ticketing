@@ -53,6 +53,8 @@ class AutoCloseInternalTickets extends Command
                 $now = now();
                 DB::table('tickets')->where('ticket_ID', $ticket->ticket_ID)->update([
                     'ticket_status_ID' => 4,
+                    // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                    'custom_status_id' => null,
                     'closed_at' => $now,
                     'updated_at' => $now,
                 ]);

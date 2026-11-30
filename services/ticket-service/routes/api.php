@@ -78,6 +78,12 @@ Route::middleware('internal.prs')->group(function () {
         ->whereNumber('ticketId');
 });
 
+// ─── CRMS Machine Sync (X-Internal-Secret; never on the customer edge) ───────
+Route::middleware(['internal.secret', 'throttle:120,1'])->prefix('/internal/crms')->group(function () {
+    Route::post('/machines', [\App\Http\Controllers\CrmsMachineSyncController::class, 'store']);
+    Route::get('/branches', [\App\Http\Controllers\CrmsMachineSyncController::class, 'branches']);
+});
+
 Route::middleware('auth.subsystem')->group(function () {
     // ─── Customer Ticket Drafts (spec 0034: verified customer token only) ────
     Route::post('/tickets/draft', [TicketDraftController::class, 'saveDraft']);
@@ -88,6 +94,10 @@ Route::middleware('auth.subsystem')->group(function () {
     // ─── Customer Dashboard (Strictly Token Authenticated) ────────────────────
     Route::get('/customer-dashboard', [TicketDashboardController::class, 'customerDashboard']);
     Route::get('/customer/filter-options', [TicketDashboardController::class, 'customerFilterOptions']);
+
+    // ─── Spec 3.1: CMS equipment sync state (banner) and admin "Sync now" ─────
+    Route::get('/integrations/cms/status', [\App\Http\Controllers\CmsIntegrationController::class, 'status'])->middleware('no-cache');
+    Route::post('/integrations/cms/sync', [\App\Http\Controllers\CmsIntegrationController::class, 'sync'])->middleware(['no-cache', 'throttle:6,1']);
 
     // ─── CS Dashboard & Incoming Queue (Token Authenticated) ──────────────────
     Route::get('/cs-dashboard', [TicketDashboardController::class, 'csDashboard'])->middleware(['no-cache', 'ticketing.employee']);
@@ -150,6 +160,17 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/tickets/escalate-handoff/{conversationId}', [TicketController::class, 'escalateHandoff']);
     Route::get('/tickets/{id}/timeline', [TicketTimelineController::class, 'timeline'])->middleware('no-cache');
     Route::post('/tickets/{ticketId}/manager-reassignment/acknowledge', [\App\Http\Controllers\ManagerReassignmentController::class, 'acknowledge'])->whereNumber('ticketId');
+    Route::get('/tickets/{ticketId}/escalation-preview', [\App\Http\Controllers\EscalationController::class, 'preview'])->whereNumber('ticketId')->middleware('no-cache');
+    // The team lead a ticket was escalated to passes it on to the branch admin.
+    Route::post('/tickets/{ticketId}/escalate-to-branch-admin', [\App\Http\Controllers\EscalationController::class, 'toBranchAdmin'])->whereNumber('ticketId')->middleware('ticketing.employee');
+    // The team lead an escalated ticket went to takes it over and works it themself.
+    Route::post('/tickets/{ticketId}/take-over', [\App\Http\Controllers\EscalationController::class, 'takeOver'])->whereNumber('ticketId')->middleware('ticketing.employee');
+    // The countdown after which a team lead escalation moves to the branch admin on its own.
+    Route::post('/tickets/{ticketId}/escalation/acknowledge', [\App\Http\Controllers\EscalationController::class, 'acknowledge'])->whereNumber('ticketId')->middleware('ticketing.employee');
+    Route::get('/tickets/{ticketId}/escalation-timer', [\App\Http\Controllers\EscalationController::class, 'timer'])->whereNumber('ticketId')->middleware(['ticketing.employee', 'no-cache']);
+    // The branch admin, the last escalation level: their branch's escalations, and sending one back down.
+    Route::get('/admin/escalations', [\App\Http\Controllers\BranchAdminEscalationController::class, 'index'])->middleware('no-cache');
+    Route::post('/tickets/{ticketId}/admin/return', [\App\Http\Controllers\BranchAdminEscalationController::class, 'returnTicket'])->whereNumber('ticketId');
 
     // ─── Staff-Only Internal Notes (TS028) ────────────────────────────────────
     Route::get('/tickets/{ticketId}/internal-notes', [TicketController::class, 'getInternalNotes']);
@@ -180,9 +201,37 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::post('/superadmin/priority', [SuperAdminConfigController::class, 'createSuperAdminPriority']);
     Route::put('/superadmin/priority/{id}', [SuperAdminConfigController::class, 'updateSuperAdminPriority']);
     Route::delete('/superadmin/priority/{id}', [SuperAdminConfigController::class, 'deleteSuperAdminPriority']);
+    Route::get('/superadmin/priority-slas', [SuperAdminConfigController::class, 'getPrioritySlas']);
+    Route::put('/superadmin/priority-slas', [SuperAdminConfigController::class, 'bulkUpdatePrioritySlas']);
+    Route::put('/superadmin/priority-slas/{id}', [SuperAdminConfigController::class, 'updatePrioritySla'])->whereNumber('id');
+    Route::patch('/superadmin/priority-slas/{id}', [SuperAdminConfigController::class, 'updatePrioritySla'])->whereNumber('id');
 
     // ─── Branch-specific priority levels & SLA overrides ──────────────────────
     Route::get('/superadmin/branches', [BranchPriorityController::class, 'branches']);
+
+    // Super Admin Customers page: real customer items, hospital search, duplicate checks, create.
+    Route::get('/superadmin/customers', [\App\Http\Controllers\SuperAdminCustomerController::class, 'index'])->middleware('no-cache');
+    Route::get('/superadmin/customers/organizations', [\App\Http\Controllers\SuperAdminCustomerController::class, 'organizations'])->middleware(['no-cache', 'throttle:120,1']);
+    Route::post('/superadmin/customers/check', [\App\Http\Controllers\SuperAdminCustomerController::class, 'check'])->middleware(['no-cache', 'throttle:30,1']);
+    Route::post('/superadmin/customers', [\App\Http\Controllers\SuperAdminCustomerController::class, 'store'])->middleware(['no-cache', 'throttle:30,1']);
+    Route::patch('/superadmin/customers/items/{machineId}', [\App\Http\Controllers\SuperAdminCustomerController::class, 'updateItem'])->whereNumber('machineId')->middleware(['no-cache', 'throttle:30,1']);
+    Route::delete('/superadmin/customers/items/{machineId}', [\App\Http\Controllers\SuperAdminCustomerController::class, 'destroyItem'])->whereNumber('machineId')->middleware(['no-cache', 'throttle:30,1']);
+
+    // Super Admin customer directory (one row per hospital), hospital drawer, account status.
+    Route::get('/superadmin/customers/directory', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'index'])->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'show'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}/equipment', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'equipment'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}/contracts', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'contracts'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::get('/superadmin/customers/organizations/{id}/users', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'users'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::patch('/superadmin/customers/organizations/{id}/status', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'setOrganizationStatus'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::delete('/superadmin/customers/organizations/{id}', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'destroyOrganization'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::patch('/superadmin/customers/accounts/{clientId}/status', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'setAccountStatus'])->whereNumber('clientId')->middleware(['no-cache', 'throttle:30,1']);
+
+    // Super Admin manual contracts (CMS contracts are read only).
+    Route::post('/superadmin/contracts', [\App\Http\Controllers\SuperAdminContractController::class, 'store'])->middleware(['no-cache', 'throttle:30,1']);
+    Route::patch('/superadmin/contracts/{id}', [\App\Http\Controllers\SuperAdminContractController::class, 'update'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::delete('/superadmin/contracts/{id}', [\App\Http\Controllers\SuperAdminContractController::class, 'destroy'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::put('/superadmin/contracts/{id}/items', [\App\Http\Controllers\SuperAdminContractController::class, 'setItems'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
     Route::prefix('/superadmin/branches/{branchId}/priorities')
         ->where(['branchId' => '[a-z0-9\-]{1,64}', 'id' => '[0-9]+'])
         ->group(function () {
@@ -294,8 +343,17 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::delete('/superadmin/escalation-rules/{id}', [WorkflowEscalationController::class, 'destroyEscalationRule']);
     Route::patch('/superadmin/escalation-rules/{id}/toggle', [WorkflowEscalationController::class, 'toggleEscalationRule']);
 
+    // ─── Custom ticket statuses (labels on top of a system status) ────────────
+    Route::get('/superadmin/custom-statuses', [\App\Http\Controllers\CustomTicketStatusController::class, 'index'])->middleware('no-cache');
+    Route::post('/superadmin/custom-statuses', [\App\Http\Controllers\CustomTicketStatusController::class, 'store'])->middleware('throttle:30,1');
+    Route::put('/superadmin/custom-statuses/order', [\App\Http\Controllers\CustomTicketStatusController::class, 'reorder'])->middleware('throttle:30,1');
+    Route::put('/superadmin/custom-statuses/{id}', [\App\Http\Controllers\CustomTicketStatusController::class, 'update'])->whereNumber('id')->middleware('throttle:30,1');
+    Route::delete('/superadmin/custom-statuses/{id}', [\App\Http\Controllers\CustomTicketStatusController::class, 'destroy'])->whereNumber('id')->middleware('throttle:30,1');
+    Route::get('/custom-statuses', [\App\Http\Controllers\CustomTicketStatusController::class, 'active'])->middleware('no-cache');
+    Route::post('/tickets/{ticketId}/custom-status', [\App\Http\Controllers\CustomTicketStatusController::class, 'change'])->whereNumber('ticketId')->middleware('throttle:60,1');
+
     // ─── SuperAdmin Transition Rules ──────────────────────────────────────────
-    Route::get('/superadmin/transition-rules', [SuperAdminConfigController::class, 'getTransitionRules']);
+    Route::get('/superadmin/transition-rules',[SuperAdminConfigController::class, 'getTransitionRules']);
     Route::put('/superadmin/transition-rules', [SuperAdminConfigController::class, 'updateTransitionRules']);
     Route::patch('/superadmin/transition-rules', [SuperAdminConfigController::class, 'updateTransitionRules']);
     Route::post('/superadmin/transition-rules/reset', [SuperAdminConfigController::class, 'resetTransitionRules']);

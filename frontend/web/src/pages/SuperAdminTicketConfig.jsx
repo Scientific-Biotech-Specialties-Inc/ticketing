@@ -1,12 +1,36 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import DepartmentCodesPanel from '@/components/DepartmentCodesPanel';
-import { Search, Plus, MoreVertical, Clock, Save, Building2, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, CheckCircle2, Edit3, Trash2, Power, AlertCircle, RotateCcw, GitBranch, ArrowRight, ArrowUp, ArrowDown, Lock, Info, ShieldCheck, ShieldAlert, FileUp, Check, HardDrive, Bell, Users, UserCheck, Mail, Layers, Star, MessageSquare, Hash, Eye, Calendar, Tag, EyeOff, Send, Key, RefreshCw, X, Sparkles, Sliders, Settings, Table, ArrowUpDown } from 'lucide-react';
-import { createPortal } from 'react-dom';
+import { Search, Plus, MoreVertical, Clock, Save, Building2, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, CheckCircle2, Edit3, Trash2, AlertCircle, RotateCcw, ArrowRight, Lock, Info, ShieldCheck, ShieldAlert, FileUp, Check, HardDrive, Bell, Users, UserCheck, Mail, Layers, Star, MessageSquare, Hash, Eye, Calendar, Tag, EyeOff, Send, Key, RefreshCw, X, Sparkles, Sliders, Settings, Table, ArrowUpDown } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import NotificationModal from '@/components/NotificationModal';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
+import { isCategoryVisibleTo } from '@/utils/categoryVisibility';
+import CategoryFormModal from '@/components/superadmin/CategoryFormModal';
+import CustomStatusManager from '@/components/superadmin/CustomStatusManager';
+import {
+  listCustomStatuses,
+  resetTransitionsWithCustomStatuses,
+  customStatusKey,
+  isCustomStatusKey,
+  BASE_STATE_LABELS,
+} from '@/services/customStatusService';
+import { Badge } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
+import {
+  SOLID_PRIORITY_COLOR_OPTIONS,
+  PASTEL_PRIORITY_COLOR_OPTIONS,
+  getPriorityBadgeProps,
+  normalizeHexColor,
+  toColorInputHex,
+} from '@/utils/priorityColor';
+import { DataTableSkeleton } from '@/components/ui/skeleton';
 import {
   getSuperAdminConfig,
   createSuperAdminEquipment,
@@ -31,28 +55,18 @@ import {
   saveDepartmentSLARules,
   recalculateOpenTicketSlas,
   getDepartments,
-  getWorkflowStatuses,
-  createWorkflowStatus,
-  updateWorkflowStatus,
-  deleteWorkflowStatus,
-  resetWorkflowStatuses,
-  getEscalationRules,
-  createEscalationRule,
-  updateEscalationRule,
-  toggleEscalationRule,
-  deleteEscalationRule,
   getTicketFormOptions,
   getBranchPriorities,
   createBranchPriority,
   updateBranchPriority,
   deleteBranchPriority,
+  getPrioritySlas,
+  savePrioritySlas,
   getBranchCategoriesAndSla,
-  createBranchCategory,
-  updateBranchCategory,
-  deleteBranchCategory,
   resetBranchCategoriesToDefaults,
   saveBranchSlaPolicy,
   deleteBranchSlaPolicy,
+  getBranches,
   getTicketingEmployees
 } from '@/services/ticketService';
 
@@ -93,9 +107,9 @@ import {
   resetNotificationRouting,
   getTransitionRulesConfig,
   updateTransitionRulesConfig,
-  resetTransitionRulesConfig,
   getBusinessHoursConfig,
   updateBusinessHoursConfig,
+  DEFAULT_PH_HOLIDAYS,
   getFileLimitsConfig,
   updateFileLimitsConfig,
   resetFileLimitsConfig,
@@ -105,6 +119,7 @@ import {
 } from '@/services/configurationService';
 import EmailVisualEditor from '@/components/EmailVisualEditor';
 import TicketingAccessPanel from '@/components/ticketing-access/TicketingAccessPanel';
+import EscalationStepUpPanel, { BranchEscalationOverride } from '@/components/superadmin/EscalationStepUpPanel';
 
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import { isFeedbackFormEnabled, setFeedbackFormEnabled } from '@/data/mockFeedbackData';
@@ -113,18 +128,7 @@ import {
   isMessageArchivalOnClosureEnabled,
   setMessageArchivalOnClosureEnabled,
 } from '@/data/messageArchivalConfig';
-import BranchSelector from '@/components/BranchSelector';
-import { useBranch } from '@/context/BranchContext';
-import {
-  SYSTEM_DEFAULT_CATEGORIES,
-  SYSTEM_DEFAULT_CATEGORY_SLAS,
-  INITIAL_BRANCH_CATEGORIES,
-  INITIAL_BRANCH_SLA_POLICIES,
-  getStoredBranchCategories,
-  setStoredBranchCategories,
-  getStoredBranchSlaPolicies,
-  setStoredBranchSlaPolicies,
-} from '@/data/branchCategoryConfig';
+import { BREVO_API_KEY_MASK, getBrevoApiKeyFormatError } from '@/utils/brevoApiKey';
 
 export const GROUP_CLASSIFICATION = 'classification';
 export const GROUP_LIFECYCLE = 'lifecycle';
@@ -136,26 +140,21 @@ export const GROUP_ACCESS = 'access';
 export const TAB_TICKET_CATEGORIES = 'ticket-categories';
 export const TAB_EQUIPMENT = 'equipment';
 export const TAB_PRIORITY = 'priority';
-export const TAB_BRANCH_CONFIG = 'branch-config';
-export const TAB_BRANCH_PRIORITY = 'branch-priority';
-export const TAB_BRANCH_CATEGORIES = 'branch-categories';
 export const TAB_DEFAULTS = 'defaults';
 export const TAB_NUMBER_FORMAT = 'number-format';
 export const TAB_LIMITS = 'limits';
 export const TAB_SLA = 'sla';
-export const TAB_WORKFLOW = 'workflow';
+export const TAB_PRIORITY_SLA = 'priority-sla';
+export const TAB_BRANCH_SLA = 'branch-sla';
+export const TAB_ESCALATION = 'escalation';
 export const TAB_TRANSITIONS = 'transitions';
 export const TAB_FILES = 'files';
 export const TAB_WINDOWS = 'windows';
 export const TAB_NOTIFICATIONS = 'notifications';
-export const TAB_ESCALATION = 'escalation';
 export const TAB_FEEDBACK = 'feedback';
 export const TAB_MESSAGING = 'messaging';
 // Spec 0045: ticketing access (handler departments and designated employees)
 export const TAB_TICKETING_ACCESS = 'ticketing-access';
-
-export const BRANCH_SUBTAB_CATEGORIES = 'categories';
-export const BRANCH_SUBTAB_PRIORITIES = 'priorities-sla';
 
 export const NOTIF_SUBTAB_RECIPIENTS = 'recipients';
 export const NOTIF_SUBTAB_CHANNELS = 'channels';
@@ -171,7 +170,6 @@ export const GROUPS_CONFIG = [
       { id: TAB_TICKET_CATEGORIES, label: 'Ticket Categories' },
       { id: TAB_EQUIPMENT, label: 'Equipment Categories' },
       { id: TAB_PRIORITY, label: 'Priority Levels' },
-      { id: TAB_BRANCH_CONFIG, label: 'Branch Configuration' },
       { id: TAB_DEFAULTS, label: 'Ticket Defaults' },
       { id: TAB_NUMBER_FORMAT, label: 'Ticket Number Format' },
       { id: TAB_LIMITS, label: 'Max Open Tickets' },
@@ -180,9 +178,8 @@ export const GROUPS_CONFIG = [
   {
     id: GROUP_LIFECYCLE,
     label: 'Lifecycle & Workflow',
-    defaultSubTab: TAB_WORKFLOW,
+    defaultSubTab: TAB_TRANSITIONS,
     subTabs: [
-      { id: TAB_WORKFLOW, label: 'Statuses & Sequence' },
       { id: TAB_TRANSITIONS, label: 'Transition Matrix' },
       { id: TAB_WINDOWS, label: 'Closure Windows' },
       { id: TAB_FEEDBACK, label: 'Feedback Form' },
@@ -191,11 +188,13 @@ export const GROUPS_CONFIG = [
   },
   {
     id: GROUP_SLA_ESCALATION,
-    label: 'SLA & Escalations',
+    label: 'SLA & Escalation',
     defaultSubTab: TAB_SLA,
     subTabs: [
       { id: TAB_SLA, label: 'Department SLAs' },
-      { id: TAB_ESCALATION, label: 'Escalation Rules' },
+      { id: TAB_PRIORITY_SLA, label: 'Priority SLAs' },
+      { id: TAB_BRANCH_SLA, label: 'Branch SLAs & Escalation' },
+      { id: TAB_ESCALATION, label: 'Escalation' },
     ],
   },
   {
@@ -241,10 +240,6 @@ export const SUBTAB_METADATA = {
     icon: AlertCircle,
     subtitle: 'Urgency tiers, response targets & colors',
   },
-  [TAB_BRANCH_CONFIG]: {
-    icon: Building2,
-    subtitle: 'Branch-level categories & SLA overrides',
-  },
   [TAB_DEFAULTS]: {
     icon: Sliders,
     subtitle: 'Default status, priority, and dynamic SLA',
@@ -259,10 +254,6 @@ export const SUBTAB_METADATA = {
   },
 
   // Lifecycle & Workflow
-  [TAB_WORKFLOW]: {
-    icon: GitBranch,
-    subtitle: 'Progression stages from submission to closure',
-  },
   [TAB_TRANSITIONS]: {
     icon: ArrowRight,
     subtitle: 'Allowed state transitions & workflow matrix',
@@ -280,14 +271,22 @@ export const SUBTAB_METADATA = {
     subtitle: 'Ticket messaging participant rules & delegation access',
   },
 
-  // SLA & Escalations
+  // SLA Policies
   [TAB_SLA]: {
     icon: ShieldCheck,
     subtitle: 'Department SLA response & resolution hours',
   },
+  [TAB_PRIORITY_SLA]: {
+    icon: Sliders,
+    subtitle: 'System-wide SLA targets by priority level',
+  },
+  [TAB_BRANCH_SLA]: {
+    icon: Building2,
+    subtitle: 'Branch SLA overrides & escalation step-up',
+  },
   [TAB_ESCALATION]: {
-    icon: ShieldAlert,
-    subtitle: 'Automated breach escalation & alert stages',
+    icon: Clock,
+    subtitle: 'Automatic step up from team lead to branch admin',
   },
 
   // Notifications
@@ -301,7 +300,7 @@ export const SUBTAB_METADATA = {
   },
   [NOTIF_SUBTAB_EMAIL_DELIVERY]: {
     icon: Send,
-    subtitle: 'SMTP / Resend API delivery configuration',
+    subtitle: 'Brevo API and SMTP delivery configuration',
   },
   [NOTIF_SUBTAB_EMAIL_TEMPLATES]: {
     icon: Mail,
@@ -326,16 +325,42 @@ export const SUBTAB_METADATA = {
 // ==========================================
 export const TS094_DEFAULT_FORMAT = {
   prefix: 'TKT',
-  includeDeptCode: false,
-  deptCode: '',
+  includeBranchCode: false,
   dateSegment: 'none',
   digitLength: 4,
+};
+
+/**
+ * The stored number format with only the saved settings. The branch segment is a
+ * toggle: its value comes from each ticket's branch (branches.code), never typed here.
+ */
+export const normalizeNumberFormat = (val, fallback = TS094_DEFAULT_FORMAT) => {
+  const src = val && typeof val === 'object' ? val : {};
+  return {
+    prefix: String(src.prefix || fallback.prefix || 'TKT').toUpperCase(),
+    includeBranchCode: Boolean(src.includeBranchCode ?? fallback.includeBranchCode ?? false),
+    dateSegment: String(src.dateSegment || fallback.dateSegment || 'none'),
+    digitLength: Number(src.digitLength || fallback.digitLength || 4),
+  };
+};
+
+/** Named SLA tier used when no branch or department/priority rule matches a ticket. */
+export const DEFAULT_SLA_POLICY = 'Standard SLA';
+
+/**
+ * Coerce a stored default SLA policy to a named tier. The legacy 'dynamic' value
+ * (and empty values) map to Standard SLA, since rules always take precedence anyway.
+ */
+export const normalizeSlaPolicy = (val) => {
+  const policy = String(val ?? '').trim();
+  if (!policy || policy.toLowerCase() === 'dynamic') return DEFAULT_SLA_POLICY;
+  return policy;
 };
 
 export const TS095_DEFAULT_CONFIG = {
   status: 'Open',
   priority: 'Low',
-  slaPolicy: 'dynamic',
+  slaPolicy: DEFAULT_SLA_POLICY,
 };
 
 export const getCachedDefaultsConfig = () => {
@@ -347,7 +372,7 @@ export const getCachedDefaultsConfig = () => {
         return {
           status: String(parsed.status || 'Open'),
           priority: String(parsed.priority || 'Low'),
-          slaPolicy: String(parsed.slaPolicy || 'dynamic'),
+          slaPolicy: normalizeSlaPolicy(parsed.slaPolicy),
         };
       }
     }
@@ -361,13 +386,7 @@ export const getCachedNumberFormatConfig = () => {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (parsed && typeof parsed === 'object') {
-        return {
-          prefix: String(parsed.prefix || 'TKT').toUpperCase(),
-          includeDeptCode: Boolean(parsed.includeDeptCode ?? false),
-          deptCode: String(parsed.deptCode || '').toUpperCase(),
-          dateSegment: String(parsed.dateSegment || 'none'),
-          digitLength: Number(parsed.digitLength ?? 4),
-        };
+        return normalizeNumberFormat(parsed);
       }
     }
   } catch {}
@@ -514,10 +533,55 @@ export const STATE_MACHINE_TRANSITION_STATES = [
   { id: 'sm-cancelled', name: 'Cancelled', order: 11, bgColor: '#F3F4F6', textColor: '#4B5563', isSystem: true, description: 'Ticket discarded or cancelled before assignment.' },
 ];
 
+// Mirrors TicketStateMachine::TARGET_ALLOWED_SOURCES on the backend: these targets only make sense
+// from the listed states. Other sources show "—" in the matrix and cannot be enabled.
+export const TRANSITION_TARGET_ALLOWED_SOURCES = {
+  // Initial state only: nothing moves a ticket back to Open.
+  Open: [],
+  // Needs a finished ticket.
+  Reopened: ['Closed', 'Resolved'],
+  // Needs an employee already on the ticket.
+  Reassigned: ['Assigned', 'In Progress (Employee-owned)', 'Escalated'],
+  // Needs someone to have worked the ticket.
+  Resolved: ['In Progress (CS-owned)', 'In Progress (Employee-owned)', 'Escalated'],
+  // Resume returns to the held state, so holding from anywhere else would orphan the ticket.
+  'On Hold/Pending': ['In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
+  // Only active work can be escalated.
+  Escalated: ['Open', 'In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
+  // Discard only before any employee is delegated (still with CS).
+  Cancelled: ['Open', 'In Progress (CS-owned)'],
+};
+
+// Mirrors TicketStateMachine::SOURCE_ALLOWED_TARGETS: a Closed ticket only moves on by reopening,
+// which is the path that enforces the reopen window.
+export const TRANSITION_SOURCE_ALLOWED_TARGETS = {
+  Closed: ['Reopened'],
+};
+
+/** False when the target can never follow the source in the backend workflow. */
+export function isTransitionPossible(sourceStatus, targetStatus) {
+  const targets = TRANSITION_SOURCE_ALLOWED_TARGETS[sourceStatus];
+  if (targets && !targets.includes(targetStatus)) return false;
+  const sources = TRANSITION_TARGET_ALLOWED_SOURCES[targetStatus];
+  return !sources || sources.includes(sourceStatus);
+}
+
+/** Why a transition is impossible, for the matrix tooltip. */
+export function impossibleTransitionReason(sourceStatus, targetStatus) {
+  const targets = TRANSITION_SOURCE_ALLOWED_TARGETS[sourceStatus];
+  if (targets && !targets.includes(targetStatus)) {
+    return `${sourceStatus} can only move to ${targets.join(', ')}.`;
+  }
+  const sources = TRANSITION_TARGET_ALLOWED_SOURCES[targetStatus] || [];
+  return sources.length === 0
+    ? `${targetStatus} is the starting state; no status can move back to it.`
+    : `${targetStatus} is only reachable from ${sources.join(', ')}.`;
+}
+
 // Mirrors TicketStateMachine::DEFAULT_TRANSITIONS on the backend.
 export const DEFAULT_STATE_MACHINE_TRANSITION_RULES = {
   'Open': { allowed: ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[0].description },
-  'In Progress (CS-owned)': { allowed: ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[1].description },
+  'In Progress (CS-owned)': { allowed: ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[1].description },
   'Assigned': { allowed: ['Reassigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[2].description },
   'Reassigned': { allowed: ['In Progress (Employee-owned)', 'Assigned', 'On Hold/Pending', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[3].description },
   'In Progress (Employee-owned)': { allowed: ['On Hold/Pending', 'Reassigned', 'Resolved', 'Assigned', 'Closed', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[4].description },
@@ -565,7 +629,27 @@ export const TS100_DEFAULT_WINDOW_CONFIG = {
   autoCloseEnabled: true,
   autoCloseWindowDays: 2, // 48 hours (in active codebase: AutoCloseInternalTickets.php command)
   archiveOnClosureEnabled: true, // TS067: Archive message thread on ticket closure
+  reassignmentLimitEnabled: false, // Off = employees may request reassignment any number of times
+  maxReassignmentRequests: 3, // Requests one employee may submit per ticket when the limit is on
 };
+
+/** A reassignment request limit must be a whole number from 1 to 100 (matches the API rule). */
+const isValidReassignmentLimit = (val) => {
+  if (val === '' || val === null || val === undefined) return false;
+  const num = Number(val);
+  return Number.isInteger(num) && num >= 1 && num <= 100;
+};
+
+/** Normalizes a windows configuration payload (API or cache) into form state. */
+const toWindowFormState = (cfg, fallbackArchive = true) => ({
+  reopenEnabled: Boolean(cfg.reopenEnabled ?? true),
+  reopenWindowDays: Number(cfg.reopenWindowDays ?? 2),
+  autoCloseEnabled: Boolean(cfg.autoCloseEnabled ?? true),
+  autoCloseWindowDays: Number(cfg.autoCloseWindowDays ?? 2),
+  archiveOnClosureEnabled: Boolean(cfg.archiveOnClosureEnabled ?? fallbackArchive),
+  reassignmentLimitEnabled: Boolean(cfg.reassignmentLimitEnabled ?? false),
+  maxReassignmentRequests: Number(cfg.maxReassignmentRequests ?? 3),
+});
 
 export const TS099_ALERT_TYPES = [
   {
@@ -688,18 +772,6 @@ export const TS103_DEFAULT_CHANNELS = {
   system_alert: 'both',
 };
 
-const priorityColorOptions = [
-  { value: 'bg-red-100 text-red-700', label: 'Red' },
-  { value: 'bg-orange-100 text-orange-700', label: 'Orange' },
-  { value: 'bg-yellow-100 text-yellow-700', label: 'Yellow' },
-  { value: 'bg-green-100 text-green-700', label: 'Green' },
-  { value: 'bg-blue-100 text-blue-700', label: 'Blue' },
-  { value: 'bg-purple-100 text-purple-700', label: 'Purple' },
-  { value: 'bg-indigo-100 text-indigo-700', label: 'Indigo' },
-  { value: 'bg-pink-100 text-pink-700', label: 'Pink' },
-  { value: 'bg-gray-100 text-gray-700', label: 'Gray' },
-];
-
 // Display hints for well known priority names. The priority list itself always
 // comes from the database (ticket_priorities); unknown names fall back to gray.
 const PRIORITY_STYLE_HINTS = {
@@ -715,7 +787,17 @@ const buildSlaPriorityList = (priorities = []) => (
     .filter((p) => p && p.name)
     // Higher priority_ID = more urgent in ticket_priorities, so list most urgent first.
     .sort((a, b) => Number(b.id) - Number(a.id))
-    .map((p) => ({ name: p.name, ...(PRIORITY_STYLE_HINTS[String(p.name).toLowerCase()] || FALLBACK_PRIORITY_STYLE) }))
+    .map((p) => {
+      const hint = PRIORITY_STYLE_HINTS[String(p.name).toLowerCase()] || FALLBACK_PRIORITY_STYLE;
+      return {
+        ...hint,
+        id: p.id,
+        name: p.name,
+        color: p.color || null,
+        defaultResp: Number(p.response_time_limit) > 0 ? Number(p.response_time_limit) : hint.defaultResp,
+        defaultRes: Number(p.resolution_time_limit) > 0 ? Number(p.resolution_time_limit) : hint.defaultRes,
+      };
+    })
 );
 
 const DURATION_UNITS = [
@@ -735,7 +817,24 @@ const BUSINESS_WEEKDAYS = [
   { value: 7, label: 'Sun' },
 ];
 
-const DEFAULT_BUSINESS_HOURS = { enabled: true, timezone: 'UTC', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5] };
+const DEFAULT_BUSINESS_HOURS = { enabled: true, timezone: 'Asia/Manila', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5], holidays: [] };
+
+const sortHolidaysList = (list) => [...list].sort((a, b) => {
+  const keyA = a.recurring ? `0-${String(a.date).slice(5, 10)}` : `1-${a.date}`;
+  const keyB = b.recurring ? `0-${String(b.date).slice(5, 10)}` : `1-${b.date}`;
+  return keyA.localeCompare(keyB);
+});
+
+const formatHolidayDateLabel = (holiday) => {
+  if (!holiday?.date) return '';
+  const [y, m, d] = String(holiday.date).split('-').map(Number);
+  if (!y || !m || !d) return holiday.date;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (holiday.recurring) {
+    return `Every ${dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`;
+  }
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+};
 
 const getBrowserTimezone = () => {
   try {
@@ -749,12 +848,12 @@ const getTimezoneOptions = () => {
   try {
     if (typeof Intl.supportedValuesOf === 'function') {
       const list = Intl.supportedValuesOf('timeZone');
-      return list.includes('UTC') ? list : ['UTC', ...list];
+      return list.includes('Asia/Manila') ? list : ['Asia/Manila', ...list];
     }
   } catch {
     // fall through
   }
-  return ['UTC', getBrowserTimezone()].filter((v, i, a) => a.indexOf(v) === i);
+  return ['Asia/Manila', 'UTC', getBrowserTimezone()].filter((v, i, a) => a.indexOf(v) === i);
 };
 
 // Convert an "HH:MM" wall time in one timezone to "HH:MM" in another (for today's date).
@@ -779,7 +878,9 @@ const formatTimeInZone = (hhmm, fromZone, toZone) => {
 const describeBusinessHours = (bh) => {
   if (!bh?.enabled) return 'around the clock (24/7)';
   const days = BUSINESS_WEEKDAYS.filter((d) => (bh.workingDays || []).includes(d.value)).map((d) => d.label).join(', ');
-  return `${bh.startTime} to ${bh.endTime} (${bh.timezone}) on ${days || 'no days'}`;
+  const activeHolidays = (bh.holidays || []).filter((h) => h.enabled !== false).length;
+  const holidaySuffix = activeHolidays > 0 ? `, excluding ${activeHolidays} holiday${activeHolidays === 1 ? '' : 's'}` : '';
+  return `${bh.startTime} to ${bh.endTime} (${bh.timezone}) on ${days || 'no days'}${holidaySuffix}`;
 };
 
 const pickDurationUnit = (minutes) => {
@@ -859,68 +960,6 @@ const DurationInput = ({ minutes, onChange, placeholderMinutes, ariaLabel }) => 
   );
 };
 
-const defaultWorkflowStatuses = [
-  { id: 1, name: 'New', description: 'Ticket has been submitted and is awaiting review', bgColor: '#DBEAFE', textColor: '#1D4ED8', order: 1, isSystem: true, requiresPreviousFulfilled: false, prerequisiteStatusId: null },
-  { id: 2, name: 'Assigned', description: 'Ticket has been assigned to a technician', bgColor: '#FFEDD5', textColor: '#C2410C', order: 2, isSystem: true, requiresPreviousFulfilled: true, prerequisiteStatusId: 1 },
-  { id: 3, name: 'Pending Reassignment', description: 'Technician requested ticket reassignment, awaiting review', bgColor: '#FEF9C3', textColor: '#A16207', order: 3, isSystem: true, requiresPreviousFulfilled: false, prerequisiteStatusId: null },
-  { id: 4, name: 'In Progress', description: 'Technician is actively working on the ticket', bgColor: '#FEE2E2', textColor: '#B91C1C', order: 4, isSystem: true, requiresPreviousFulfilled: true, prerequisiteStatusId: 2 },
-  { id: 5, name: 'Pending Parts', description: 'Waiting for replacement parts to arrive', bgColor: '#F3E8FF', textColor: '#7E22CE', order: 5, isSystem: true, requiresPreviousFulfilled: false, prerequisiteStatusId: null },
-  { id: 6, name: 'Pending Evaluation', description: 'Work completed and proof submitted, awaiting CS or customer evaluation', bgColor: '#CCFBF1', textColor: '#0F766E', order: 6, isSystem: true, requiresPreviousFulfilled: true, prerequisiteStatusId: 4 },
-  { id: 7, name: 'Resolved', description: 'Issue has been resolved pending confirmation', bgColor: '#DCFCE7', textColor: '#15803D', order: 7, isSystem: true, requiresPreviousFulfilled: true, prerequisiteStatusId: 6 },
-  { id: 8, name: 'Closed', description: 'Ticket has been closed and confirmed by the requester', bgColor: '#F3F4F6', textColor: '#4B5563', order: 8, isSystem: true, requiresPreviousFulfilled: true, prerequisiteStatusId: 7 },
-];
-
-const defaultEscalationRules = [
-  {
-    id: 1,
-    name: 'Response Deadline Escalation',
-    isActive: true,
-    trigger: 'Response deadline approaching',
-    condition: { text: 'No response within 30 minutes before deadline', highlight: '30 minutes' },
-    action: 'Auto-escalate to Senior Engineer',
-    notify: 'CS + Manager',
-  },
-  {
-    id: 2,
-    name: 'Critical Priority Escalation',
-    isActive: true,
-    trigger: 'Critical ticket unresolved',
-    condition: { text: 'No resolution within 50% of SLA target', highlight: '50%' },
-    action: 'Auto-escalate to Department Head',
-    notify: 'CS + Manager + Department Head',
-  },
-  {
-    id: 3,
-    name: 'SLA Breach Prevention',
-    isActive: false,
-    trigger: 'Resolution deadline approaching',
-    condition: { text: 'No resolution within 15 minutes before deadline', highlight: '15 minutes' },
-    action: 'Auto-escalate to Senior Engineer',
-    notify: 'CS + Manager',
-  },
-  {
-    id: 4,
-    name: 'Customer Reopen Escalation',
-    isActive: true,
-    trigger: 'Ticket reopened by customer',
-    condition: { text: 'Same issue reopened within 7 days', highlight: '7 days' },
-    action: 'Auto-assign to previous technician',
-    notify: 'Previous Technician + Manager',
-  },
-];
-
-const workflowColorOptions = [
-  { bgColor: '#DBEAFE', textColor: '#1D4ED8', label: 'Blue' },
-  { bgColor: '#FFEDD5', textColor: '#C2410C', label: 'Orange' },
-  { bgColor: '#FEE2E2', textColor: '#B91C1C', label: 'Red' },
-  { bgColor: '#F3E8FF', textColor: '#7E22CE', label: 'Purple' },
-  { bgColor: '#DCFCE7', textColor: '#15803D', label: 'Green' },
-  { bgColor: '#F3F4F6', textColor: '#4B5563', label: 'Gray' },
-  { bgColor: '#FEF9C3', textColor: '#A16207', label: 'Yellow' },
-  { bgColor: '#FCE7F3', textColor: '#BE185D', label: 'Pink' },
-  { bgColor: '#CCFBF1', textColor: '#0F766E', label: 'Teal' },
-];
-
 const formatMinutes = (mins) => {
   if (mins === '' || mins === null || mins === undefined) return '';
   const m = parseInt(mins, 10);
@@ -965,6 +1004,94 @@ const formatWindowDays = (days, type) => {
   }
 };
 
+// Earlier URLs for the branch SLA settings.
+const BRANCH_SLA_ALIASES = [
+  'branch-sla', 'branch_sla', 'branch-config', 'branch-configuration', 'branch', 'branch_config',
+  'branch-priority', 'branch_priority',
+];
+
+const PRIORITY_SLA_ALIASES = [
+  'priority-sla', 'priority_sla', 'priority-slas', 'priority_slas',
+];
+
+// The Branch SLAs tab's branch pick. Module scope, so it survives tab switches and
+// remounts during one page visit, while a fresh page load starts again at the first active branch.
+// It is never written to BranchContext, so dashboards and other tabs keep their own branch.
+let lastConfigBranchId = null;
+
+// Collapsible sections of the Branch SLAs & Escalation tab, in the order a ticket's targets are resolved.
+export const BRANCH_STEP_CATEGORY = 'category';
+export const BRANCH_STEP_PRIORITY = 'priority';
+export const BRANCH_STEP_ESCALATION = 'escalation';
+// Same lifetime as the branch pick above, so returning to the tab keeps the open section.
+// null means every section is collapsed.
+let lastBranchSlaStep = BRANCH_STEP_CATEGORY;
+
+// Collapsible sections above the Transition Matrix tab's always-visible 2D grid.
+export const TRANSITION_SECTION_STATUSES = 'statuses';
+export const TRANSITION_SECTION_RULES = 'rules';
+let lastTransitionSection = TRANSITION_SECTION_RULES;
+
+/**
+ * Collapsible section with a chevron header. Only the open section mounts its body, so
+ * closed sections do no data work and keep the page short.
+ */
+function ConfigAccordionSection({ id, index, title, subtitle, open, onToggle, children }) {
+  const bodyId = `config-section-${id}`;
+  return (
+    <section
+      className={`rounded-2xl border bg-white shadow-xs transition-colors ${open ? 'border-[#2E85D8]/40' : 'border-gray-200'}`}
+      data-testid={`config-section-${id}`}
+    >
+      <button
+        type="button"
+        onClick={() => onToggle(id)}
+        aria-expanded={open}
+        aria-controls={bodyId}
+        className={`flex w-full items-center gap-4 px-6 py-4 text-left cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2E85D8] ${
+          open ? 'rounded-t-2xl bg-[#F8F9FA]' : 'rounded-2xl hover:bg-[#F8F9FA]'
+        }`}
+      >
+        <ChevronRight
+          size={18}
+          aria-hidden="true"
+          className={`shrink-0 text-[#252578] transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
+        />
+        {index != null && (
+          <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+            open ? 'bg-[#252578] text-white' : 'bg-[#F8F9FA] text-[#252578] border border-gray-200'
+          }`}
+          >
+            {index}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-sm font-semibold text-[#1E293B]">{title}</span>
+          {subtitle && <span className="truncate text-xs text-[#8D8B8F]">{subtitle}</span>}
+        </span>
+      </button>
+      {open && (
+        <div id={bodyId} className="border-t border-gray-100 p-6 flex flex-col gap-6">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The API sends is_active as a boolean or 0/1; a row without it counts as active. */
+const isActiveCategory = (category) => category?.is_active !== false && category?.is_active !== 0;
+
+/** First field validation message from a Laravel 422, else the response message, else the fallback. */
+const apiErrorMessage = (err, fallback) => {
+  const errors = err?.response?.data?.errors;
+  if (errors && typeof errors === 'object') {
+    const first = Object.values(errors).flat()[0];
+    if (first) return String(first);
+  }
+  return err?.response?.data?.message || err?.message || fallback;
+};
+
 function TicketConfigTabSkeleton({ currentSubTab }) {
   const isTableLayout = [
     TAB_TICKET_CATEGORIES,
@@ -973,9 +1100,9 @@ function TicketConfigTabSkeleton({ currentSubTab }) {
   ].includes(currentSubTab);
 
   const isGridLayout = [
-    TAB_WORKFLOW,
     TAB_SLA,
-    TAB_ESCALATION,
+    TAB_PRIORITY_SLA,
+    TAB_BRANCH_SLA,
     TAB_TRANSITIONS,
   ].includes(currentSubTab);
 
@@ -1106,17 +1233,19 @@ export default function SuperAdminTicketConfig() {
       if (s === 'ticket-categories' || s === 'ticket_categories' || s === 'ticket-category' || s === 'ticketcategories') {
         return TAB_TICKET_CATEGORIES;
       }
-      if (s === 'branch-config' || s === 'branch-configuration' || s === 'branch' || s === 'branch_config') {
-        return TAB_BRANCH_CONFIG;
-      }
-      if (s === 'branch-priority' || s === 'branch_priority') {
-        setBranchSubSection(BRANCH_SUBTAB_PRIORITIES);
-        return TAB_BRANCH_CONFIG;
-      }
+      // Old branch category links now open the category list.
       if (s === 'branch-categories' || s === 'branch_categories') {
-        setBranchSubSection(BRANCH_SUBTAB_CATEGORIES);
-        return TAB_BRANCH_CONFIG;
+        return TAB_TICKET_CATEGORIES;
       }
+    }
+    if (groupId === GROUP_LIFECYCLE && s === 'workflow') {
+      return TAB_TRANSITIONS;
+    }
+    if (groupId === GROUP_SLA_ESCALATION && BRANCH_SLA_ALIASES.includes(s)) {
+      return TAB_BRANCH_SLA;
+    }
+    if (groupId === GROUP_SLA_ESCALATION && PRIORITY_SLA_ALIASES.includes(s)) {
+      return TAB_PRIORITY_SLA;
     }
     const groupDef = GROUPS_CONFIG.find((g) => g.id === groupId);
     if (!groupDef) return null;
@@ -1126,10 +1255,15 @@ export default function SuperAdminTicketConfig() {
   const findGroupBySubTabId = useCallback((rawSubTab) => {
     if (!rawSubTab) return null;
     const s = rawSubTab.toLowerCase();
+    if (s === 'workflow') {
+      return GROUP_LIFECYCLE;
+    }
+    if (BRANCH_SLA_ALIASES.includes(s) || PRIORITY_SLA_ALIASES.includes(s)) {
+      return GROUP_SLA_ESCALATION;
+    }
     if (
       s === 'ticket-categories' || s === 'ticket_categories' || s === 'ticket-category' || s === 'ticketcategories' ||
-      s === 'branch-config' || s === 'branch-configuration' || s === 'branch' || s === 'branch_config' ||
-      s === 'branch-priority' || s === 'branch_priority' || s === 'branch-categories' || s === 'branch_categories' ||
+      s === 'branch-categories' || s === 'branch_categories' ||
       s === 'equipment' || s === 'priority' || s === 'defaults' || s === 'number-format' || s === 'limits'
     ) {
       return GROUP_CLASSIFICATION;
@@ -1146,7 +1280,7 @@ export default function SuperAdminTicketConfig() {
   // remembers each group's last valid sub-tab for the next group navigation.
   const [activeSubTabs, setActiveSubTabs] = useState(() => ({
     [GROUP_CLASSIFICATION]: TAB_TICKET_CATEGORIES,
-    [GROUP_LIFECYCLE]: TAB_WORKFLOW,
+    [GROUP_LIFECYCLE]: TAB_TRANSITIONS,
     [GROUP_SLA_ESCALATION]: TAB_SLA,
     [GROUP_NOTIFICATIONS]: NOTIF_SUBTAB_RECIPIENTS,
     [GROUP_SECURITY]: TAB_FILES,
@@ -1181,7 +1315,10 @@ export default function SuperAdminTicketConfig() {
 
   if (params.group && params.subtab) {
     // Legacy dual-param route: /superadmin/ticket-config/:group/:subtab
-    routeGroup = normalizeGroupId(params.group);
+    // A sub-tab that has moved to another group wins over the group named in an old link.
+    routeGroup = BRANCH_SLA_ALIASES.includes(params.subtab.toLowerCase())
+      ? GROUP_SLA_ESCALATION
+      : normalizeGroupId(params.group);
     if (routeGroup) {
       routeSubTab = normalizeSubTabId(routeGroup, params.subtab);
     }
@@ -1293,6 +1430,9 @@ export default function SuperAdminTicketConfig() {
   const [businessHoursLoading, setBusinessHoursLoading] = useState(true);
   const [businessHoursSaving, setBusinessHoursSaving] = useState(false);
   const [businessHoursError, setBusinessHoursError] = useState('');
+  const [newHolidayDate, setNewHolidayDate] = useState('');
+  const [newHolidayName, setNewHolidayName] = useState('');
+  const [newHolidayRecurring, setNewHolidayRecurring] = useState(true);
 
   useEffect(() => {
     let isMounted = true;
@@ -1300,12 +1440,21 @@ export default function SuperAdminTicketConfig() {
       .then(() => getBusinessHoursConfig())
       .then((cfg) => {
         if (!isMounted || !cfg || typeof cfg !== 'object') return;
+        const normalizedHolidays = Array.isArray(cfg.holidays)
+          ? sortHolidaysList(cfg.holidays.map((h) => ({
+              date: String(h.date || ''),
+              name: String(h.name || ''),
+              recurring: Boolean(h.recurring ?? false),
+              enabled: h.enabled !== false,
+            })).filter((h) => h.date && h.name))
+          : [];
         const next = {
           enabled: Boolean(cfg.enabled ?? true),
-          timezone: cfg.timezone || 'UTC',
+          timezone: cfg.timezone || DEFAULT_BUSINESS_HOURS.timezone,
           startTime: cfg.startTime || '08:00',
           endTime: cfg.endTime || '17:00',
           workingDays: Array.isArray(cfg.workingDays) ? cfg.workingDays.map(Number) : [1, 2, 3, 4, 5],
+          holidays: normalizedHolidays,
         };
         setBusinessHours(next);
         setSavedBusinessHours(next);
@@ -1315,20 +1464,99 @@ export default function SuperAdminTicketConfig() {
     return () => { isMounted = false; };
   }, []);
 
+  const handleAddHoliday = () => {
+    setBusinessHoursError('');
+    const date = newHolidayDate.trim();
+    const name = newHolidayName.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !name) {
+      setBusinessHoursError('Enter both a valid holiday date and name.');
+      return;
+    }
+    const dedupeKey = newHolidayRecurring ? `m-${date.slice(5, 10)}` : `d-${date}`;
+    setBusinessHours((prev) => {
+      const filtered = (prev.holidays || []).filter((h) => {
+        const key = h.recurring ? `m-${String(h.date).slice(5, 10)}` : `d-${h.date}`;
+        return key !== dedupeKey;
+      });
+      return {
+        ...prev,
+        holidays: sortHolidaysList([...filtered, { date, name, recurring: newHolidayRecurring, enabled: true }]),
+      };
+    });
+    setNewHolidayDate('');
+    setNewHolidayName('');
+  };
+
+  const handleLoadDefaultHolidays = () => {
+    setBusinessHoursError('');
+    setBusinessHours((prev) => {
+      const existing = Array.isArray(prev.holidays) ? prev.holidays : [];
+      const existingKeys = new Set(existing.map((h) => (h.recurring ? `m-${String(h.date).slice(5, 10)}` : `d-${h.date}`)));
+      const merged = [...existing];
+      DEFAULT_PH_HOLIDAYS.forEach((def) => {
+        const key = def.recurring ? `m-${def.date.slice(5, 10)}` : `d-${def.date}`;
+        if (!existingKeys.has(key)) {
+          merged.push({ ...def });
+        }
+      });
+      return { ...prev, holidays: sortHolidaysList(merged) };
+    });
+  };
+
+  const handleToggleHoliday = (index) => {
+    setBusinessHours((prev) => ({
+      ...prev,
+      holidays: (prev.holidays || []).map((h, i) => (i === index ? { ...h, enabled: h.enabled === false } : h)),
+    }));
+  };
+
+  const handleRemoveHoliday = (index) => {
+    setBusinessHours((prev) => ({
+      ...prev,
+      holidays: (prev.holidays || []).filter((_, i) => i !== index),
+    }));
+  };
+
   const businessHoursDirty = JSON.stringify(businessHours) !== JSON.stringify(savedBusinessHours);
   const [loading, setLoading] = useState(true);
   const [savingSla, setSavingSla] = useState(false);
   const [search, setSearch] = useState('');
-  const [openMenuId, setOpenMenuId] = useState(null);
-  const [menuPos, setMenuPos] = useState(null);
   const tabContentRef = useRef(null);
   const isInitialMount = useRef(true);
 
   // Equipment / Priority / Ticket Categories Edit state
   const [editingItem, setEditingItem] = useState(null);
   const [editName, setEditName] = useState('');
-  const [editDescription, setEditDescription] = useState('');
-  const [editColor, setEditColor] = useState(priorityColorOptions[0].value);
+  const [ticketCategorySaving, setTicketCategorySaving] = useState(false);
+  const [categoryBranchFilter, setCategoryBranchFilter] = useState(''); // '' = every branch
+  const [ticketCategoryError, setTicketCategoryError] = useState('');
+  const [editColor, setEditColor] = useState(SOLID_PRIORITY_COLOR_OPTIONS[0].value);
+  const [customHexInput, setCustomHexInput] = useState(SOLID_PRIORITY_COLOR_OPTIONS[0].value);
+  const [highlightedEquipmentId, setHighlightedEquipmentId] = useState(null);
+  const equipmentHighlightTimerRef = useRef(null);
+  const equipmentHighlightScrolledRef = useRef(false);
+
+  const flashEquipmentHighlight = useCallback((equipmentId) => {
+    const numericId = Number(equipmentId);
+    if (!numericId) return;
+    clearTimeout(equipmentHighlightTimerRef.current);
+    equipmentHighlightScrolledRef.current = false;
+    setHighlightedEquipmentId(numericId);
+    equipmentHighlightTimerRef.current = setTimeout(() => {
+      setHighlightedEquipmentId(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => () => clearTimeout(equipmentHighlightTimerRef.current), []);
+
+  useEffect(() => {
+    if (!highlightedEquipmentId || equipmentHighlightScrolledRef.current) return;
+    const row = document.querySelector(`[data-equipment-row="${highlightedEquipmentId}"]`);
+    if (row) {
+      equipmentHighlightScrolledRef.current = true;
+      row.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [highlightedEquipmentId, items.equipment]);
 
   // SLA Selected Department for detailed rule view (null = Department List view)
   const [selectedDeptId, setSelectedDeptId] = useState(null);
@@ -1339,34 +1567,58 @@ export default function SuperAdminTicketConfig() {
     Low: { response_time_limit: '240', resolution_time_limit: '4320' },
   });
 
-  // Workflow Rules state
-  const [workflowStatuses, setWorkflowStatuses] = useState(defaultWorkflowStatuses);
-  const [escalationRules, setEscalationRules] = useState(defaultEscalationRules);
-
-  // Active sorted workflow statuses (Sequence Order source of truth)
-  const activeWorkflowStatuses = useMemo(() => {
-    return (workflowStatuses || []).slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-  }, [workflowStatuses]);
-
-  // Workflow / Escalation edit state
-  const [editingWorkflow, setEditingWorkflow] = useState(null);
-  const [editingEscalation, setEditingEscalation] = useState(null);
-
-  // Transition Rules state: keyed by the backend ticket state machine states.
-  const transitionStatuses = STATE_MACHINE_TRANSITION_STATES;
-  const [transitionRules, setTransitionRules] = useState(() => {
+  // Custom statuses: labels that work like On Hold or In Progress. They join the matrix as
+  // columns keyed "custom:<id>"; their rows are read only and follow their base row.
+  const [customStatuses, setCustomStatuses] = useState([]);
+  const [customStatusesLoaded, setCustomStatusesLoaded] = useState(false);
+  const reloadCustomStatuses = useCallback(async () => {
     try {
-      const stored = localStorage.getItem('superadmin_ticket_transitions_config');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        // Ignore stale caches keyed by workflow display names (e.g. "New").
-        if (parsed && typeof parsed === 'object' && parsed.Open) {
-          return parsed;
-        }
-      }
-    } catch {}
-    return DEFAULT_STATE_MACHINE_TRANSITION_RULES;
-  });
+      const rows = await listCustomStatuses();
+      setCustomStatuses(rows);
+    } catch {
+      // Leave the list as it was; the matrix still works for system statuses.
+    } finally {
+      setCustomStatusesLoaded(true);
+    }
+  }, []);
+  useEffect(() => {
+    reloadCustomStatuses();
+  }, [reloadCustomStatuses]);
+
+  // Transition Rules state: keyed by the backend ticket state machine states, plus custom keys
+  // in the allowed lists. The server is the only source (no local copy).
+  const transitionStatuses = useMemo(() => {
+    const customs = [...customStatuses]
+      .sort((a, b) => (a.sort_order - b.sort_order) || (a.id - b.id))
+      .map((c, idx) => ({
+        id: customStatusKey(c.id),
+        name: customStatusKey(c.id),
+        label: c.name,
+        order: STATE_MACHINE_TRANSITION_STATES.length + idx + 1,
+        bgColor: `${c.color_code}1A`,
+        textColor: c.color_code,
+        isSystem: false,
+        isCustom: true,
+        customId: c.id,
+        baseState: c.base_state,
+        description: `Custom status. Works like ${BASE_STATE_LABELS[c.base_state] || c.base_state}: the ticket engine, SLA and reports treat it exactly like its base.`,
+      }));
+    return [...STATE_MACHINE_TRANSITION_STATES, ...customs];
+  }, [customStatuses]);
+  const statusLabel = useCallback(
+    (key) => transitionStatuses.find((s) => s.name === key)?.label || key,
+    [transitionStatuses]
+  );
+  // A custom row follows its base: On Hold, or either In Progress row (by the ticket's owner).
+  const effectiveRowRule = useCallback((statusObj, rules) => {
+    if (!statusObj?.isCustom) return rules[statusObj?.name] || { allowed: [], type: 'editable' };
+    const bases = statusObj.baseState === 'on_hold'
+      ? ['On Hold/Pending']
+      : ['In Progress (CS-owned)', 'In Progress (Employee-owned)'];
+    const allowed = [...new Set(bases.flatMap((b) => rules[b]?.allowed || []))];
+    return { allowed, type: 'follows_base', bases };
+  }, []);
+  const [transitionRules, setTransitionRules] = useState(DEFAULT_STATE_MACHINE_TRANSITION_RULES);
   const [selectedTransitionStatus, setSelectedTransitionStatus] = useState('Open');
   const [savingTransitions, setSavingTransitions] = useState(false);
   const [hasTransitionChanges, setHasTransitionChanges] = useState(false);
@@ -1392,12 +1644,17 @@ export default function SuperAdminTicketConfig() {
       let changed = false;
 
       transitionStatuses.forEach((st) => {
+        // Custom statuses have no row of their own.
+        if (st.isCustom) return;
         if (!next[st.name]) {
           next[st.name] = { ...DEFAULT_STATE_MACHINE_TRANSITION_RULES[st.name] };
           changed = true;
         } else {
           const currentAllowed = next[st.name].allowed || [];
-          const validAllowed = currentAllowed.filter((target) => statusNames.includes(target));
+          // Custom keys survive until the custom list has loaded; after that, keys of archived
+          // statuses are dropped (the next save removes them on the server too).
+          const validAllowed = currentAllowed.filter((target) => statusNames.includes(target)
+            || (isCustomStatusKey(target) && !customStatusesLoaded));
           if (validAllowed.length !== currentAllowed.length) {
             next[st.name] = {
               ...next[st.name],
@@ -1410,7 +1667,7 @@ export default function SuperAdminTicketConfig() {
 
       return changed ? next : prev;
     });
-  }, [transitionStatuses]);
+  }, [transitionStatuses, customStatusesLoaded]);
 
   // Fast independent fetch for transition rules
   useEffect(() => {
@@ -1434,9 +1691,6 @@ export default function SuperAdminTicketConfig() {
                 return merged;
               });
             }
-            try {
-              localStorage.setItem('superadmin_ticket_transitions_config', JSON.stringify(val));
-            } catch {}
           }
         }
       })
@@ -1445,6 +1699,13 @@ export default function SuperAdminTicketConfig() {
       isMounted = false;
     };
   }, [transitionStatuses]);
+
+  // Old builds kept a local copy of the matrix; the server is now the only source.
+  useEffect(() => {
+    try {
+      localStorage.removeItem('superadmin_ticket_transitions_config');
+    } catch {}
+  }, []);
 
   // File Upload & Security Limits state
   const [fileConfig, setFileConfig] = useState(TS098_DEFAULT_FILE_CONFIG);
@@ -1485,13 +1746,7 @@ export default function SuperAdminTicketConfig() {
   const [windowConfig, setWindowConfig] = useState(() => {
     const cached = getCachedWindowConfiguration();
     if (cached && typeof cached.reopenWindowDays !== 'undefined') {
-      return {
-        reopenEnabled: Boolean(cached.reopenEnabled ?? true),
-        reopenWindowDays: Number(cached.reopenWindowDays ?? 2),
-        autoCloseEnabled: Boolean(cached.autoCloseEnabled ?? true),
-        autoCloseWindowDays: Number(cached.autoCloseWindowDays ?? 2),
-        archiveOnClosureEnabled: isMessageArchivalOnClosureEnabled(),
-      };
+      return toWindowFormState(cached, isMessageArchivalOnClosureEnabled());
     }
     return {
       ...TS100_DEFAULT_WINDOW_CONFIG,
@@ -1506,12 +1761,8 @@ export default function SuperAdminTicketConfig() {
     getWindowConfiguration()
       .then((cfg) => {
         if (isMounted && cfg) {
-          setWindowConfig({
-            reopenEnabled: Boolean(cfg.reopenEnabled ?? true),
-            reopenWindowDays: Number(cfg.reopenWindowDays ?? 2),
-            autoCloseEnabled: Boolean(cfg.autoCloseEnabled ?? true),
-            autoCloseWindowDays: Number(cfg.autoCloseWindowDays ?? 2),
-          });
+          setWindowConfig(toWindowFormState(cfg));
+          setMessageArchivalOnClosureEnabled(cfg.archiveOnClosureEnabled ?? true);
         }
       })
       .catch(() => {});
@@ -1532,7 +1783,10 @@ export default function SuperAdminTicketConfig() {
       notify_on_activity: true,
     },
   });
-  const [messagingSubTab, setMessagingSubTab] = useState('external'); // 'external' | 'internal'
+  const [savedMessagingPolicy, setSavedMessagingPolicy] = useState({
+    allow_delegated_employee: true,
+    internal_mode: 'requestor_cs_delegated',
+  });
   const [messagingSaving, setMessagingSaving] = useState(false);
 
   // Fast independent fetch for messaging participation configuration
@@ -1547,15 +1801,21 @@ export default function SuperAdminTicketConfig() {
             allow_full_history: true,
             notify_on_activity: true,
           };
+          const allowDelegated = Boolean(cfg.allow_delegated_employee ?? true);
+          const internalMode = cfg.internal?.mode || 'requestor_cs_delegated';
           setMessagingConfig({
             default_participants: cfg.default_participants || 'customer_cs',
-            allow_delegated_employee: Boolean(cfg.allow_delegated_employee ?? true),
+            allow_delegated_employee: allowDelegated,
             allow_full_history: Boolean(cfg.allow_full_history ?? true),
             notify_on_employee_join: Boolean(cfg.notify_on_employee_join ?? true),
             internal: {
               ...defaultInternal,
               ...(cfg.internal || {}),
             },
+          });
+          setSavedMessagingPolicy({
+            allow_delegated_employee: allowDelegated,
+            internal_mode: internalMode,
           });
         }
       })
@@ -1578,7 +1838,7 @@ export default function SuperAdminTicketConfig() {
         const normalizedDefaults = {
           status: val.status || 'Open',
           priority: val.priority || 'Low',
-          slaPolicy: val.slaPolicy || 'dynamic',
+          slaPolicy: normalizeSlaPolicy(val.slaPolicy),
         };
         if (!defaultsDraftDirtyRef.current) {
           setDefaultsConfig(normalizedDefaults);
@@ -1589,13 +1849,7 @@ export default function SuperAdminTicketConfig() {
       }
       if (numberFormatRes) {
         const val = numberFormatRes.value || numberFormatRes;
-        const loadedFormat = {
-          prefix: String(val.prefix || 'TKT').toUpperCase(),
-          includeDeptCode: Boolean(val.includeDeptCode ?? false),
-          deptCode: String(val.deptCode || '').toUpperCase(),
-          dateSegment: String(val.dateSegment || 'none'),
-          digitLength: Number(val.digitLength ?? 4),
-        };
+        const loadedFormat = normalizeNumberFormat(val);
         setSavedNumberFormat(loadedFormat);
         setHasEverSavedFormat(true);
         if (!numberFormatDraftDirtyRef.current) {
@@ -1650,7 +1904,7 @@ export default function SuperAdminTicketConfig() {
   const [categoryFeedbackToggles, setCategoryFeedbackToggles] = useState({});
 
   //  Ticket Defaults state (local component state for this sprint)
-  // Low priority and dynamic SLA policy are active system defaults, so they start as configured
+  // Low priority and Standard SLA policy are active system defaults, so they start as configured
   const [defaultsConfig, setDefaultsConfig] = useState(getCachedDefaultsConfig);
   const defaultsDraftDirtyRef = useRef(false);
   const [configuredDefaults, setConfiguredDefaults] = useState({
@@ -1684,7 +1938,7 @@ export default function SuperAdminTicketConfig() {
   const isEmailConfigured = Boolean(emailConfig && (emailConfig.isConfigured || emailConfig.is_configured));
   const [isAddingEmailConfig, setIsAddingEmailConfig] = useState(false);
   const [newEmailConfig, setNewEmailConfig] = useState({
-    provider: 'Resend',
+    provider: 'Brevo',
     apiKey: '',
     fromName: '',
     fromEmail: '',
@@ -1711,11 +1965,49 @@ export default function SuperAdminTicketConfig() {
   const [testingTemplate, setTestingTemplate] = useState({});
 
   // TS092: Branch-Specific Priority Levels & SLA Overrides state
-  const { selectedBranch } = useBranch();
+  const [configBranches, setConfigBranches] = useState([]);
+  const [configBranchesLoaded, setConfigBranchesLoaded] = useState(false);
+  const [configBranchId, setConfigBranchIdState] = useState(lastConfigBranchId);
+  const [branchSlaStep, setBranchSlaStepState] = useState(lastBranchSlaStep);
+  const setBranchSlaStep = useCallback((step) => {
+    lastBranchSlaStep = step;
+    setBranchSlaStepState(step);
+  }, []);
+  // Clicking the open section's header collapses it; clicking another opens that one instead.
+  const toggleBranchSlaStep = useCallback((step) => {
+    setBranchSlaStep(lastBranchSlaStep === step ? null : step);
+  }, [setBranchSlaStep]);
+  const [transitionSection, setTransitionSectionState] = useState(lastTransitionSection);
+  const toggleTransitionSection = useCallback((section) => {
+    const next = lastTransitionSection === section ? null : section;
+    lastTransitionSection = next;
+    setTransitionSectionState(next);
+  }, []);
+  const setConfigBranchId = useCallback((id) => {
+    lastConfigBranchId = id;
+    setConfigBranchIdState(id);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    getBranches()
+      .then((list) => {
+        if (!active) return;
+        const branches = Array.isArray(list) ? list : [];
+        setConfigBranches(branches);
+        const stillThere = branches.some((b) => b.id === lastConfigBranchId);
+        setConfigBranchId(stillThere ? lastConfigBranchId : (branches[0]?.id ?? null));
+      })
+      .catch(() => { if (active) setConfigBranches([]); })
+      .finally(() => { if (active) setConfigBranchesLoaded(true); });
+    return () => { active = false; };
+  }, [setConfigBranchId]);
+  const selectedBranch = useMemo(
+    () => configBranches.find((b) => b.id === configBranchId) || null,
+    [configBranches, configBranchId]
+  );
   const activeBranchKey = selectedBranch?.id || selectedBranch?.slug || 'system';
   const activeBranchName = selectedBranch?.name || 'All Branches (Global Scope)';
   const isGlobalBranchScope = !selectedBranch || activeBranchKey === 'all' || activeBranchKey === 'system' || selectedBranch.id === null;
-  const [branchSubSection, setBranchSubSection] = useState(BRANCH_SUBTAB_CATEGORIES);
   // Server-backed branch priorities keyed by branch id (never persisted client-side)
   const [branchPriorityData, setBranchPriorityData] = useState({});
   const [branchPriorityLoading, setBranchPriorityLoading] = useState(true);
@@ -1724,29 +2016,33 @@ export default function SuperAdminTicketConfig() {
   const [editingBranchOverride, setEditingBranchOverride] = useState(null);
   const [branchModalErrors, setBranchModalErrors] = useState({});
 
-  // TS090: Branch-Specific Ticket Categories & SLA Policies state
-  // Categories: System-wide default categories are ['IT', 'Service', 'Others'] — confirmed to map onto
-  // the real Department concept (Service, IT from items.departments) plus a local "Others" catch-all,
-  // same pattern already established for TS104's FEEDBACK_CATEGORIES.
-  // This is a DIFFERENT concept from "Equipment Categories" (hardware types in machine_categories)
-  // and "Problem Categories" (issue types in problem_categories).
+  // Categories visible to the selected branch and their SLA policy overrides
   const [branchCategoryData, setBranchCategoryData] = useState({});
   const [branchCategoryLoading, setBranchCategoryLoading] = useState(true);
   const [branchCategorySaving, setBranchCategorySaving] = useState(false);
-  const [categoryError, setCategoryError] = useState(null);
-  const [editingCategory, setEditingCategory] = useState(null); // { isNew, id, name, originalName }
-  const [categoryModalError, setCategoryModalError] = useState('');
   const [editingSlaPolicy, setEditingSlaPolicy] = useState(null); // { isNew, categoryName, priorityName, resolutionTimeLimit, originalResolutionTimeLimit, sysDefaultResolution, priorityColor }
   const [slaPolicyModalError, setSlaPolicyModalError] = useState('');
   const [slaCategoryFilter, setSlaCategoryFilter] = useState('ALL');
 
+  // System-wide Priority SLAs (shared baseline across Priority Levels, Department SLAs, and Branch SLAs)
+  const [prioritySlaItems, setPrioritySlaItems] = useState([]);
+  const [prioritySlaForm, setPrioritySlaForm] = useState({});
+  const [savedPrioritySlaForm, setSavedPrioritySlaForm] = useState({});
+  const [prioritySlaPolicy, setPrioritySlaPolicy] = useState(null);
+  const [prioritySlaLoading, setPrioritySlaLoading] = useState(true);
+  const [prioritySlaSaving, setPrioritySlaSaving] = useState(false);
+  const [prioritySlaErrors, setPrioritySlaErrors] = useState({});
+  const prioritySlaDirty = useMemo(
+    () => JSON.stringify(prioritySlaForm) !== JSON.stringify(savedPrioritySlaForm),
+    [prioritySlaForm, savedPrioritySlaForm]
+  );
+  const prioritySlaDirtyRef = useRef(false);
+  prioritySlaDirtyRef.current = prioritySlaDirty;
+
   const isAnyModalOpen = Boolean(
     editingItem !== null ||
-    editingWorkflow !== null ||
-    editingEscalation !== null ||
     editingQuestion !== null ||
     editingBranchOverride ||
-    editingCategory ||
     editingSlaPolicy ||
     showTestEmailModal ||
     showChangeApiKeyModal
@@ -1756,6 +2052,7 @@ export default function SuperAdminTicketConfig() {
   const hasUnsavedChanges = useCallback(() => {
     if (isAnyModalOpen) return true;
     if (businessHoursDirty) return true;
+    if (prioritySlaDirty) return true;
     if (transitionDraftDirtyRef.current || hasTransitionChanges) return true;
     if (numberFormatDraftDirty || numberFormatDraftDirtyRef.current) return true;
     if (ticketLimitDraftDirty || ticketLimitDraftDirtyRef.current) return true;
@@ -1769,6 +2066,7 @@ export default function SuperAdminTicketConfig() {
   }, [
     isAnyModalOpen,
     businessHoursDirty,
+    prioritySlaDirty,
     hasTransitionChanges,
     numberFormatDraftDirty,
     ticketLimitDraftDirty,
@@ -1785,12 +2083,11 @@ export default function SuperAdminTicketConfig() {
     setNumberFormatDraftDirty(false);
     ticketLimitDraftDirtyRef.current = false;
     setTicketLimitDraftDirty(false);
+    setPrioritySlaForm(savedPrioritySlaForm);
+    setPrioritySlaErrors({});
     setEditingItem(null);
-    setEditingWorkflow(null);
-    setEditingEscalation(null);
     setEditingQuestion(null);
     setEditingBranchOverride(null);
-    setEditingCategory(null);
     setEditingSlaPolicy(null);
   };
 
@@ -1809,7 +2106,7 @@ export default function SuperAdminTicketConfig() {
     if (!isEmailConfigured) {
       showConfirm(
         'Email Delivery Not Configured',
-        'Resend transactional email delivery is not configured yet. Would you like to configure your Resend API credentials now?',
+        'Brevo transactional email delivery is not configured yet. Would you like to configure your Brevo API credentials now?',
         () => {
           closeNotif();
           handleSelectSubTab(NOTIF_SUBTAB_EMAIL_DELIVERY);
@@ -1856,12 +2153,10 @@ export default function SuperAdminTicketConfig() {
       setRoutingLoading(true);
     }
     try {
-      const [configData, slaData, deptsData, workflowData, escalationData, formOptionsData, emailRes, tplRes, channelsRes, feedbackRes, feedbackStatusRes, catTogglesRes, windowRes, routingRes, limitRes, numberFormatRes, defaultsRes] = await Promise.all([
+      const [configData, slaData, deptsData, formOptionsData, emailRes, tplRes, channelsRes, feedbackRes, feedbackStatusRes, catTogglesRes, windowRes, routingRes, limitRes, numberFormatRes, defaultsRes] = await Promise.all([
         getSuperAdminConfig().catch(() => ({ equipment: [], priorities: [] })),
         getSLARules().catch(() => ({ sla_rules: [] })),
         getDepartments().catch(() => ({ departments: [] })),
-        getWorkflowStatuses().catch(() => ({ workflow_statuses: [] })),
-        getEscalationRules().catch(() => ({ escalation_rules: [] })),
         getTicketFormOptions().catch(() => ({ slas: [] })),
         getEmailConfiguration().catch(() => null),
         getEmailTemplates().catch(() => null),
@@ -1885,48 +2180,15 @@ export default function SuperAdminTicketConfig() {
           { sla_ID: 2, sla_name: 'Critical SLA', response_time_minutes: 30, resolution_time_minutes: 240 },
         ];
 
+      const sortByIdAsc = (rows) => [...(rows || [])].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0));
       setItems({
         ticketCategories: configData.ticket_categories || [],
-        equipment: configData.equipment || [],
+        equipment: sortByIdAsc(configData.equipment),
         priorities: configData.priorities || [],
         slaRules: rules,
         departments: depts,
         slas,
       });
-
-      if (workflowData.workflow_statuses && workflowData.workflow_statuses.length > 0) {
-        setWorkflowStatuses(
-          workflowData.workflow_statuses.map((s) => ({
-            id: s.id,
-            name: s.name,
-            description: s.description || '',
-            bgColor: s.bg_color || '#DBEAFE',
-            textColor: s.text_color || '#1D4ED8',
-            order: s.order_position || 1,
-            isSystem: Boolean(s.is_system),
-            requiresPreviousFulfilled: Boolean(s.requires_previous_fulfilled),
-            prerequisiteStatusId: s.prerequisite_status_id || null,
-            prerequisite: s.prerequisite || null,
-          }))
-        );
-      }
-
-      if (escalationData.escalation_rules && escalationData.escalation_rules.length > 0) {
-        setEscalationRules(
-          escalationData.escalation_rules.map((r) => ({
-            id: r.id,
-            name: r.name,
-            isActive: Boolean(r.is_active),
-            trigger: r.trigger,
-            condition: {
-              text: r.condition_text || '',
-              highlight: r.condition_highlight || '',
-            },
-            action: r.action,
-            notify: r.notify,
-          }))
-        );
-      }
 
       if (emailRes) {
         const data = emailRes?.data;
@@ -1939,8 +2201,8 @@ export default function SuperAdminTicketConfig() {
             from_name: data.fromName || data.from_name || '',
             fromEmail: data.fromEmail || data.from_email || '',
             from_email: data.fromEmail || data.from_email || '',
-            apiKey: data.apiKey || data.api_key || 're_•••••••••',
-            api_key: data.apiKey || data.api_key || 're_•••••••••',
+            apiKey: data.apiKey || data.api_key || BREVO_API_KEY_MASK,
+            api_key: data.apiKey || data.api_key || BREVO_API_KEY_MASK,
             lastTested: data.lastTested || data.last_tested || null,
             last_tested: data.lastTested || data.last_tested || null,
           });
@@ -2003,23 +2265,13 @@ export default function SuperAdminTicketConfig() {
       }
 
       if (windowRes) {
-        setWindowConfig({
-          reopenEnabled: Boolean(windowRes.reopenEnabled ?? true),
-          reopenWindowDays: Number(windowRes.reopenWindowDays ?? 2),
-          autoCloseEnabled: Boolean(windowRes.autoCloseEnabled ?? true),
-          autoCloseWindowDays: Number(windowRes.autoCloseWindowDays ?? 2),
-        });
+        setWindowConfig(toWindowFormState(windowRes));
+        setMessageArchivalOnClosureEnabled(windowRes.archiveOnClosureEnabled ?? true);
       }
 
       if (numberFormatRes) {
         const val = numberFormatRes.value || numberFormatRes;
-        const loadedFormat = {
-          prefix: String(val.prefix || 'TKT').toUpperCase(),
-          includeDeptCode: Boolean(val.includeDeptCode ?? false),
-          deptCode: String(val.deptCode || '').toUpperCase(),
-          dateSegment: String(val.dateSegment || 'none'),
-          digitLength: Number(val.digitLength ?? 4),
-        };
+        const loadedFormat = normalizeNumberFormat(val);
         setSavedNumberFormat(loadedFormat);
         setHasEverSavedFormat(true);
         if (!numberFormatDraftDirtyRef.current) {
@@ -2070,7 +2322,7 @@ export default function SuperAdminTicketConfig() {
         const normalizedDefaults = {
           status: val.status || 'Open',
           priority: val.priority || 'Low',
-          slaPolicy: val.slaPolicy || 'dynamic',
+          slaPolicy: normalizeSlaPolicy(val.slaPolicy),
         };
         if (!defaultsDraftDirtyRef.current) {
           setDefaultsConfig(normalizedDefaults);
@@ -2137,18 +2389,6 @@ export default function SuperAdminTicketConfig() {
     intervalMs: 15000,
   });
 
-  useEffect(() => {
-    if (!openMenuId) return;
-    const handler = (e) => {
-      if (!e.target.closest('[data-menu-id]') && !e.target.closest('.menu-trigger')) {
-        setOpenMenuId(null);
-        setMenuPos(null);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [openMenuId]);
-
   // Smooth scroll back to top of tab content area on tab/sub-tab switch
   useEffect(() => {
     if (isInitialMount.current) {
@@ -2169,7 +2409,7 @@ export default function SuperAdminTicketConfig() {
         });
       }
     }
-  }, [activeGroup, currentSubTab, branchSubSection]);
+  }, [activeGroup, currentSubTab]);
 
   const list = tab === TAB_TICKET_CATEGORIES
     ? (items.ticketCategories || [])
@@ -2178,80 +2418,168 @@ export default function SuperAdminTicketConfig() {
     : (items.priorities || []);
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return list;
+    const scoped = tab === TAB_TICKET_CATEGORIES && categoryBranchFilter
+      ? list.filter((item) => isCategoryVisibleTo(item, categoryBranchFilter))
+      : list;
+    if (!search.trim()) return scoped;
     const q = search.trim().toLowerCase();
-    return list.filter((item) => (item.name && item.name.toLowerCase().includes(q)) || (item.description && item.description.toLowerCase().includes(q)));
-  }, [list, search]);
+    return scoped.filter((item) => item.name && item.name.toLowerCase().includes(q));
+  }, [list, search, tab, categoryBranchFilter]);
 
   const handleAdd = () => {
-    setEditingItem({ id: null, name: '', description: '' });
+    setEditingItem({ id: null, name: '', branch_ids: [] });
     setEditName('');
-    setEditDescription('');
-    setEditColor(priorityColorOptions[0].value);
+    setTicketCategoryError('');
+    const defaultColor = SOLID_PRIORITY_COLOR_OPTIONS[0].value;
+    setEditColor(defaultColor);
+    setCustomHexInput(toColorInputHex(defaultColor));
   };
 
   const handleEdit = (item) => {
-    setOpenMenuId(null);
-    setMenuPos(null);
     setEditingItem(item);
     setEditName(item.name);
-    setEditDescription(item.description || '');
-    setEditColor(item.color || priorityColorOptions[0].value);
+    setTicketCategoryError('');
+    const initialColor = item.color || SOLID_PRIORITY_COLOR_OPTIONS[0].value;
+    setEditColor(initialColor);
+    setCustomHexInput(toColorInputHex(initialColor));
+  };
+
+  // Ticket Categories tab: name plus branch visibility (empty branchIds = all branches).
+  const handleSaveTicketCategory = async ({ name, branchIds }) => {
+    if (!editingItem || ticketCategorySaving) return;
+    const isNew = editingItem.id === null;
+    const payload = { name };
+    if (!editingItem.is_system_default) payload.branch_ids = branchIds;
+    setTicketCategoryError('');
+    setTicketCategorySaving(true);
+    try {
+      if (isNew) {
+        await createSuperAdminTicketCategory(payload);
+      } else {
+        await updateSuperAdminTicketCategory(editingItem.id, payload);
+      }
+    } catch (err) {
+      setTicketCategoryError(apiErrorMessage(err, 'Failed to save the ticket category.'));
+      setTicketCategorySaving(false);
+      return;
+    }
+    setTicketCategorySaving(false);
+    showSuccess('Saved', 'Ticket category has been saved.');
+    if (isNew) {
+      try {
+        const seedRes = await seedFeedbackCategory(name);
+        if (seedRes?.seeded && seedRes?.questions?.length > 0) {
+          setFeedbackQuestions((prev) => ({
+            ...prev,
+            [name]: seedRes.questions,
+          }));
+        }
+      } catch (seedErr) {
+        console.warn('Failed to seed feedback questions for new ticket category:', seedErr);
+      }
+    }
+    setEditingItem(null);
+    try {
+      const fresh = await getSuperAdminConfig();
+      if (fresh) {
+        setItems((prev) => ({ ...prev, ticketCategories: fresh.ticket_categories || prev.ticketCategories }));
+      }
+    } catch {}
+    await loadConfig({ source: 'background' });
+  };
+
+  const handleToggleTicketCategoryActive = (item) => {
+    const activate = !isActiveCategory(item);
+    const apply = async () => {
+      closeNotif();
+      try {
+        await updateSuperAdminTicketCategory(item.id, { name: item.name, is_active: activate });
+        setItems((prev) => ({
+          ...prev,
+          ticketCategories: (prev.ticketCategories || []).map((c) => (
+            c.id === item.id ? { ...c, is_active: activate } : c
+          )),
+        }));
+        showSuccess(
+          activate ? 'Category Activated' : 'Category Deactivated',
+          `"${item.name}" is now ${activate ? 'offered' : 'hidden'} on new tickets.`
+        );
+      } catch (err) {
+        showError('Could Not Update Category', apiErrorMessage(err, 'Something went wrong. Please try again.'));
+      }
+      await loadConfig({ source: 'background' });
+    };
+
+    if (activate) {
+      apply();
+      return;
+    }
+    showConfirm(
+      'Deactivate Ticket Category?',
+      `"${item.name}" will no longer be offered on new tickets in any branch. Existing tickets keep it.`,
+      apply,
+      { confirmText: 'Deactivate Category', confirmClassName: 'bg-red-600 hover:bg-red-700' }
+    );
   };
 
   const handleSaveItem = async () => {
     if (!editName.trim()) return;
+    const trimmedName = editName.trim();
     try {
-      if (tab === TAB_TICKET_CATEGORIES) {
+      let createdEquipmentId = null;
+      if (tab === TAB_EQUIPMENT) {
         const isNew = editingItem.id === null;
         if (isNew) {
-          await createSuperAdminTicketCategory({ name: editName.trim(), description: editDescription?.trim() || null });
+          const res = await createSuperAdminEquipment({ name: trimmedName });
+          createdEquipmentId = res?.id ?? res?.category?.id ?? null;
         } else {
-          await updateSuperAdminTicketCategory(editingItem.id, { name: editName.trim(), description: editDescription?.trim() || null });
-        }
-        showSuccess('Saved', 'Ticket category has been saved.');
-        if (isNew) {
-          try {
-            const seedRes = await seedFeedbackCategory(editName.trim());
-            if (seedRes?.seeded && seedRes?.questions?.length > 0) {
-              setFeedbackQuestions((prev) => ({
-                ...prev,
-                [editName.trim()]: seedRes.questions,
-              }));
-            }
-          } catch (seedErr) {
-            console.warn('Failed to seed feedback questions for new ticket category:', seedErr);
-          }
-        }
-      } else if (tab === TAB_EQUIPMENT) {
-        const isNew = editingItem.id === null;
-        if (isNew) {
-          await createSuperAdminEquipment({ name: editName.trim() });
-        } else {
-          await updateSuperAdminEquipment(editingItem.id, { name: editName.trim() });
+          await updateSuperAdminEquipment(editingItem.id, { name: trimmedName });
         }
         showSuccess('Saved', 'Equipment category has been saved.');
       } else {
         if (editingItem.id === null) {
-          await createSuperAdminPriority({ name: editName.trim(), color: editColor });
+          await createSuperAdminPriority({ name: trimmedName, color: editColor });
         } else {
-          await updateSuperAdminPriority(editingItem.id, { name: editName.trim(), color: editColor });
+          await updateSuperAdminPriority(editingItem.id, { name: trimmedName, color: editColor });
         }
         showSuccess('Saved', 'Priority has been saved.');
       }
       setEditingItem(null);
+      if (createdEquipmentId != null) {
+        setItems((prev) => {
+          const existing = prev.equipment || [];
+          const alreadyListed = existing.some((item) => Number(item.id) === Number(createdEquipmentId));
+          const next = alreadyListed
+            ? existing
+            : [...existing, { id: createdEquipmentId, name: trimmedName }];
+          return {
+            ...prev,
+            equipment: [...next].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0)),
+          };
+        });
+        flashEquipmentHighlight(createdEquipmentId);
+      }
       try {
         const fresh = await getSuperAdminConfig();
         if (fresh) {
           setItems((prev) => ({
             ...prev,
             ticketCategories: fresh.ticket_categories || prev.ticketCategories,
-            equipment: fresh.equipment || prev.equipment,
+            equipment: fresh.equipment
+              ? [...fresh.equipment].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0))
+              : prev.equipment,
             priorities: fresh.priorities || prev.priorities,
           }));
         }
       } catch {}
       await loadConfig({ source: 'background' });
+      if (tab === TAB_PRIORITY) {
+        await Promise.all([
+          loadPrioritySlas({ forceFormReset: true }),
+          loadBranchPriorities(),
+          loadBranchCategoriesAndSla(),
+        ]);
+      }
     } catch (err) {
       console.error(err);
       showError('Error', err?.response?.data?.message || 'Failed to save configuration settings.');
@@ -2259,8 +2587,6 @@ export default function SuperAdminTicketConfig() {
   };
 
   const handleDelete = (item) => {
-    setOpenMenuId(null);
-    setMenuPos(null);
     if (tab === TAB_TICKET_CATEGORIES) {
       if (item.is_system_default) {
         showError('Action Prohibited', `"${item.name}" is a core system default ticket category and cannot be deleted.`);
@@ -2268,7 +2594,7 @@ export default function SuperAdminTicketConfig() {
       }
       showConfirm(
         `Delete Ticket Category?`,
-        `Are you sure you want to delete the "${item.name}" ticket category?\n\nFeedback Form Impact: The feedback questions for this category will be deactivated. Existing feedback submissions will remain in analytics and history reports.`,
+        `Are you sure you want to delete the "${item.name}" ticket category from every branch?\n\nA category used by open tickets cannot be deleted. One used only by closed tickets is deactivated instead.\n\nFeedback Form Impact: The feedback questions for this category will be deactivated. Existing feedback submissions will remain in analytics and history reports.`,
         () => confirmDelete(item),
         { confirmText: 'Delete Category', confirmClassName: 'bg-red-600 hover:bg-red-700' }
       );
@@ -2286,16 +2612,22 @@ export default function SuperAdminTicketConfig() {
 
   const confirmDelete = async (item) => {
     closeNotif();
+    let archived = false;
     try {
       if (tab === TAB_TICKET_CATEGORIES) {
-        await deleteSuperAdminTicketCategory(item.id);
+        const result = await deleteSuperAdminTicketCategory(item.id);
+        archived = result?.deleted === false;
         try {
           await disableFeedbackCategory(item.name);
           setCategoryFeedbackToggles((prev) => ({ ...prev, [item.name]: false }));
         } catch (fbErr) {
           console.warn('Could not disable category feedback (non-critical):', fbErr);
         }
-        showSuccess('Deleted', `${item.name} has been deleted.`);
+        if (archived) {
+          showSuccess('Deactivated', `${item.name} is used by closed tickets, so it was deactivated instead of deleted.`);
+        } else {
+          showSuccess('Deleted', `${item.name} has been deleted.`);
+        }
       } else if (tab === TAB_EQUIPMENT) {
         await deleteSuperAdminEquipment(item.id);
         showSuccess('Deleted', `${item.name} has been deleted.`);
@@ -2308,7 +2640,9 @@ export default function SuperAdminTicketConfig() {
       setItems((prev) => ({
         ...prev,
         ticketCategories: tab === TAB_TICKET_CATEGORIES
-          ? (prev.ticketCategories || []).filter((c) => c.id !== item.id)
+          ? (archived
+            ? (prev.ticketCategories || []).map((c) => (c.id === item.id ? { ...c, is_active: false } : c))
+            : (prev.ticketCategories || []).filter((c) => c.id !== item.id))
           : prev.ticketCategories,
         equipment: tab === TAB_EQUIPMENT
           ? (prev.equipment || []).filter((e) => e.id !== item.id)
@@ -2319,222 +2653,18 @@ export default function SuperAdminTicketConfig() {
       }));
 
       await loadConfig({ source: 'background' });
+      if (tab === TAB_PRIORITY) {
+        await Promise.all([
+          loadPrioritySlas({ forceFormReset: true }),
+          loadBranchPriorities(),
+          loadBranchCategoriesAndSla(),
+        ]);
+      }
     } catch (err) {
       console.error(err);
       showError('Error', err?.response?.data?.message || 'Failed to delete item.');
       await loadConfig({ source: 'background' });
     }
-  };
-
-  // Workflow CRUD
-  const handleAddWorkflow = () => {
-    const nextOrder = workflowStatuses.length > 0
-      ? Math.max(...workflowStatuses.map((s) => s.order || 0)) + 1
-      : 1;
-    const preceding = workflowStatuses.slice().sort((a, b) => a.order - b.order).slice(-1)[0];
-    setEditingWorkflow({
-      id: null,
-      name: '',
-      description: '',
-      bgColor: workflowColorOptions[0].bgColor,
-      textColor: workflowColorOptions[0].textColor,
-      order: nextOrder,
-      isSystem: false,
-      requiresPreviousFulfilled: false,
-      prerequisiteStatusId: preceding ? preceding.id : '',
-    });
-  };
-
-  const handleEditWorkflow = (status) => {
-    setEditingWorkflow({
-      ...status,
-      requiresPreviousFulfilled: Boolean(status.requiresPreviousFulfilled),
-      prerequisiteStatusId: status.prerequisiteStatusId || '',
-    });
-  };
-
-  const handleSaveWorkflow = async () => {
-    if (!editingWorkflow.name.trim()) return;
-    try {
-      const payload = {
-        name: editingWorkflow.name.trim(),
-        description: editingWorkflow.description,
-        bg_color: editingWorkflow.bgColor,
-        text_color: editingWorkflow.textColor,
-        order_position: parseInt(editingWorkflow.order, 10) || 1,
-        requires_previous_fulfilled: Boolean(editingWorkflow.requiresPreviousFulfilled),
-        prerequisite_status_id: editingWorkflow.requiresPreviousFulfilled && editingWorkflow.prerequisiteStatusId
-          ? parseInt(editingWorkflow.prerequisiteStatusId, 10)
-          : null,
-      };
-
-      if (editingWorkflow.id === null) {
-        await createWorkflowStatus(payload);
-      } else {
-        await updateWorkflowStatus(editingWorkflow.id, payload);
-      }
-      setEditingWorkflow(null);
-      showSuccess('Saved', 'Workflow status has been saved.');
-      await loadConfig();
-    } catch (err) {
-      console.error('Failed to save workflow status:', err);
-      const errMsg = err?.response?.data?.message || 'Failed to save workflow status.';
-      showError('Error', errMsg);
-    }
-  };
-
-  const handleDeleteWorkflow = (status) => {
-    if (status.isSystem) {
-      showError('Protected Status', 'Core system workflow statuses cannot be deleted.');
-      return;
-    }
-    showConfirm('Delete Status?', `Are you sure you want to delete "${status.name}"?`, async () => {
-      closeNotif();
-      try {
-        await deleteWorkflowStatus(status.id);
-        showSuccess('Deleted', `${status.name} has been deleted.`);
-        setWorkflowStatuses((prev) => prev.filter((s) => s.id !== status.id));
-        await loadConfig({ source: 'background' });
-      } catch (err) {
-        console.error('Failed to delete workflow status:', err);
-        const errMsg = err?.response?.data?.message || 'Failed to delete workflow status.';
-        showError('Error', errMsg);
-        await loadConfig({ source: 'background' });
-      }
-    }, { confirmText: 'Delete', confirmClassName: 'bg-red-600 hover:bg-red-700' });
-  };
-
-  const handleResetDefaultWorkflow = () => {
-    showConfirm('Restore Workflow Defaults?', 'This will re-synchronize and restore the 6 canonical system workflow stages without removing custom statuses.', async () => {
-      closeNotif();
-      try {
-        await resetWorkflowStatuses();
-        showSuccess('Restored', 'Canonical workflow statuses restored.');
-        await loadConfig();
-      } catch (err) {
-        console.error('Failed to reset workflow statuses:', err);
-        const errMsg = err?.response?.data?.message || 'Failed to restore default workflow statuses.';
-        showError('Error', errMsg);
-      }
-    }, { confirmText: 'Restore Defaults', confirmClassName: 'bg-[#252578] hover:bg-[#1e1e62]' });
-  };
-
-  const handleMoveWorkflow = async (status, direction) => {
-    const sorted = workflowStatuses.slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-    const currentIndex = sorted.findIndex((s) => s.id === status.id);
-    if (currentIndex < 0) return;
-    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
-    if (targetIndex < 0 || targetIndex >= sorted.length) return;
-
-    const currentItem = sorted[currentIndex];
-    const targetItem = sorted[targetIndex];
-
-    const currentOrder = Number(currentItem.order) || (currentIndex + 1);
-    const targetOrder = Number(targetItem.order) || (targetIndex + 1);
-
-    setWorkflowStatuses((prev) =>
-      prev.map((s) => {
-        if (s.id === currentItem.id) return { ...s, order: targetOrder };
-        if (s.id === targetItem.id) return { ...s, order: currentOrder };
-        return s;
-      })
-    );
-
-    try {
-      await updateWorkflowStatus(currentItem.id, {
-        name: currentItem.name,
-        order_position: targetOrder,
-        bg_color: currentItem.bgColor,
-        text_color: currentItem.textColor,
-        requires_previous_fulfilled: Boolean(currentItem.requiresPreviousFulfilled),
-      });
-      await updateWorkflowStatus(targetItem.id, {
-        name: targetItem.name,
-        order_position: currentOrder,
-        bg_color: targetItem.bgColor,
-        text_color: targetItem.textColor,
-        requires_previous_fulfilled: Boolean(targetItem.requiresPreviousFulfilled),
-      });
-      showSuccess('Order Updated', `Moved "${currentItem.name}" ${direction}.`);
-    } catch {
-      await loadConfig({ source: 'background' });
-    }
-  };
-
-  // Escalation CRUD
-  const handleAddEscalation = () => {
-    setEditingEscalation({ id: null, name: '', isActive: true, trigger: '', condition: { text: '', highlight: '' }, action: '', notify: '' });
-  };
-
-  const handleEditEscalation = (rule) => {
-    setEditingEscalation({ ...rule, condition: { ...rule.condition } });
-  };
-
-  const handleToggleEscalation = async (ruleId) => {
-    try {
-      await toggleEscalationRule(ruleId);
-      await loadConfig();
-    } catch (err) {
-      console.error('Failed to toggle escalation rule:', err);
-      showError('Error', 'Failed to update escalation rule status.');
-    }
-  };
-
-  const [isSavingEscalation, setIsSavingEscalation] = useState(false);
-
-  const handleSaveEscalation = () => {
-    if (isSavingEscalation || !editingEscalation?.name?.trim()) return;
-    const isNew = editingEscalation.id === null;
-    showConfirm(
-      isNew ? 'Create Escalation Rule?' : 'Update Escalation Rule?',
-      `${isNew ? 'Creating' : 'Updating'} "${editingEscalation.name.trim()}" will immediately affect automated ticket escalation evaluation. Continue?`,
-      async () => {
-        closeNotif();
-        setIsSavingEscalation(true);
-        try {
-          const payload = {
-            name: editingEscalation.name.trim(),
-            is_active: editingEscalation.isActive,
-            trigger: editingEscalation.trigger,
-            condition_text: editingEscalation.condition?.text || '',
-            condition_highlight: editingEscalation.condition?.highlight || '',
-            action: editingEscalation.action,
-            notify: editingEscalation.notify,
-          };
-
-          if (isNew) {
-            await createEscalationRule(payload);
-          } else {
-            await updateEscalationRule(editingEscalation.id, payload);
-          }
-          setEditingEscalation(null);
-          showSuccess('Saved', 'Escalation rule has been saved.');
-          await loadConfig();
-        } catch (err) {
-          console.error('Failed to save escalation rule:', err);
-          showError('Error', 'Failed to save escalation rule.');
-        } finally {
-          setIsSavingEscalation(false);
-        }
-      },
-      { confirmText: isNew ? 'Create Rule' : 'Save Rule' }
-    );
-  };
-
-  const handleDeleteEscalation = (rule) => {
-    showConfirm('Delete Rule?', `Are you sure you want to delete "${rule.name}"?`, async () => {
-      closeNotif();
-      try {
-        await deleteEscalationRule(rule.id);
-        showSuccess('Deleted', `${rule.name} has been deleted.`);
-        setEscalationRules((prev) => prev.filter((r) => r.id !== rule.id));
-        await loadConfig({ source: 'background' });
-      } catch (err) {
-        console.error('Failed to delete escalation rule:', err);
-        showError('Error', 'Failed to delete escalation rule.');
-        await loadConfig({ source: 'background' });
-      }
-    }, { confirmText: 'Delete', confirmClassName: 'bg-red-600 hover:bg-red-700' });
   };
 
   const handleSlaInputChange = (priorityName, field, value) => {
@@ -2670,6 +2800,16 @@ export default function SuperAdminTicketConfig() {
     return { count: rules.length, text: `${rules.length} Priority Rules Configured` };
   };
 
+  // System rows edit as before. A custom status column is editable from every editable row and
+  // from the On Hold row (whose allowed list holds only custom keys). Custom rows are read only.
+  const isTransitionCellEditable = (sourceStatus, rule, targetStatus) => {
+    if (isCustomStatusKey(sourceStatus)) return false;
+    if (!isTransitionPossible(sourceStatus, targetStatus)) return false;
+    if (!rule || rule.type === 'terminal' || rule.type === 'fixed') return false;
+    if (rule.type === 'contextual') return isCustomStatusKey(targetStatus);
+    return true;
+  };
+
   const handleToggleTransition = (targetStatus) => {
     transitionDraftDirtyRef.current = true;
     setHasTransitionChanges(true);
@@ -2679,7 +2819,7 @@ export default function SuperAdminTicketConfig() {
         type: 'editable',
         description: `Transitions originating from ${selectedTransitionStatus}`,
       };
-      if (currentRule.type === 'terminal' || currentRule.type === 'fixed' || currentRule.type === 'contextual') return prev;
+      if (!isTransitionCellEditable(selectedTransitionStatus, currentRule, targetStatus)) return prev;
       const isAllowed = (currentRule.allowed || []).includes(targetStatus);
       const newAllowed = isAllowed
         ? currentRule.allowed.filter((s) => s !== targetStatus)
@@ -2704,7 +2844,7 @@ export default function SuperAdminTicketConfig() {
         type: 'editable',
         description: `Transitions originating from ${sourceStatus}`,
       };
-      if (currentRule.type === 'terminal' || currentRule.type === 'fixed' || currentRule.type === 'contextual') return prev;
+      if (!isTransitionCellEditable(sourceStatus, currentRule, targetStatus)) return prev;
       const isAllowed = (currentRule.allowed || []).includes(targetStatus);
       const newAllowed = isAllowed
         ? currentRule.allowed.filter((s) => s !== targetStatus)
@@ -2725,9 +2865,6 @@ export default function SuperAdminTicketConfig() {
       await updateTransitionRulesConfig(transitionRules);
       transitionDraftDirtyRef.current = false;
       setHasTransitionChanges(false);
-      try {
-        localStorage.setItem('superadmin_ticket_transitions_config', JSON.stringify(transitionRules));
-      } catch {}
       showSuccess('Saved Successfully', 'Ticket status transition rules have been saved and applied system-wide.');
     } catch (err) {
       showError('Save Failed', err.response?.data?.message || 'Failed to save transition rules.');
@@ -2738,7 +2875,8 @@ export default function SuperAdminTicketConfig() {
 
   const handleResetTransitions = async () => {
     try {
-      const res = await resetTransitionRulesConfig();
+      // Through ticket-service, so active custom status columns are copied from their base again.
+      const res = await resetTransitionsWithCustomStatuses();
       const val = res?.value || res;
       transitionDraftDirtyRef.current = false;
       const baseRules = (val && typeof val === 'object' && Object.keys(val).length > 0)
@@ -2750,16 +2888,9 @@ export default function SuperAdminTicketConfig() {
       });
       setTransitionRules(next);
       setHasTransitionChanges(false);
-      try {
-        localStorage.setItem('superadmin_ticket_transitions_config', JSON.stringify(next));
-      } catch {}
       showSuccess('Reset Complete', 'Transition rules have been restored to system defaults.');
-    } catch {
-      transitionDraftDirtyRef.current = false;
-      const next = { ...DEFAULT_STATE_MACHINE_TRANSITION_RULES };
-      setTransitionRules(next);
-      setHasTransitionChanges(false);
-      showSuccess('Reset Complete', 'Transition rules have been restored to system defaults.');
+    } catch (err) {
+      showError('Reset Failed', err.response?.data?.message || 'Failed to reset transition rules. Try again.');
     }
   };
 
@@ -2982,7 +3113,6 @@ export default function SuperAdminTicketConfig() {
         () => {
           closeNotif();
           setWindowConfig((prev) => ({ ...prev, archiveOnClosureEnabled: false }));
-          setMessageArchivalOnClosureEnabled(false);
         },
         {
           confirmText: 'Disable Archival',
@@ -2991,7 +3121,6 @@ export default function SuperAdminTicketConfig() {
       );
     } else {
       setWindowConfig((prev) => ({ ...prev, archiveOnClosureEnabled: true }));
-      setMessageArchivalOnClosureEnabled(true);
     }
   };
 
@@ -3023,16 +3152,30 @@ export default function SuperAdminTicketConfig() {
     }
   };
 
+  const handleToggleReassignmentLimit = () => {
+    setWindowConfig((prev) => ({ ...prev, reassignmentLimitEnabled: !prev.reassignmentLimitEnabled }));
+  };
+
+  const handleMaxReassignmentChange = (val) => {
+    setWindowConfig((prev) => ({ ...prev, maxReassignmentRequests: val }));
+    if (!isValidReassignmentLimit(val)) {
+      setWindowConfigErrors((prev) => ({ ...prev, maxReassignmentRequests: 'Enter a whole number from 1 to 100.' }));
+    } else {
+      setWindowConfigErrors((prev) => {
+        const next = { ...prev };
+        delete next.maxReassignmentRequests;
+        return next;
+      });
+    }
+  };
+
   const handleResetWindowConfig = async () => {
     try {
       await resetWindowConfiguration();
-      setWindowConfig({
-        ...TS100_DEFAULT_WINDOW_CONFIG,
-        archiveOnClosureEnabled: TS100_DEFAULT_WINDOW_CONFIG.archiveOnClosureEnabled ?? false,
-      });
+      setWindowConfig({ ...TS100_DEFAULT_WINDOW_CONFIG });
       setWindowConfigErrors({});
-      setMessageArchivalOnClosureEnabled(TS100_DEFAULT_WINDOW_CONFIG.archiveOnClosureEnabled ?? false);
-      showSuccess('Reset Complete', 'Reopen, auto-close, and message archival window rules have been restored to system defaults.');
+      setMessageArchivalOnClosureEnabled(TS100_DEFAULT_WINDOW_CONFIG.archiveOnClosureEnabled);
+      showSuccess('Reset Complete', 'Reopen, auto-close, message archival, and reassignment request rules have been restored to system defaults.');
     } catch (err) {
       showError('Reset Error', err.response?.data?.message || 'Failed to reset window rules.');
     }
@@ -3052,6 +3195,9 @@ export default function SuperAdminTicketConfig() {
         errors.autoCloseWindowDays = 'Please enter a valid duration of at least 1 day.';
       }
     }
+    if (windowConfig.reassignmentLimitEnabled && !isValidReassignmentLimit(windowConfig.maxReassignmentRequests)) {
+      errors.maxReassignmentRequests = 'Enter a whole number from 1 to 100.';
+    }
 
     if (Object.keys(errors).length > 0) {
       setWindowConfigErrors(errors);
@@ -3065,10 +3211,16 @@ export default function SuperAdminTicketConfig() {
         reopenWindowDays: parseInt(windowConfig.reopenWindowDays, 10),
         autoCloseEnabled: Boolean(windowConfig.autoCloseEnabled),
         autoCloseWindowDays: parseInt(windowConfig.autoCloseWindowDays, 10),
+        archiveOnClosureEnabled: Boolean(windowConfig.archiveOnClosureEnabled),
+        reassignmentLimitEnabled: Boolean(windowConfig.reassignmentLimitEnabled),
+        // While the limit is off an invalid number is left out, so the last saved value is kept.
+        ...(isValidReassignmentLimit(windowConfig.maxReassignmentRequests)
+          ? { maxReassignmentRequests: Number(windowConfig.maxReassignmentRequests) }
+          : {}),
       });
 
       setWindowConfigErrors({});
-      setMessageArchivalOnClosureEnabled(windowConfig.archiveOnClosureEnabled);
+      setMessageArchivalOnClosureEnabled(updated?.archiveOnClosureEnabled ?? windowConfig.archiveOnClosureEnabled);
       if (updated) {
         setWindowConfig((prev) => ({
           ...prev,
@@ -3076,9 +3228,12 @@ export default function SuperAdminTicketConfig() {
           reopenWindowDays: Number(updated.reopenWindowDays ?? prev.reopenWindowDays),
           autoCloseEnabled: Boolean(updated.autoCloseEnabled ?? prev.autoCloseEnabled),
           autoCloseWindowDays: Number(updated.autoCloseWindowDays ?? prev.autoCloseWindowDays),
+          archiveOnClosureEnabled: Boolean(updated.archiveOnClosureEnabled ?? prev.archiveOnClosureEnabled),
+          reassignmentLimitEnabled: Boolean(updated.reassignmentLimitEnabled ?? prev.reassignmentLimitEnabled),
+          maxReassignmentRequests: Number(updated.maxReassignmentRequests ?? prev.maxReassignmentRequests),
         }));
       }
-      showSuccess('Settings Saved', 'Closure window policies and message thread archival rules updated and saved successfully.');
+      showSuccess('Settings Saved', 'Closure window policies, message thread archival, and reassignment request rules updated and saved successfully.');
     } catch (err) {
       const msg = err.response?.data?.message || err.response?.data?.errors
         ? Object.values(err.response?.data?.errors || {}).flat().join(' ')
@@ -3087,24 +3242,40 @@ export default function SuperAdminTicketConfig() {
     }
   };
 
+  const isMessagingDirty =
+    Boolean(messagingConfig.allow_delegated_employee) !== Boolean(savedMessagingPolicy.allow_delegated_employee) ||
+    (messagingConfig.internal?.mode || 'requestor_cs_delegated') !== savedMessagingPolicy.internal_mode;
+
   const handleSaveMessagingConfig = async () => {
     try {
       setMessagingSaving(true);
-      const updated = await updateMessagingConfiguration(messagingConfig);
+      const res = await updateMessagingConfiguration(messagingConfig);
+      const updated = res?.data || res?.value || res;
       if (updated) {
+        const allowDelegated = Boolean(updated.allow_delegated_employee ?? messagingConfig.allow_delegated_employee);
+        const internalMode = updated.internal?.mode ?? messagingConfig.internal?.mode ?? 'requestor_cs_delegated';
         setMessagingConfig((prev) => ({
           ...prev,
           default_participants: updated.default_participants ?? prev.default_participants,
-          allow_delegated_employee: Boolean(updated.allow_delegated_employee ?? prev.allow_delegated_employee),
+          allow_delegated_employee: allowDelegated,
           allow_full_history: Boolean(updated.allow_full_history ?? prev.allow_full_history),
           notify_on_employee_join: Boolean(updated.notify_on_employee_join ?? prev.notify_on_employee_join),
           internal: {
-            mode: updated.internal?.mode ?? prev.internal?.mode ?? 'requestor_cs_delegated',
+            mode: internalMode,
             allow_direct_assigned: Boolean(updated.internal?.allow_direct_assigned ?? prev.internal?.allow_direct_assigned ?? true),
             allow_full_history: Boolean(updated.internal?.allow_full_history ?? prev.internal?.allow_full_history ?? true),
             notify_on_activity: Boolean(updated.internal?.notify_on_activity ?? prev.internal?.notify_on_activity ?? true),
           },
         }));
+        setSavedMessagingPolicy({
+          allow_delegated_employee: allowDelegated,
+          internal_mode: internalMode,
+        });
+      } else {
+        setSavedMessagingPolicy({
+          allow_delegated_employee: Boolean(messagingConfig.allow_delegated_employee),
+          internal_mode: messagingConfig.internal?.mode || 'requestor_cs_delegated',
+        });
       }
       showSuccess('Settings Saved', 'Ticket messaging participation configuration updated and saved successfully.');
     } catch (err) {
@@ -3120,17 +3291,23 @@ export default function SuperAdminTicketConfig() {
       const res = await resetMessagingConfiguration();
       const updated = res?.data || res?.value || res;
       if (updated) {
+        const allowDelegated = Boolean(updated.allow_delegated_employee ?? true);
+        const internalMode = updated.internal?.mode || 'requestor_cs_delegated';
         setMessagingConfig({
           default_participants: updated.default_participants || 'customer_cs',
-          allow_delegated_employee: Boolean(updated.allow_delegated_employee ?? true),
+          allow_delegated_employee: allowDelegated,
           allow_full_history: Boolean(updated.allow_full_history ?? true),
           notify_on_employee_join: Boolean(updated.notify_on_employee_join ?? true),
           internal: {
-            mode: updated.internal?.mode || 'requestor_cs_delegated',
+            mode: internalMode,
             allow_direct_assigned: Boolean(updated.internal?.allow_direct_assigned ?? true),
             allow_full_history: Boolean(updated.internal?.allow_full_history ?? true),
             notify_on_activity: Boolean(updated.internal?.notify_on_activity ?? true),
           },
+        });
+        setSavedMessagingPolicy({
+          allow_delegated_employee: allowDelegated,
+          internal_mode: internalMode,
         });
       }
       showSuccess('Reset Complete', 'Ticket messaging configuration has been reset to system defaults.');
@@ -3432,14 +3609,14 @@ export default function SuperAdminTicketConfig() {
         const payload = {
           status: defaultsConfig.status || 'Open',
           priority: newPriority,
-          slaPolicy: defaultsConfig.slaPolicy || 'dynamic',
+          slaPolicy: normalizeSlaPolicy(defaultsConfig.slaPolicy),
         };
         const res = await updateTicketDefaultsConfig(payload);
         const updated = res.value || res;
         const finalConfig = {
           status: updated.status || defaultsConfig.status || 'Open',
           priority: updated.priority || newPriority,
-          slaPolicy: updated.slaPolicy || defaultsConfig.slaPolicy || 'dynamic',
+          slaPolicy: normalizeSlaPolicy(updated.slaPolicy || defaultsConfig.slaPolicy),
         };
         defaultsDraftDirtyRef.current = false;
         setDefaultsConfig(finalConfig);
@@ -3483,7 +3660,6 @@ export default function SuperAdminTicketConfig() {
     if (newSlaPolicy === defaultsConfig.slaPolicy) return;
 
     const getPolicyLabel = (key) => {
-      if (key === 'dynamic') return 'Dynamic (Department & Priority Rule)';
       const found = (items.slas || []).find((s) => String(s.sla_ID) === String(key) || s.sla_name === key);
       return found?.sla_name || key;
     };
@@ -3549,7 +3725,7 @@ export default function SuperAdminTicketConfig() {
   const handleResetDefaults = () => {
     showConfirm(
       'Reset Ticket Defaults?',
-      'This will restore default ticket values (Open status, Low priority, Dynamic SLA Policy). Already created tickets will remain untouched.',
+      'This will restore default ticket values (Open status, Low priority, Standard SLA policy). Already created tickets will remain untouched.',
       async () => {
         closeNotif();
         try {
@@ -3558,7 +3734,7 @@ export default function SuperAdminTicketConfig() {
           const resetConfig = {
             status: val.status || 'Open',
             priority: val.priority || 'Low',
-            slaPolicy: val.slaPolicy || 'dynamic',
+            slaPolicy: normalizeSlaPolicy(val.slaPolicy),
           };
           setDefaultsConfig(resetConfig);
           setDefaultsErrors({});
@@ -3594,16 +3770,20 @@ export default function SuperAdminTicketConfig() {
     return String(1).padStart(padLen, '0');
   }, [numberFormatConfig.digitLength]);
 
+  // Preview only sample: never saved, it only renders the preview branch segment.
+  const [sampleBranchCode, setSampleBranchCode] = useState('');
+  const sampleBranchOptions = useMemo(
+    () => configBranches.filter((b) => b.code).map((b) => ({ value: String(b.code).toUpperCase(), label: `${b.name} (${String(b.code).toUpperCase()})` })),
+    [configBranches]
+  );
+  const previewBranchCode = numberFormatConfig.includeBranchCode
+    ? (sampleBranchCode || sampleBranchOptions[0]?.value || 'BRANCH')
+    : null;
+
   const livePreviewTicketNumber = useMemo(() => {
     const p = (numberFormatConfig.prefix || '').trim().toUpperCase() || 'TKT';
-    const dCode = numberFormatConfig.includeDeptCode
-      ? (numberFormatConfig.deptCode || '').trim().toUpperCase() || 'DEPT'
-      : null;
-    const datePart = livePreviewDatePart;
-    const seqPart = livePreviewSeqPart;
-
-    return [p, dCode, datePart, seqPart].filter(Boolean).join('-');
-  }, [numberFormatConfig.prefix, numberFormatConfig.includeDeptCode, numberFormatConfig.deptCode, livePreviewDatePart, livePreviewSeqPart]);
+    return [p, previewBranchCode, livePreviewDatePart, livePreviewSeqPart].filter(Boolean).join('-');
+  }, [numberFormatConfig.prefix, previewBranchCode, livePreviewDatePart, livePreviewSeqPart]);
 
   const validateNumberFormat = (config) => {
     const errors = {};
@@ -3611,17 +3791,8 @@ export default function SuperAdminTicketConfig() {
     // Prefix validation
     if (!config.prefix || !config.prefix.trim()) {
       errors.prefix = 'A prefix is required.';
-    } else if (!/^[A-Za-z0-9_-]+$/.test(config.prefix.trim())) {
-      errors.prefix = 'Prefix can only contain letters, numbers, hyphens, and underscores.';
-    }
-
-    // Branch/Department code validation (if enabled)
-    if (config.includeDeptCode) {
-      if (!config.deptCode || !config.deptCode.trim()) {
-        errors.deptCode = 'Please enter a department code or disable this segment.';
-      } else if (!/^[A-Za-z0-9_-]+$/.test(config.deptCode.trim())) {
-        errors.deptCode = 'Department code can only contain letters, numbers, and hyphens.';
-      }
+    } else if (!/^[A-Za-z0-9]{1,10}$/.test(config.prefix.trim())) {
+      errors.prefix = 'Prefix can only contain letters and digits (1 to 10 characters).';
     }
 
     // Sequential digit length validation
@@ -3651,30 +3822,10 @@ export default function SuperAdminTicketConfig() {
     }
   };
 
-  const handleIncludeDeptCodeChange = (checked) => {
+  const handleIncludeBranchCodeChange = (checked) => {
     numberFormatDraftDirtyRef.current = true;
     setNumberFormatDraftDirty(true);
-    setNumberFormatConfig((prev) => ({ ...prev, includeDeptCode: checked }));
-    if (numberFormatErrors.deptCode) {
-      setNumberFormatErrors((prev) => {
-        const next = { ...prev };
-        delete next.deptCode;
-        return next;
-      });
-    }
-  };
-
-  const handleDeptCodeChange = (val) => {
-    numberFormatDraftDirtyRef.current = true;
-    setNumberFormatDraftDirty(true);
-    setNumberFormatConfig((prev) => ({ ...prev, deptCode: val }));
-    if (numberFormatErrors.deptCode) {
-      setNumberFormatErrors((prev) => {
-        const next = { ...prev };
-        delete next.deptCode;
-        return next;
-      });
-    }
+    setNumberFormatConfig((prev) => ({ ...prev, includeBranchCode: checked }));
   };
 
   const handleDateSegmentChange = (val) => {
@@ -3714,8 +3865,7 @@ export default function SuperAdminTicketConfig() {
         setSavingNumberFormat(true);
         const normalized = {
           prefix: (numberFormatConfig.prefix || 'TKT').trim().toUpperCase(),
-          includeDeptCode: Boolean(numberFormatConfig.includeDeptCode),
-          deptCode: numberFormatConfig.includeDeptCode ? (numberFormatConfig.deptCode || '').trim().toUpperCase() : '',
+          includeBranchCode: Boolean(numberFormatConfig.includeBranchCode),
           dateSegment: numberFormatConfig.dateSegment,
           digitLength: parseInt(String(numberFormatConfig.digitLength).trim(), 10),
         };
@@ -3723,13 +3873,7 @@ export default function SuperAdminTicketConfig() {
         try {
           const res = await updateTicketNumberFormatConfig(normalized);
           const saved = res?.value || res || normalized;
-          const cleanSaved = {
-            prefix: String(saved.prefix || normalized.prefix).toUpperCase(),
-            includeDeptCode: Boolean(saved.includeDeptCode ?? normalized.includeDeptCode),
-            deptCode: String(saved.deptCode || normalized.deptCode).toUpperCase(),
-            dateSegment: String(saved.dateSegment || normalized.dateSegment),
-            digitLength: Number(saved.digitLength || normalized.digitLength),
-          };
+          const cleanSaved = normalizeNumberFormat(saved, normalized);
           numberFormatDraftDirtyRef.current = false;
           setNumberFormatDraftDirty(false);
           setNumberFormatConfig(cleanSaved);
@@ -3771,13 +3915,7 @@ export default function SuperAdminTicketConfig() {
         try {
           const res = await resetTicketNumberFormatConfig();
           const saved = res?.value || res || TS094_DEFAULT_FORMAT;
-          const cleanSaved = {
-            prefix: String(saved.prefix || TS094_DEFAULT_FORMAT.prefix).toUpperCase(),
-            includeDeptCode: Boolean(saved.includeDeptCode ?? TS094_DEFAULT_FORMAT.includeDeptCode),
-            deptCode: String(saved.deptCode || TS094_DEFAULT_FORMAT.deptCode).toUpperCase(),
-            dateSegment: String(saved.dateSegment || TS094_DEFAULT_FORMAT.dateSegment),
-            digitLength: Number(saved.digitLength || TS094_DEFAULT_FORMAT.digitLength),
-          };
+          const cleanSaved = normalizeNumberFormat(saved);
           numberFormatDraftDirtyRef.current = false;
           setNumberFormatDraftDirty(false);
           setNumberFormatConfig(cleanSaved);
@@ -4263,8 +4401,8 @@ export default function SuperAdminTicketConfig() {
     const errors = {};
     if (!newEmailConfig.apiKey || !newEmailConfig.apiKey.trim()) {
       errors.apiKey = 'API Key is required and cannot be null or empty.';
-    } else if (!newEmailConfig.apiKey.trim().startsWith('re_')) {
-      errors.apiKey = 'Resend API Key must start with "re_".';
+    } else if (getBrevoApiKeyFormatError(newEmailConfig.apiKey)) {
+      errors.apiKey = getBrevoApiKeyFormatError(newEmailConfig.apiKey);
     } else if (newEmailConfig.apiKey.trim().length < 8) {
       errors.apiKey = 'API Key must be at least 8 characters.';
     }
@@ -4306,16 +4444,16 @@ export default function SuperAdminTicketConfig() {
             from_name: configData.fromName || configData.from_name || newEmailConfig.fromName.trim(),
             fromEmail: configData.fromEmail || configData.from_email || newEmailConfig.fromEmail.trim(),
             from_email: configData.fromEmail || configData.from_email || newEmailConfig.fromEmail.trim(),
-            apiKey: configData.apiKey || configData.api_key || 're_•••••••••',
-            api_key: configData.apiKey || configData.api_key || 're_•••••••••',
+            apiKey: configData.apiKey || configData.api_key || BREVO_API_KEY_MASK,
+            api_key: configData.apiKey || configData.api_key || BREVO_API_KEY_MASK,
             lastTested: configData.lastTested || configData.last_tested || null,
             last_tested: configData.lastTested || configData.last_tested || null,
           });
           setIsAddingEmailConfig(false);
-          setNewEmailConfig({ provider: 'Resend', apiKey: '', fromName: '', fromEmail: '' });
+          setNewEmailConfig({ provider: 'Brevo', apiKey: '', fromName: '', fromEmail: '' });
           showSuccess(
             'Email Configuration Saved',
-            'Resend email delivery gateway has been verified and configured successfully.'
+            'Brevo email delivery gateway has been verified and configured successfully.'
           );
         } catch (err) {
           const errMsg = err?.response?.data?.errors?.apiKey || err?.response?.data?.message || err?.message || 'Failed to verify and save email configuration.';
@@ -4334,6 +4472,8 @@ export default function SuperAdminTicketConfig() {
     const errors = {};
     if (!newEmailConfig.apiKey || !newEmailConfig.apiKey.trim()) {
       errors.apiKey = 'API Key is required to send a test email.';
+    } else if (getBrevoApiKeyFormatError(newEmailConfig.apiKey)) {
+      errors.apiKey = getBrevoApiKeyFormatError(newEmailConfig.apiKey);
     }
     if (!newEmailConfig.fromName || !newEmailConfig.fromName.trim()) {
       errors.fromName = 'From Name is required to send a test email.';
@@ -4358,8 +4498,9 @@ export default function SuperAdminTicketConfig() {
       setChangeApiKeyError('API Key is required and cannot be null or empty.');
       return;
     }
-    if (!changeApiKeyInput.trim().startsWith('re_')) {
-      setChangeApiKeyError('Resend API Key must start with "re_".');
+    const changeKeyFormatError = getBrevoApiKeyFormatError(changeApiKeyInput);
+    if (changeKeyFormatError) {
+      setChangeApiKeyError(changeKeyFormatError);
       return;
     }
     if (changeApiKeyInput.trim().length < 8) {
@@ -4380,15 +4521,15 @@ export default function SuperAdminTicketConfig() {
             ...configData,
             isConfigured: true,
             is_configured: true,
-            apiKey: 're_•••••••••',
-            api_key: 're_•••••••••',
+            apiKey: BREVO_API_KEY_MASK,
+            api_key: BREVO_API_KEY_MASK,
           }));
           setShowChangeApiKeyModal(false);
           setChangeApiKeyInput('');
           setChangeApiKeyError(null);
-          showSuccess('API Key Updated', 'Resend API key has been verified and changed successfully.');
+          showSuccess('API Key Updated', 'Brevo API key has been verified and changed successfully.');
         } catch (err) {
-          const errMsg = err?.response?.data?.errors?.apiKey || err?.response?.data?.message || err?.message || 'Failed to verify new API key with Resend.';
+          const errMsg = err?.response?.data?.errors?.apiKey || err?.response?.data?.message || err?.message || 'Failed to verify new API key with Brevo.';
           setChangeApiKeyError(errMsg);
         }
       },
@@ -4436,12 +4577,12 @@ export default function SuperAdminTicketConfig() {
         from_name: configData.fromName || configData.from_name || currentFromName.trim(),
         fromEmail: configData.fromEmail || configData.from_email || currentFromEmail.trim(),
         from_email: configData.fromEmail || configData.from_email || currentFromEmail.trim(),
-        apiKey: configData.apiKey || configData.api_key || 're_•••••••••',
-        api_key: configData.apiKey || configData.api_key || 're_•••••••••',
+        apiKey: configData.apiKey || configData.api_key || BREVO_API_KEY_MASK,
+        api_key: configData.apiKey || configData.api_key || BREVO_API_KEY_MASK,
       });
       showSuccess(
         'Email Configuration Saved',
-        'Transactional email sender settings for Resend have been updated successfully.'
+        'Transactional email sender settings for Brevo have been updated successfully.'
       );
     } catch (err) {
       const errMsg = err?.response?.data?.message || err?.message || 'Failed to update email configuration.';
@@ -4452,7 +4593,7 @@ export default function SuperAdminTicketConfig() {
   const handleRemoveEmailConfig = () => {
     showConfirm(
       'Remove Email Configuration?',
-      'Are you sure you want to remove the Resend email configuration? Email alerts will be suspended until a new configuration is added.',
+      'Are you sure you want to remove the Brevo email configuration? Email alerts will be suspended until a new configuration is added.',
       async () => {
         closeNotif();
         try {
@@ -4506,13 +4647,165 @@ export default function SuperAdminTicketConfig() {
       }
       showSuccess(
         'Test Email Sent',
-        res.message || `A test verification email was successfully delivered to ${testEmailRecipient} via Resend.`
+        res.message || `A test verification email was successfully delivered to ${testEmailRecipient} via Brevo.`
       );
     } catch (err) {
       setIsTestingEmail(false);
-      const errMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message || 'Failed to dispatch test email through Resend.';
+      const errMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message || 'Failed to dispatch test email through Brevo.';
       setEmailConfigErrors((prev) => ({ ...prev, testEmail: errMsg }));
     }
+  };
+
+  // ==========================================
+  // System-wide Priority SLAs Handlers
+  // ==========================================
+
+  const PRIORITY_SLA_POLICY_FALLBACK = {
+    mode: 'new_tickets_only',
+    recalculatesExistingOpenTickets: false,
+    tooltip: 'Changes to system-wide Priority SLAs immediately update inherited Branch SLAs and apply to new tickets (or when you run Recalculate Open Tickets). Branches with custom overrides keep their overrides.',
+  };
+
+  const applyPrioritySlasResponse = useCallback((data, { forceFormReset = false } = {}) => {
+    const list = Array.isArray(data?.priorities) ? data.priorities : [];
+    setPrioritySlaItems(list);
+    if (data?.slaChangePolicy) {
+      setPrioritySlaPolicy(data.slaChangePolicy);
+    }
+    const nextForm = {};
+    list.forEach((p) => {
+      nextForm[p.id] = {
+        response_time_limit: String(p.responseTimeLimit ?? ''),
+        resolution_time_limit: String(p.resolutionTimeLimit ?? ''),
+      };
+    });
+    setSavedPrioritySlaForm(nextForm);
+    if (forceFormReset || !prioritySlaDirtyRef.current) {
+      setPrioritySlaForm(nextForm);
+      setPrioritySlaErrors({});
+    }
+  }, []);
+
+  const loadPrioritySlas = useCallback(async ({ forceFormReset = false } = {}) => {
+    if (typeof getPrioritySlas !== 'function') {
+      setPrioritySlaLoading(false);
+      return;
+    }
+    try {
+      const data = await getPrioritySlas();
+      applyPrioritySlasResponse(data, { forceFormReset });
+    } catch (err) {
+      console.error('Failed to load priority SLAs:', err);
+    } finally {
+      setPrioritySlaLoading(false);
+    }
+  }, [applyPrioritySlasResponse]);
+
+  useEffect(() => {
+    setPrioritySlaLoading(true);
+    loadPrioritySlas();
+  }, [loadPrioritySlas]);
+
+  useRealtimeRefresh({
+    refresh: () => loadPrioritySlas(),
+    channels: [
+      { name: 'ticket-updates', event: 'ticket.changed' },
+      { name: 'ticket-updates', event: 'branch.priority.changed' },
+      { name: 'ticket-updates', event: 'branch.sla_policy.changed' },
+    ],
+    shouldRefresh: ({ source, payload }) => source !== 'websocket' || !payload?.type || payload?.type === 'config',
+    intervalMs: 30000,
+  });
+
+  const handlePrioritySlaInputChange = (priorityId, field, value) => {
+    setPrioritySlaForm((prev) => ({
+      ...prev,
+      [priorityId]: {
+        ...(prev[priorityId] || {}),
+        [field]: value,
+      },
+    }));
+    setPrioritySlaErrors((prev) => {
+      if (!prev[priorityId]) return prev;
+      const copy = { ...prev };
+      delete copy[priorityId];
+      return copy;
+    });
+  };
+
+  const handleResetPrioritySlas = () => {
+    setPrioritySlaForm(savedPrioritySlaForm);
+    setPrioritySlaErrors({});
+  };
+
+  const persistPrioritySlas = async (payload) => {
+    setPrioritySlaSaving(true);
+    try {
+      const res = await savePrioritySlas({ priorities: payload });
+      applyPrioritySlasResponse(res, { forceFormReset: true });
+      await Promise.all([
+        loadConfig({ source: 'background' }),
+        loadBranchPriorities(),
+        loadBranchCategoriesAndSla(),
+      ]);
+      showSuccess(
+        'Priority SLAs Saved',
+        res?.message || 'System-wide Priority SLAs updated. Inherited Branch SLAs and new tickets reflect these changes.'
+      );
+    } catch (err) {
+      console.error('Failed to save priority SLAs:', err);
+      showError('Save Failed', apiErrorMessage(err, 'Failed to save system-wide Priority SLAs.'));
+    } finally {
+      setPrioritySlaSaving(false);
+    }
+  };
+
+  const handleSavePrioritySlas = () => {
+    if (prioritySlaSaving || prioritySlaItems.length === 0) return;
+
+    const errs = {};
+    const payload = [];
+
+    for (const p of prioritySlaItems) {
+      const row = prioritySlaForm[p.id] || {};
+      const resp = parseInt(row.response_time_limit, 10);
+      const res = parseInt(row.resolution_time_limit, 10);
+
+      if (isNaN(resp) || resp < 1 || resp > 525600) {
+        errs[p.id] = 'Response time must be between 1 minute and 365 days.';
+        continue;
+      }
+      if (isNaN(res) || res < 1 || res > 525600) {
+        errs[p.id] = 'Resolution time must be between 1 minute and 365 days.';
+        continue;
+      }
+      if (res < resp) {
+        errs[p.id] = 'Resolution time cannot be shorter than response time.';
+        continue;
+      }
+
+      payload.push({
+        id: p.id,
+        response_time_limit: resp,
+        resolution_time_limit: res,
+      });
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setPrioritySlaErrors(errs);
+      return;
+    }
+
+    setPrioritySlaErrors({});
+    showConfirm(
+      'Save System-wide Priority SLAs?',
+      `Updating these Priority SLAs will immediately update inherited Branch SLAs and System-wide References across every branch.\n\nLimits count ${describeBusinessHours(savedBusinessHours)}. ${prioritySlaPolicy?.tooltip || PRIORITY_SLA_POLICY_FALLBACK.tooltip}`,
+      () => {
+        closeNotif();
+        persistPrioritySlas(payload);
+      },
+      { confirmText: 'Save Priority SLAs', cancelText: 'Cancel' }
+    );
   };
 
   // ==========================================
@@ -4530,6 +4823,8 @@ export default function SuperAdminTicketConfig() {
   // Always read from the API so the UI is correct immediately after a reload.
   const loadBranchPriorities = useCallback(async () => {
     const branchId = activeBranchKey;
+    // Wait for the branch list so the tab never fetches the global scope by accident.
+    if (!configBranchesLoaded) return;
     try {
       const data = await getBranchPriorities(branchId);
       setBranchPriorityData((prev) => ({ ...prev, [branchId]: data }));
@@ -4538,7 +4833,7 @@ export default function SuperAdminTicketConfig() {
     } finally {
       setBranchPriorityLoading(false);
     }
-  }, [activeBranchKey]);
+  }, [activeBranchKey, configBranchesLoaded]);
 
   useEffect(() => {
     setBranchPriorityLoading(true);
@@ -4608,6 +4903,7 @@ export default function SuperAdminTicketConfig() {
         : await updateBranchPriority(activeBranchKey, editing.overrideId, payload);
 
       applyBranchPriorityResponse(data);
+      loadPrioritySlas();
       setEditingBranchOverride(null);
       showSuccess(
         editing.isNew ? 'Override Created' : 'Override Updated',
@@ -4698,6 +4994,7 @@ export default function SuperAdminTicketConfig() {
         try {
           const data = await deleteBranchPriority(activeBranchKey, override.id);
           applyBranchPriorityResponse(data);
+          loadPrioritySlas();
           showSuccess(
             'Override Removed',
             `${override.name} Priority has been reverted to the system-wide default for ${activeBranchName}.`
@@ -4724,20 +5021,21 @@ export default function SuperAdminTicketConfig() {
   };
 
   // ==========================================
-  // TS090: Branch-Specific Ticket Categories & SLA Policies Handlers
+  // Branch Category × Priority SLA Policy Handlers
   // ==========================================
 
   const loadBranchCategoriesAndSla = useCallback(async () => {
     const branchId = activeBranchKey;
+    if (!configBranchesLoaded) return;
     try {
       const data = await getBranchCategoriesAndSla(branchId);
       setBranchCategoryData((prev) => ({ ...prev, [branchId]: data }));
     } catch (err) {
-      console.error('Failed to load branch categories and SLA policies:', err);
+      console.error('Failed to load branch SLA policies:', err);
     } finally {
       setBranchCategoryLoading(false);
     }
-  }, [activeBranchKey]);
+  }, [activeBranchKey, configBranchesLoaded]);
 
   useEffect(() => {
     setBranchCategoryLoading(true);
@@ -4761,28 +5059,27 @@ export default function SuperAdminTicketConfig() {
   // Computed Category x Priority SLA matrix for active branch from backend
   const currentBranchSlaMatrix = useMemo(() => {
     const policies = branchCategoryData[activeBranchKey]?.slaPolicies || [];
-    const colorMap = {
-      Critical: 'bg-red-100 text-red-700',
-      High: 'bg-orange-100 text-orange-700',
-      Medium: 'bg-yellow-100 text-yellow-700',
-      Low: 'bg-green-100 text-green-700',
-    };
-    return policies.map((p) => ({
-      id: p.id,
-      key: p.key,
-      branchId: p.branchId,
-      categoryId: p.categoryId,
-      categoryName: p.categoryName,
-      priorityName: p.priority,
-      isOverride: p.isOverride,
-      isInherited: !p.isOverride,
-      resolutionTimeLimit: p.resolutionTimeLimit,
-      responseTimeLimit: p.responseTimeLimit,
-      systemDefaultResolution: p.systemDefaultResolution,
-      sysDefaultResponse: p.systemDefaultResponse,
-      priorityColor: colorMap[p.priority] || 'bg-gray-100 text-gray-700',
-    }));
-  }, [branchCategoryData, activeBranchKey]);
+    return policies.map((p) => {
+      const matchedPriority = (items.priorities || []).find(
+        (pr) => String(pr.name || '').toLowerCase() === String(p.priority || '').toLowerCase()
+      );
+      return {
+        id: p.id,
+        key: p.key,
+        branchId: p.branchId,
+        categoryId: p.categoryId,
+        categoryName: p.categoryName,
+        priorityName: p.priority,
+        isOverride: p.isOverride,
+        isInherited: !p.isOverride,
+        resolutionTimeLimit: p.resolutionTimeLimit,
+        responseTimeLimit: p.responseTimeLimit,
+        sysDefaultResolution: p.systemDefaultResolution,
+        sysDefaultResponse: p.systemDefaultResponse,
+        priorityColor: matchedPriority?.color || null,
+      };
+    });
+  }, [branchCategoryData, activeBranchKey, items.priorities]);
 
   const branchCatSlaPolicy = useMemo(() => {
     return branchCategoryData[activeBranchKey]?.slaChangePolicy || {
@@ -4791,116 +5088,6 @@ export default function SuperAdminTicketConfig() {
       tooltip: 'Changes to branch category SLA policies apply to tickets created after the update. Existing open tickets retain the deadlines calculated at creation.',
     };
   }, [branchCategoryData, activeBranchKey]);
-
-  // Open modal to add a new category for this branch
-  const handleOpenAddCategoryModal = () => {
-    if (isGlobalBranchScope) {
-      showError(
-        'Branch Selection Required',
-        'Branch custom categories are scoped to an individual physical branch. Please select an operational branch (Main Office, North Luzon Hub, Cebu City Office) from the selector above to add a custom category.'
-      );
-      return;
-    }
-    setCategoryError(null);
-    setCategoryModalError('');
-    setEditingCategory({
-      isNew: true,
-      name: '',
-      description: '',
-    });
-  };
-
-  // Open modal to edit an existing custom category
-  const handleOpenEditCategoryModal = (cat) => {
-    setCategoryError(null);
-    setCategoryModalError('');
-    setEditingCategory({
-      isNew: false,
-      id: cat.id,
-      name: cat.name,
-      description: cat.description || '',
-      originalName: cat.name,
-    });
-  };
-
-  // Save new or edited category
-  const handleSaveCategory = async () => {
-    if (!editingCategory || branchCategorySaving) return;
-    const trimmed = (editingCategory.name || '').trim();
-    if (!trimmed) {
-      setCategoryModalError('Please enter a category name.');
-      return;
-    }
-
-    setCategoryModalError('');
-    setBranchCategorySaving(true);
-    try {
-      if (editingCategory.isNew) {
-        const res = await createBranchCategory(activeBranchKey, {
-          category_name: trimmed,
-          description: editingCategory.description || null,
-        });
-        showSuccess('Category Created', res.message || `Category "${trimmed}" created for ${activeBranchName}.`);
-      } else {
-        const res = await updateBranchCategory(activeBranchKey, editingCategory.id, {
-          category_name: trimmed,
-          description: editingCategory.description || null,
-        });
-        showSuccess('Category Updated', res.message || `Category "${trimmed}" updated.`);
-      }
-      setEditingCategory(null);
-      await loadBranchCategoriesAndSla();
-    } catch (err) {
-      const msg = err.response?.data?.message || err.message || 'Failed to save category.';
-      setCategoryModalError(msg);
-    } finally {
-      setBranchCategorySaving(false);
-    }
-  };
-
-  // Remove a branch-specific category
-  const handleRemoveCategory = (cat) => {
-    setCategoryError(null);
-
-    // Fast client-side hint; backend authoritatively enforces open ticket block
-    if (cat.inUse || (cat.openTicketCount && cat.openTicketCount > 0)) {
-      setCategoryError({
-        categoryName: cat.name,
-        message: `Cannot remove "${cat.name}": it is referenced by ${cat.openTicketCount || 1} active open ticket(s) in this branch. Resolve or reassign active tickets before deleting.`,
-      });
-      return;
-    }
-
-    showConfirm(
-      `Remove "${cat.name}" Category?`,
-      `Are you sure you want to remove the "${cat.name}" category from ${activeBranchName}? This action cannot be undone.`,
-      async () => {
-        closeNotif();
-        try {
-          const res = await deleteBranchCategory(activeBranchKey, cat.id);
-          showSuccess('Category Removed', res.message || `Category "${cat.name}" removed.`);
-          // Reload from the server (the list lives in branchCategoryData per branch).
-          await loadBranchCategoriesAndSla();
-        } catch (err) {
-          const body = err.response?.data;
-          if (err.response?.status === 409 || err.response?.status === 422) {
-            setCategoryError({
-              categoryName: cat.name,
-              message: body?.message || `Cannot remove "${cat.name}": open tickets currently reference this category.`,
-            });
-          } else {
-            showError('Could Not Remove Category', body?.message || 'Something went wrong. Please try again.');
-          }
-          loadBranchCategoriesAndSla();
-        }
-      },
-      {
-        confirmText: 'Remove Category',
-        confirmClassName: 'bg-red-600 hover:bg-red-700',
-        cancelText: 'Cancel',
-      }
-    );
-  };
 
   // Open modal to set or edit an SLA policy
   const handleOpenSlaPolicyModal = (item) => {
@@ -5021,32 +5208,32 @@ export default function SuperAdminTicketConfig() {
     );
   };
 
-  // Reset categories and SLA policies to seeded defaults
-  const handleResetBranchCategories = () => {
+  // Clear this branch's category SLA overrides and the categories only it can see
+  const handleResetBranchCategorySlas = () => {
     if (isGlobalBranchScope) {
       showError(
         'Branch Selection Required',
-        'Cannot reset global system defaults. Choose an operational branch from the selector above to reset its custom categories and SLA overrides.'
+        'Cannot reset global system defaults. Choose an operational branch from the selector above.'
       );
       return;
     }
     showConfirm(
-      'Reset Branch Categories & SLAs?',
-      `Are you sure you want to reset all custom categories and SLA policies for ${activeBranchName} to the system defaults?`,
+      'Reset Category SLAs & Branch Categories?',
+      `This removes every category × priority SLA override at ${activeBranchName}.\n\nIt also removes categories visible only to ${activeBranchName}: unused ones are deleted, ones with only closed tickets are deactivated, and ones with open tickets are kept.\n\nPriority SLA overrides are not changed.`,
       async () => {
         closeNotif();
-        setCategoryError(null);
         try {
           const res = await resetBranchCategoriesToDefaults(activeBranchKey);
-          showSuccess('Reset Complete', res.message || `Categories and SLA policies for ${activeBranchName} restored to system defaults.`);
+          showSuccess('Reset Complete', res.message || `Category SLA overrides for ${activeBranchName} were removed.`);
           await loadBranchCategoriesAndSla();
+          await loadConfig({ source: 'background' });
         } catch (err) {
           const msg = err.response?.data?.message || err.message || 'Failed to reset branch configuration.';
           showError('Reset Failed', msg);
         }
       },
       {
-        confirmText: 'Reset Defaults',
+        confirmText: 'Reset Branch',
         confirmClassName: 'bg-red-600 hover:bg-red-700',
         cancelText: 'Cancel',
       }
@@ -5094,20 +5281,29 @@ export default function SuperAdminTicketConfig() {
                 key={group.id}
                 type="button"
                 onClick={() => handleSelectGroup(group.id)}
-                className={`px-3 py-2 sm:px-1 sm:pb-3 sm:pt-1 text-xs sm:text-sm transition-all relative cursor-pointer border-b-2 shrink-0 whitespace-nowrap ${
+                className={`inline-flex items-center gap-2 px-3 py-2 sm:px-1 sm:pb-3 sm:pt-1 text-xs sm:text-sm transition-all relative cursor-pointer border-b-2 shrink-0 whitespace-nowrap ${
                   isActive
                     ? 'border-[#252578] text-[#252578] font-bold'
                     : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300 font-medium'
                 }`}
               >
-                {group.label}
+                <span>{group.label}</span>
+                {group.id === GROUP_ACCESS && ticketingPendingCount > 0 && (
+                  <span
+                    className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-bold text-white"
+                    aria-label={`${ticketingPendingCount} not yet designated`}
+                  >
+                    {ticketingPendingCount}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Level 2: Horizontal Subcategories Filter Bar (Maximizes space & fast navigation) */}
+      {/* Level 2: Horizontal Subcategories Filter Bar (only shown when a group has multiple subtabs) */}
+      {currentGroup.subTabs.length > 1 && (
       <div className="bg-white rounded-2xl border border-gray-200/80 p-2.5 shadow-xs w-full">
         <div className="flex items-center justify-between gap-3 px-3 py-1.5 mb-2 border-b border-gray-100 flex-wrap">
           <div className="flex items-center gap-2">
@@ -5167,349 +5363,19 @@ export default function SuperAdminTicketConfig() {
           })}
         </nav>
       </div>
+      )}
 
       {/* Level 3: Full-Width Tab Content Area */}
       <div
         ref={tabContentRef}
-        key={`${activeGroup}-${currentSubTab}-${branchSubSection}`}
+        key={`${activeGroup}-${currentSubTab}`}
         className="w-full animate-fade-slide-in flex flex-col gap-6 scroll-mt-36"
       >
         {tab === TAB_TICKETING_ACCESS ? (
-          // Spec 0045: this page is superadmin only, so the department list is editable here.
           <TicketingAccessPanel isSuperAdmin onPendingCountChange={setTicketingPendingCount} />
         ) : loading ? (
           <TicketConfigTabSkeleton currentSubTab={currentSubTab} />
-        ) : tab === TAB_WORKFLOW ? (
-          <div className="flex flex-col gap-6">
-            {/* Page Header */}
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-gray-100">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h2 className="text-lg sm:text-xl font-bold text-gray-900">Workflow Status Sequence & Progression</h2>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
-                    {activeWorkflowStatuses.length} Stages
-                  </span>
-                </div>
-                <p className="text-xs sm:text-sm text-gray-500 mt-1">
-                  Define the sequential lifecycle roadmap tickets progress through from intake to resolution.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleResetDefaultWorkflow}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all shrink-0 cursor-pointer shadow-xs"
-                >
-                  <RotateCcw size={13} />
-                  <span>Reset to Defaults</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectSubTab(TAB_TRANSITIONS)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#252578]/20 bg-blue-50/50 px-3.5 py-2 text-xs font-semibold text-[#252578] hover:bg-blue-100/60 transition-all shrink-0 cursor-pointer"
-                >
-                  <Sliders size={13} />
-                  <span>Transition Matrix</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddWorkflow}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#252578] px-4 py-2 text-xs font-semibold text-white transition-all hover:bg-[#1a1a5e] shadow-xs shrink-0 cursor-pointer"
-                >
-                  <Plus size={15} />
-                  <span>Add Status Stage</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Lifecycle Phase Map: 3 Functional Milestones */}
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs">
-              <div className="flex items-center justify-between mb-3.5 pb-2.5 border-b border-slate-100">
-                <div className="flex items-center gap-2">
-                  <GitBranch size={16} className="text-[#252578]" />
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">Lifecycle Roadmap Overview</h3>
-                </div>
-                <span className="text-[11px] text-slate-500">Chronological lifecycle progression</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3.5 flex flex-col justify-between">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-800 block mb-1">
-                      Phase 1 • Intake & Triage
-                    </span>
-                    <p className="text-xs text-blue-900 font-semibold">New ticket arrival, validation & technician assignment</p>
-                  </div>
-                  <div className="flex flex-wrap gap-1 mt-2.5">
-                    {activeWorkflowStatuses.filter((s, idx) => idx < 2).map((s) => (
-                      <span key={s.id} className="px-2 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: s.bgColor, color: s.textColor }}>
-                        {s.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-amber-100 bg-amber-50/40 p-3.5 flex flex-col justify-between">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block mb-1">
-                      Phase 2 • Active Work & Evaluation
-                    </span>
-                    <p className="text-xs text-amber-950 font-semibold">Diagnosis, technician repair, parts waiting & review</p>
-                  </div>
-                  <div className="flex flex-wrap gap-1 mt-2.5">
-                    {activeWorkflowStatuses.filter((s, idx) => idx >= 2 && idx < activeWorkflowStatuses.length - 2).map((s) => (
-                      <span key={s.id} className="px-2 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: s.bgColor, color: s.textColor }}>
-                        {s.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3.5 flex flex-col justify-between">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block mb-1">
-                      Phase 3 • Resolution & Closure
-                    </span>
-                    <p className="text-xs text-emerald-950 font-semibold">Work confirmed resolved and finalized with customer</p>
-                  </div>
-                  <div className="flex flex-wrap gap-1 mt-2.5">
-                    {activeWorkflowStatuses.filter((s, idx) => idx >= activeWorkflowStatuses.length - 2).map((s) => (
-                      <span key={s.id} className="px-2 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: s.bgColor, color: s.textColor }}>
-                        {s.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Informational Guidance Callout */}
-            <div className="rounded-2xl border border-blue-100 bg-blue-50/70 p-4 flex items-start gap-3.5 shadow-2xs">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/10 text-blue-600 shrink-0 mt-0.5">
-                <Info size={16} />
-              </div>
-              <div className="text-xs text-blue-950 leading-relaxed">
-                <span className="font-bold">Understanding Sequence vs Transition Matrix: </span>
-                This sequence defines the standard, step-by-step pipeline order (from Step 1 to Step {activeWorkflowStatuses.length}). To customize which specific roles can trigger transitions, jump between non-consecutive steps, or roll back tickets, visit the{' '}
-                <button
-                  type="button"
-                  onClick={() => handleSelectSubTab(TAB_TRANSITIONS)}
-                  className="font-bold text-[#252578] underline hover:text-blue-900 cursor-pointer"
-                >
-                  Transition Matrix tab
-                </button>.
-              </div>
-            </div>
-
-            {/* Sequential Status Flow List */}
-            <div className="flex flex-col gap-3">
-              {activeWorkflowStatuses.map((status, idx) => {
-                const isFirst = idx === 0;
-                const isLast = idx === activeWorkflowStatuses.length - 1;
-                const rule = transitionRules[status.name];
-                const allowedList = rule?.allowed || [];
-                const prereq = status.requiresPreviousFulfilled
-                  ? (status.prerequisite?.name || (idx > 0 ? activeWorkflowStatuses[idx - 1]?.name : 'Preceding stage'))
-                  : null;
-
-                return (
-                  <React.Fragment key={status.id}>
-                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-all hover:shadow-sm hover:border-slate-300">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        {/* Left: Step Number + Status Badge + System Tag */}
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 font-bold text-xs border border-slate-200">
-                            #{idx + 1}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span
-                                className="px-3 py-1 rounded-lg text-xs font-bold border shadow-2xs"
-                                style={{
-                                  backgroundColor: status.bgColor,
-                                  color: status.textColor,
-                                  borderColor: 'rgba(0,0,0,0.08)',
-                                }}
-                              >
-                                {status.name}
-                              </span>
-                              {status.isSystem ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 border border-slate-200">
-                                  <ShieldCheck size={11} className="text-slate-500" />
-                                  Core System Stage
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2 py-0.5 text-[10px] font-semibold text-purple-700 border border-purple-200">
-                                  Custom Stage
-                                </span>
-                              )}
-                              {isFirst && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
-                                  <CheckCircle2 size={11} />
-                                  Intake Entry Point
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                              {status.description || 'No description provided.'}
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Right: Stage Controls & Actions */}
-                        <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                          {/* Reorder Buttons */}
-                          <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50 mr-1">
-                            <button
-                              type="button"
-                              onClick={() => handleMoveWorkflow(status, 'up')}
-                              disabled={isFirst}
-                              title="Move stage earlier in sequence"
-                              className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                            >
-                              <ArrowUp size={13} />
-                            </button>
-                            <div className="w-px h-4 bg-slate-200" />
-                            <button
-                              type="button"
-                              onClick={() => handleMoveWorkflow(status, 'down')}
-                              disabled={isLast}
-                              title="Move stage later in sequence"
-                              className="p-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                            >
-                              <ArrowDown size={13} />
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleEditWorkflow(status)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#252578] transition-colors cursor-pointer shadow-2xs"
-                            title="Edit stage name, appearance, or rules"
-                          >
-                            <Edit3 size={12} />
-                            <span>Edit</span>
-                          </button>
-
-                          {status.isSystem ? (
-                            <span
-                              className="p-1.5 rounded-lg text-slate-300 cursor-not-allowed"
-                              title="System stages cannot be deleted"
-                            >
-                              <Lock size={14} />
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWorkflow(status)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                              title="Delete custom stage"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Detail Footer: Prerequisites & Allowed Next Transitions */}
-                      <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                            Guardrail:
-                          </span>
-                          {prereq ? (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-50 text-[11px] font-semibold text-amber-800 border border-amber-200/70">
-                              <Lock size={11} className="text-amber-600 shrink-0" />
-                              Prerequisite: Must fulfill "{prereq}" before entering
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 text-[11px] font-medium text-slate-500 border border-slate-200">
-                              No prerequisite requirements
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                            Advances To:
-                          </span>
-                          {allowedList.length > 0 ? (
-                            <div className="flex items-center gap-1 flex-wrap">
-                              {allowedList.slice(0, 4).map((targetName) => {
-                                const targetObj = activeWorkflowStatuses.find((s) => s.name === targetName);
-                                return (
-                                  <span
-                                    key={targetName}
-                                    className="px-2 py-0.5 rounded text-[10px] font-bold border"
-                                    style={{
-                                      backgroundColor: targetObj?.bgColor || '#F1F5F9',
-                                      color: targetObj?.textColor || '#334155',
-                                      borderColor: 'rgba(0,0,0,0.06)',
-                                    }}
-                                  >
-                                    {targetName}
-                                  </span>
-                                );
-                              })}
-                              {allowedList.length > 4 && (
-                                <span className="text-[10px] font-semibold text-slate-500">
-                                  +{allowedList.length - 4} more
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedTransitionStatus(status.name);
-                                  handleSelectSubTab(TAB_TRANSITIONS);
-                                }}
-                                className="text-[#252578] font-bold hover:underline inline-flex items-center gap-0.5 text-[10px] ml-1 cursor-pointer"
-                              >
-                                <span>Configure</span>
-                                <ArrowRight size={10} />
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-slate-400 italic">No transitions configured</span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {!isLast && (
-                      <div className="flex items-center justify-center my-0.5">
-                        <div className="flex items-center justify-center w-7 h-7 rounded-full bg-slate-100 text-slate-400 border border-slate-200/80 shadow-2xs">
-                          <ChevronDown size={14} />
-                        </div>
-                      </div>
-                    )}
-                  </React.Fragment>
-                );
-              })}
-            </div>
-
-            {/* Bottom Transition Matrix Banner */}
-            <div className="rounded-2xl border border-blue-100 bg-gradient-to-r from-blue-50/70 via-indigo-50/40 to-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
-              <div className="flex items-start sm:items-center gap-3.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#252578] text-white shadow-xs">
-                  <Sliders size={20} />
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-gray-900">Configure Transition Rules & Permission Guardrails</h4>
-                  <p className="text-xs text-gray-600 mt-0.5">
-                    Fine-tune role authorizations, prerequisite validations, and state jump rules in the Transition Matrix.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleSelectSubTab(TAB_TRANSITIONS)}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1e1e62] transition-all shrink-0 cursor-pointer shadow-xs"
-              >
-                <span>Open Transition Matrix</span>
-                <ArrowRight size={14} />
-              </button>
-            </div>
-          </div>
-      ) : tab === TAB_TRANSITIONS ? (
+        ) : tab === TAB_TRANSITIONS ? (
         <div className="flex flex-col gap-6">
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -5581,18 +5447,56 @@ export default function SuperAdminTicketConfig() {
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => handleSelectSubTab(TAB_WORKFLOW)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all cursor-pointer shadow-xs shrink-0"
-            >
-              <Settings size={13} />
-              <span>Edit Status Sequence</span>
-            </button>
           </div>
 
+          {/* Workflow Statuses strip: system statuses plus superadmin custom statuses */}
+          <ConfigAccordionSection
+            id={TRANSITION_SECTION_STATUSES}
+            index={1}
+            title="Workflow Statuses"
+            subtitle={`${transitionStatuses.length} states, system and custom`}
+            open={transitionSection === TRANSITION_SECTION_STATUSES}
+            onToggle={toggleTransitionSection}
+          >
+          <CustomStatusManager
+            systemStates={STATE_MACHINE_TRANSITION_STATES}
+            customStatuses={customStatuses}
+            loaded={customStatusesLoaded}
+            hasUnsavedMatrixChanges={hasTransitionChanges}
+            onChanged={async ({ transitions } = {}) => {
+              await reloadCustomStatuses();
+              // A create copies its base column on the server. Merge the new custom keys into the
+              // local rules so unsaved matrix edits are kept and a later save does not drop them.
+              if (transitions && typeof transitions === 'object') {
+                setTransitionRules((prev) => {
+                  const next = { ...prev };
+                  Object.entries(transitions).forEach(([state, rule]) => {
+                    if (!next[state]) return;
+                    const local = next[state].allowed || [];
+                    const added = (rule?.allowed || []).filter((k) => isCustomStatusKey(k) && !local.includes(k));
+                    if (added.length > 0) next[state] = { ...next[state], allowed: [...local, ...added] };
+                  });
+                  return next;
+                });
+              }
+            }}
+            showError={showError}
+            showSuccess={showSuccess}
+            showConfirm={showConfirm}
+            closeConfirm={closeNotif}
+          />
+          </ConfigAccordionSection>
+
           {/* Status Selector & Summary Card */}
-          <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm flex flex-col gap-6">
+          <ConfigAccordionSection
+            id={TRANSITION_SECTION_RULES}
+            index={2}
+            title="Transition Rules by Source Status"
+            subtitle={`Editing: ${statusLabel(selectedTransitionStatus)}`}
+            open={transitionSection === TRANSITION_SECTION_RULES}
+            onToggle={toggleTransitionSection}
+          >
+          <div className="flex flex-col gap-6">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
               {/* Left Column: Status Picker */}
               <div className="flex flex-col gap-2">
@@ -5607,7 +5511,7 @@ export default function SuperAdminTicketConfig() {
                   >
                     {transitionStatuses.map((st, idx) => (
                       <option key={st.id || st.name} value={st.name}>
-                        Step {st.order || idx + 1}: {st.name} {st.isSystem ? '(System)' : '(Custom)'}
+                        Step {st.order || idx + 1}: {st.label || st.name} {st.isSystem ? '(System)' : '(Custom)'}
                       </option>
                     ))}
                   </select>
@@ -5639,7 +5543,7 @@ export default function SuperAdminTicketConfig() {
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                            <h3 className="text-base font-bold text-gray-900">{selectedTransitionStatus}</h3>
+                            <h3 className="text-base font-bold text-gray-900">{statusLabel(selectedTransitionStatus)}</h3>
                             <span
                               className="px-2 py-0.5 rounded text-[10px] font-semibold"
                               style={{
@@ -5666,6 +5570,14 @@ export default function SuperAdminTicketConfig() {
 
                       {/* Status Type Badge */}
                       {(() => {
+                        if (currentStatusObj?.isCustom) {
+                          return (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-3 py-1 text-xs font-semibold text-purple-700 border border-purple-200">
+                              <Lock size={12} />
+                              Follows {BASE_STATE_LABELS[currentStatusObj.baseState]} / Read Only
+                            </span>
+                          );
+                        }
                         if (!currentRule) return null;
                         if (currentRule.type === 'terminal') {
                           return (
@@ -5749,6 +5661,33 @@ export default function SuperAdminTicketConfig() {
                 const currentStatusObj = transitionStatuses.find((s) => s.name === selectedTransitionStatus);
                 const currentOrder = Number(currentStatusObj?.order) || 1;
 
+                if (currentStatusObj?.isCustom) {
+                  const followed = effectiveRowRule(currentStatusObj, transitionRules);
+                  return (
+                    <div className="rounded-xl border border-purple-200 bg-purple-50/70 p-6 flex flex-col gap-3">
+                      <div className="flex items-start gap-2 text-sm text-purple-900">
+                        <Lock size={16} className="text-purple-700 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed">
+                          "{currentStatusObj.label}" leaves exactly like {followed.bases.join(' or ')}
+                          {currentStatusObj.baseState === 'in_progress' ? ' (whichever matches the ticket owner)' : ''}.
+                          Edit that row to change where it can go. To control which statuses can move into
+                          "{currentStatusObj.label}", use its column in the matrix below.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {followed.allowed.length === 0 ? (
+                          <span className="text-xs text-purple-800">No onward moves besides the contextual resume.</span>
+                        ) : followed.allowed.map((target) => (
+                          <span key={target} className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-white px-3 py-1 text-xs font-semibold text-purple-800">
+                            <ArrowRight size={12} />
+                            {statusLabel(target)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }
+
                 if (currentRule.type === 'terminal') {
                   return (
                     <div className="rounded-xl border border-gray-200 bg-gray-50 p-8 text-center flex flex-col items-center gap-2">
@@ -5806,21 +5745,56 @@ export default function SuperAdminTicketConfig() {
                 }
 
                 if (currentRule.type === 'contextual') {
+                  const customTargets = transitionStatuses.filter((st) => st.isCustom);
                   return (
-                    <div className="rounded-xl border border-purple-200 bg-purple-50/70 p-6 text-center flex flex-col items-center gap-2">
-                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-purple-100 text-purple-700 mb-1">
-                        <RotateCcw size={22} />
+                    <div className="flex flex-col gap-4">
+                      <div className="rounded-xl border border-purple-200 bg-purple-50/70 p-6 text-center flex flex-col items-center gap-2">
+                        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-purple-100 text-purple-700 mb-1">
+                          <RotateCcw size={22} />
+                        </div>
+                        <h5 className="text-base font-semibold text-purple-900">Contextual Resume Transition</h5>
+                        <p className="text-sm text-purple-800 max-w-lg leading-relaxed">
+                          {currentRule.caption}
+                        </p>
                       </div>
-                      <h5 className="text-base font-semibold text-purple-900">Contextual Resume Transition</h5>
-                      <p className="text-sm text-purple-800 max-w-lg leading-relaxed">
-                        {currentRule.caption}
-                      </p>
+                      {customTargets.length > 0 && (
+                        <div className="flex flex-col gap-2">
+                          <p className="text-xs text-gray-500">
+                            Custom statuses this status may switch to (for example On Hold to Pending Parts). Switching back to the plain base is always allowed.
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                            {customTargets.map((target) => {
+                              const isChecked = (currentRule.allowed || []).includes(target.name);
+                              return (
+                                <label
+                                  key={target.name}
+                                  className={`flex items-center gap-3 rounded-xl border p-4 transition-all cursor-pointer select-none ${
+                                    isChecked ? 'border-[#252578] bg-[#252578]/5' : 'border-gray-200 bg-white hover:bg-gray-50/50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => handleToggleTransition(target.name)}
+                                    className="h-4 w-4 rounded border-gray-300 text-[#252578] focus:ring-[#252578] cursor-pointer"
+                                  />
+                                  <span className="h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: target.textColor }} />
+                                  <span className={`text-sm font-semibold ${isChecked ? 'text-[#252578]' : 'text-gray-800'}`}>{target.label}</span>
+                                  <span className="ml-auto text-[10px] font-semibold text-purple-700">Custom</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 }
 
                 // Dynamically list all other workflow statuses sorted by sequence order
-                const otherStatuses = transitionStatuses.filter((s) => s.name !== selectedTransitionStatus);
+                const otherStatuses = transitionStatuses.filter(
+                  (s) => s.name !== selectedTransitionStatus && isTransitionPossible(selectedTransitionStatus, s.name)
+                );
 
                 if (otherStatuses.length === 0) {
                   return (
@@ -5867,8 +5841,11 @@ export default function SuperAdminTicketConfig() {
                                   {targetOrder}
                                 </span>
                                 <span className={`text-sm font-semibold ${isChecked ? 'text-[#252578]' : 'text-gray-800'}`}>
-                                  {targetStatus.name}
+                                  {targetStatus.label || targetStatus.name}
                                 </span>
+                                {targetStatus.isCustom && (
+                                  <span className="text-[10px] font-semibold text-purple-700">Custom</span>
+                                )}
                               </div>
                               {isChecked && (
                                 <span className="inline-block rounded-full bg-[#252578] px-2 py-0.5 text-[10px] font-semibold text-white uppercase tracking-wider shrink-0">
@@ -5912,7 +5889,7 @@ export default function SuperAdminTicketConfig() {
                             <div className="flex items-center gap-1 text-[11px] text-gray-500 mt-2">
                               <span>Step {currentOrder}</span>
                               <ArrowRight size={11} className="text-gray-400 shrink-0" />
-                              <span className="font-medium text-gray-700 truncate">Step {targetOrder} ({targetStatus.name})</span>
+                              <span className="font-medium text-gray-700 truncate">Step {targetOrder} ({targetStatus.label || targetStatus.name})</span>
                             </div>
                           </div>
                         </label>
@@ -5923,6 +5900,7 @@ export default function SuperAdminTicketConfig() {
               })()}
             </div>
           </div>
+          </ConfigAccordionSection>
 
           {/* Interactive 2D Transition Matrix Grid Table */}
           <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm flex flex-col gap-5">
@@ -5975,9 +5953,12 @@ export default function SuperAdminTicketConfig() {
                           >
                             Step {colStatus.order || cIdx + 1}
                           </span>
-                          <span className="text-xs font-semibold text-gray-900 truncate max-w-[110px]" title={colStatus.name}>
-                            {colStatus.name}
+                          <span className="text-xs font-semibold text-gray-900 truncate max-w-[110px]" title={colStatus.label || colStatus.name}>
+                            {colStatus.label || colStatus.name}
                           </span>
+                          {colStatus.isCustom && (
+                            <span className="text-[10px] font-semibold text-purple-700">Custom</span>
+                          )}
                         </div>
                       </th>
                     ))}
@@ -5985,7 +5966,7 @@ export default function SuperAdminTicketConfig() {
                 </thead>
                 <tbody className="divide-y divide-gray-200">
                   {transitionStatuses.map((rowStatus, rIdx) => {
-                    const rowRule = transitionRules[rowStatus.name] || { allowed: [], type: 'editable' };
+                    const rowRule = effectiveRowRule(rowStatus, transitionRules);
                     const isSelectedRow = rowStatus.name === selectedTransitionStatus;
 
                     return (
@@ -6006,9 +5987,10 @@ export default function SuperAdminTicketConfig() {
                               >
                                 {rowStatus.order || rIdx + 1}
                               </span>
-                              <span className="font-bold text-gray-900 text-xs truncate max-w-[100px]" title={rowStatus.name}>
-                                {rowStatus.name}
+                              <span className="font-bold text-gray-900 text-xs truncate max-w-[100px]" title={rowStatus.isCustom ? `${rowStatus.label}: read only, follows ${rowRule.bases.join(' or ')}` : rowStatus.name}>
+                                {rowStatus.label || rowStatus.name}
                               </span>
+                              {rowStatus.isCustom && <Lock size={10} className="text-purple-600 shrink-0" />}
                             </div>
                             <button
                               type="button"
@@ -6029,12 +6011,25 @@ export default function SuperAdminTicketConfig() {
                         {transitionStatuses.map((colStatus) => {
                           const isSelf = rowStatus.name === colStatus.name;
                           const isAllowed = (rowRule.allowed || []).includes(colStatus.name);
-                          const isEditable = rowRule.type === 'editable';
+                          const isEditable = isTransitionCellEditable(rowStatus.name, rowRule, colStatus.name);
 
                           if (isSelf) {
                             return (
                               <td key={colStatus.name} className="p-2.5 text-center bg-gray-50/40">
                                 <span className="text-gray-300 font-bold select-none">—</span>
+                              </td>
+                            );
+                          }
+
+                          if (!isTransitionPossible(rowStatus.name, colStatus.name)) {
+                            return (
+                              <td
+                                key={colStatus.name}
+                                className="p-2.5 text-center bg-gray-50/40"
+                                title={`${rowStatus.label || rowStatus.name} → ${colStatus.label || colStatus.name}: not possible. ${impossibleTransitionReason(rowStatus.name, colStatus.name)}`}
+                                data-testid={`matrix-impossible-${rowStatus.name}-${colStatus.name}`}
+                              >
+                                <span className="text-gray-300 font-bold select-none" aria-label="Not possible">—</span>
                               </td>
                             );
                           }
@@ -6050,7 +6045,9 @@ export default function SuperAdminTicketConfig() {
                                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
                                     : 'bg-gray-50 text-gray-400 border border-gray-200 hover:bg-gray-100 hover:text-gray-600'
                                 } ${!isEditable ? 'opacity-50 cursor-not-allowed' : ''}`}
-                                title={`${rowStatus.name} → ${colStatus.name}: Click to ${isAllowed ? 'disallow' : 'allow'}`}
+                                title={isEditable
+                                  ? `${rowStatus.label || rowStatus.name} → ${colStatus.label || colStatus.name}: Click to ${isAllowed ? 'disallow' : 'allow'}`
+                                  : `${rowStatus.label || rowStatus.name} → ${colStatus.label || colStatus.name}: read only`}
                               >
                                 {isAllowed ? (
                                   <>
@@ -6366,7 +6363,7 @@ export default function SuperAdminTicketConfig() {
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-gray-500 mt-1">
-                Configure time windows and operational policies for customer ticket reopening and automated closure of resolved tickets.
+                Configure time windows and operational policies for customer ticket reopening, automated closure of resolved tickets, and employee reassignment requests.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -6679,6 +6676,111 @@ export default function SuperAdminTicketConfig() {
 
               <div className="mt-6 pt-3 border-t border-gray-100 text-[11px] text-gray-400">
                 System policy: TS067 thread archival applies strictly on ticket closure (Closed status). Reopening restores active chat.
+              </div>
+            </div>
+
+            {/* Feature 4: Employee Reassignment Request Limit */}
+            <div className={`rounded-2xl border bg-white p-6 shadow-sm flex flex-col justify-between transition-all ${windowConfig.reassignmentLimitEnabled ? 'border-gray-100' : 'border-gray-200 bg-gray-50/40'
+              }`}>
+              <div>
+                <div className="flex items-start justify-between gap-4 pb-4 border-b border-gray-100">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-semibold text-gray-900">Reassignment Request Limit</h3>
+                      <div className="relative group inline-flex items-center">
+                        <Info size={15} className="text-gray-400 hover:text-[#252578] cursor-pointer" />
+                        <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-72 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
+                          Counts every reassignment request an employee has submitted on a ticket, whether it was approved, rejected, or is still pending. Once the limit is reached, the employee can no longer request reassignment for that ticket.
+                          <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                      Limit how many times an assigned employee can request reassignment for the same ticket.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    {windowConfig.reassignmentLimitEnabled ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-700 border border-green-200">
+                        <CheckCircle2 size={12} />
+                        Active
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-gray-600 border border-gray-200">
+                        <Users size={12} />
+                        Unlimited
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={windowConfig.reassignmentLimitEnabled}
+                      aria-label="Limit reassignment requests"
+                      onClick={handleToggleReassignmentLimit}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#252578]/20 cursor-pointer ${windowConfig.reassignmentLimitEnabled ? 'bg-green-500' : 'bg-gray-300'
+                        }`}
+                      title={windowConfig.reassignmentLimitEnabled ? 'Click to allow unlimited reassignment requests' : 'Click to limit reassignment requests'}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${windowConfig.reassignmentLimitEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-5">
+                  {windowConfig.reassignmentLimitEnabled ? (
+                    <div className="space-y-2">
+                      <label htmlFor="max-reassignment-requests" className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
+                        Max Requests per Employee per Ticket
+                      </label>
+                      <input
+                        id="max-reassignment-requests"
+                        type="number"
+                        min="1"
+                        max="100"
+                        step="1"
+                        value={windowConfig.maxReassignmentRequests}
+                        onChange={(e) => handleMaxReassignmentChange(e.target.value)}
+                        placeholder="e.g. 3"
+                        className={`w-full rounded-xl border px-4 py-3 text-sm font-semibold outline-none transition-all ${windowConfigErrors.maxReassignmentRequests
+                            ? 'border-red-300 bg-red-50/50 text-red-900 focus:ring-2 focus:ring-red-400'
+                            : 'border-gray-200 bg-gray-50/50 text-gray-900 focus:bg-white focus:ring-2 focus:ring-[#252578]'
+                          }`}
+                      />
+
+                      {windowConfigErrors.maxReassignmentRequests ? (
+                        <p className="mt-2 text-xs font-medium text-red-600 flex items-center gap-1">
+                          <AlertCircle size={13} /> {windowConfigErrors.maxReassignmentRequests}
+                        </p>
+                      ) : (
+                        <p className="mt-2 text-xs font-medium text-[#252578] flex items-center gap-1 min-h-[18px]">
+                          <RefreshCw size={12} />
+                          {Number(windowConfig.maxReassignmentRequests) === 1
+                            ? 'Employees can request reassignment once per ticket.'
+                            : `Employees can request reassignment up to ${windowConfig.maxReassignmentRequests} times per ticket.`}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-xs text-gray-500 flex items-start gap-2.5">
+                      <Users size={15} className="text-gray-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-gray-700">No Limit</p>
+                        <p className="mt-0.5 text-gray-500 leading-relaxed">
+                          Assigned employees can request reassignment for a ticket any number of times.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-6 pt-3 border-t border-gray-100 text-[11px] text-gray-400">
+                System default: Unlimited (3 when enabled). Applies to new requests; requests already submitted still count toward the limit.
               </div>
             </div>
           </div>
@@ -7247,11 +7349,43 @@ export default function SuperAdminTicketConfig() {
         <div className="flex flex-col gap-6">
           {currentSubTab === NOTIF_SUBTAB_RECIPIENTS ? (
             <div className="flex flex-col gap-6">
-              <div>
-                <h2 className="text-xl font-bold text-gray-900">Notification Recipient Routing</h2>
-                <p className="text-sm text-gray-500 mt-1">
-                  Choose who receives each notification event across ticket actors, roles, and departments.
-                </p>
+              {/* Header */}
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-lg sm:text-xl font-bold text-gray-900">Notification Recipient Routing</h2>
+                  <p className="text-xs sm:text-sm text-gray-500 mt-1">
+                    Choose who receives each notification event across ticket actors, roles, and departments.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={routingSaving}
+                    onClick={handleResetRoutingConfig}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all shrink-0 cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset to Defaults</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={routingSaving}
+                    onClick={handleSaveRoutingConfig}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#252578] px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#1f1f63] hover:shadow-md shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {routingSaving ? (
+                      <>
+                        <RefreshCw size={13} className="animate-spin" />
+                        <span>Saving Recipients...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save size={13} />
+                        <span>Save Recipients</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 text-sm text-blue-900 flex items-start gap-3">
@@ -7449,44 +7583,47 @@ export default function SuperAdminTicketConfig() {
                   );
                 })}
               </div>
-
-              <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-end gap-3">
-                <button
-                  type="button"
-                  disabled={routingSaving}
-                  onClick={handleResetRoutingConfig}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <RotateCcw size={14} />
-                  Reset to Defaults
-                </button>
-                <button
-                  type="button"
-                  disabled={routingSaving}
-                  onClick={handleSaveRoutingConfig}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-xs font-semibold text-white transition-all hover:shadow-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {routingSaving ? (
-                    <>
-                      <RefreshCw size={14} className="animate-spin" />
-                      Saving Recipients...
-                    </>
-                  ) : (
-                    <>
-                      <Save size={14} />
-                      Save Recipients
-                    </>
-                  )}
-                </button>
-              </div>
             </div>
           ) : currentSubTab === NOTIF_SUBTAB_CHANNELS ? (
             <div className="flex flex-col gap-6">
-              <div>
-                <h2 className="text-xl font-bold text-gray-900">Notification Channel Configuration</h2>
-                <p className="text-sm text-gray-500 mt-1">
-                  Choose whether each system-generated alert type is delivered by email, in-app notification, or both.
-                </p>
+              {/* Header */}
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-lg sm:text-xl font-bold text-gray-900">Notification Channel Configuration</h2>
+                  <p className="text-xs sm:text-sm text-gray-500 mt-1">
+                    Choose whether each system-generated alert type is delivered by email, in-app notification, or both.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={channelsSaving || channelsLoading}
+                    onClick={handleResetChannelConfig}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all shrink-0 cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset to Defaults</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="save-channel-config-btn"
+                    disabled={channelsSaving || channelsLoading}
+                    onClick={handleSaveChannelConfig}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#252578] px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-[#1f1f63] hover:shadow-md shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {channelsSaving ? (
+                      <>
+                        <RefreshCw size={13} className="animate-spin" />
+                        <span>Saving Configuration…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save size={13} />
+                        <span>Save Configuration</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 text-sm text-indigo-900 flex items-start gap-3">
@@ -7577,37 +7714,6 @@ export default function SuperAdminTicketConfig() {
                   })}
                 </div>
               )}
-
-              <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-end gap-3">
-                <button
-                  type="button"
-                  disabled={channelsSaving || channelsLoading}
-                  onClick={handleResetChannelConfig}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all cursor-pointer shadow-xs disabled:opacity-50"
-                >
-                  <RotateCcw size={14} />
-                  Reset to Defaults
-                </button>
-                <button
-                  type="button"
-                  id="save-channel-config-btn"
-                  disabled={channelsSaving || channelsLoading}
-                  onClick={handleSaveChannelConfig}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-xs font-semibold text-white transition-all hover:shadow-lg cursor-pointer disabled:opacity-50"
-                >
-                  {channelsSaving ? (
-                    <>
-                      <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                      Saving Configuration…
-                    </>
-                  ) : (
-                    <>
-                      <Save size={14} />
-                      Save Configuration
-                    </>
-                  )}
-                </button>
-              </div>
             </div>
           ) : currentSubTab === NOTIF_SUBTAB_EMAIL_DELIVERY ? (
             <div className="flex flex-col gap-6">
@@ -7637,7 +7743,7 @@ export default function SuperAdminTicketConfig() {
                   )}
                 </div>
                 <p className="text-sm text-gray-500 mt-1">
-                  Configure Resend transactional email delivery provider, API credentials, and default sender identity for ticket alerts.
+                  Configure Brevo transactional email delivery provider, API credentials, and default sender identity for ticket alerts.
                 </p>
               </div>
 
@@ -7669,7 +7775,7 @@ export default function SuperAdminTicketConfig() {
                     </div>
                     <h3 className="text-lg font-bold text-gray-900 mb-1">No Email Configuration</h3>
                     <p className="text-sm text-gray-500 max-w-md mb-6">
-                      No transactional email delivery gateway is configured yet. Add your Resend account credentials to enable automated ticket alerts, status updates, and notifications.
+                      No transactional email delivery gateway is configured yet. Add your Brevo account credentials to enable automated ticket alerts, status updates, and notifications.
                     </p>
                     <button
                       type="button"
@@ -7693,19 +7799,19 @@ export default function SuperAdminTicketConfig() {
                         </div>
                         <div>
                           <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">Transactional Gateway</p>
-                          <h3 className="text-lg font-bold text-gray-900">Add Resend Email Configuration</h3>
+                          <h3 className="text-lg font-bold text-gray-900">Add Brevo Email Configuration</h3>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#252578]/15 bg-[#252578]/5 px-3 py-1 text-xs font-bold text-[#252578]">
                           <Key size={13} />
-                          Resend API v1
+                          Brevo API v3
                         </span>
                       </div>
                     </div>
 
                     <div className="p-5 sm:p-8 flex flex-col gap-6">
-                      {/* Provider Field (Fixed to Resend) */}
+                      {/* Provider Field (Fixed to Brevo) */}
                       <div className="flex flex-col gap-2">
                         <label className="text-sm font-bold text-gray-800 flex items-center justify-between">
                           <span>Provider</span>
@@ -7714,7 +7820,7 @@ export default function SuperAdminTicketConfig() {
                         <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/80 px-4 py-3 text-sm font-semibold text-gray-800">
                           <div className="flex items-center gap-2.5">
                             <span className="flex h-2 w-2 rounded-full bg-emerald-500" />
-                            <span>Resend</span>
+                            <span>Brevo</span>
                             <span className="text-xs font-normal text-gray-500">(Modern Developer-First Email API)</span>
                           </div>
                           <span className="text-xs font-medium text-gray-400 bg-gray-200/60 px-2 py-0.5 rounded-md">Fixed</span>
@@ -7725,7 +7831,7 @@ export default function SuperAdminTicketConfig() {
                       <div className="flex flex-col gap-2">
                         <label className="text-sm font-bold text-gray-800 flex items-center justify-between">
                           <span>API Key <span className="text-red-500">*</span></span>
-                          <span className="text-xs font-normal text-gray-400">Secret key from Resend API dashboard</span>
+                          <span className="text-xs font-normal text-gray-400">API v3 key from Brevo (SMTP &amp; API settings)</span>
                         </label>
                         <div className="relative flex items-center">
                           <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-gray-400">
@@ -7744,7 +7850,7 @@ export default function SuperAdminTicketConfig() {
                                 });
                               }
                             }}
-                            placeholder="re_••••••••••••••••••••••••"
+                            placeholder="xkeysib-••••••••••••••••••••••••"
                             className={`w-full rounded-xl border pl-10 pr-11 py-3 text-sm font-mono outline-none transition-all ${
                               newEmailConfigErrors.apiKey
                                 ? 'border-red-300 bg-red-50/30 text-red-900 focus:ring-2 focus:ring-red-200'
@@ -7831,7 +7937,7 @@ export default function SuperAdminTicketConfig() {
                           {newEmailConfigErrors.fromEmail ? (
                             <p className="text-xs font-medium text-red-600 mt-0.5">{newEmailConfigErrors.fromEmail}</p>
                           ) : (
-                            <p className="text-xs text-gray-400">Must be a verified sending domain or email configured in your Resend account.</p>
+                            <p className="text-xs text-gray-400">Must be a verified sender in your Brevo account.</p>
                           )}
                         </div>
                       </div>
@@ -7893,13 +7999,13 @@ export default function SuperAdminTicketConfig() {
                     <div className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#252578]/15 bg-[#252578]/5 px-3 py-1 text-xs font-bold text-[#252578]">
                         <Key size={13} />
-                        Resend API v1
+                        Brevo API v3
                       </span>
                     </div>
                   </div>
 
                   <div className="p-5 sm:p-8 flex flex-col gap-6">
-                    {/* Provider Field (Fixed to Resend) */}
+                    {/* Provider Field (Fixed to Brevo) */}
                     <div className="flex flex-col gap-2">
                       <label className="text-sm font-bold text-gray-800 flex items-center justify-between">
                         <span>Provider</span>
@@ -7908,14 +8014,14 @@ export default function SuperAdminTicketConfig() {
                       <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/80 px-4 py-3 text-sm font-semibold text-gray-800">
                         <div className="flex items-center gap-2.5">
                           <span className="flex h-2 w-2 rounded-full bg-emerald-500" />
-                          <span>Resend</span>
+                          <span>Brevo</span>
                           <span className="text-xs font-normal text-gray-500">(Modern Developer-First Email API)</span>
                         </div>
                         <span className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">Active</span>
                       </div>
                     </div>
 
-                    {/* API Key Field (Masked - only shows re_•••••••••) */}
+                    {/* API Key Field (Masked - only shows xkeysib-•••••••••) */}
                     <div className="flex flex-col gap-2">
                       <label className="text-sm font-bold text-gray-800 flex items-center justify-between">
                         <span>API Key</span>
@@ -7931,8 +8037,8 @@ export default function SuperAdminTicketConfig() {
                           type="text"
                           readOnly
                           disabled
-                          value="re_•••••••••"
-                          aria-label="Masked Resend API Key"
+                          value={BREVO_API_KEY_MASK}
+                          aria-label="Masked Brevo API Key"
                           className="w-full rounded-xl border border-gray-200 bg-gray-100/80 py-3 pl-10 pr-36 font-mono text-sm text-gray-600 select-none cursor-not-allowed tracking-wider"
                         />
                         <button
@@ -8023,7 +8129,7 @@ export default function SuperAdminTicketConfig() {
                         {emailConfigErrors.fromEmail ? (
                           <p className="text-xs font-medium text-red-600 mt-0.5">{emailConfigErrors.fromEmail}</p>
                         ) : (
-                          <p className="text-xs text-gray-400">Must be a verified sending domain or email configured in your Resend account.</p>
+                          <p className="text-xs text-gray-400">Must be a verified sender in your Brevo account.</p>
                         )}
                       </div>
                     </div>
@@ -8475,13 +8581,20 @@ export default function SuperAdminTicketConfig() {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg sm:text-xl font-bold text-gray-900">Ticket Messaging Configuration</h2>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
-                  <CheckCircle2 size={12} className="shrink-0 text-emerald-600" />
-                  <span>Policy Active</span>
-                </span>
+                {isMessagingDirty ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700 border border-amber-200">
+                    <AlertCircle size={12} className="shrink-0 text-amber-600" />
+                    <span>Unsaved changes</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200">
+                    <CheckCircle2 size={12} className="shrink-0 text-emerald-600" />
+                    <span>Policy Active</span>
+                  </span>
+                )}
               </div>
               <p className="text-xs sm:text-sm text-gray-500 mt-1">
-                Manage participant access, technician delegation permissions, and conversation continuity across external customer and internal staff tickets.
+                Choose who can participate in ticket chat threads across external customer and internal staff tickets.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -8506,633 +8619,138 @@ export default function SuperAdminTicketConfig() {
             </div>
           </div>
 
-          {/* Live Policy Summary Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-xs flex items-center gap-3.5">
-              <div className="w-10 h-10 rounded-xl bg-[#252578]/10 text-[#252578] flex items-center justify-center shrink-0">
-                <Users size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">External Channel</p>
-                <p className="text-xs font-bold text-gray-900 mt-0.5 leading-snug">
-                  {messagingConfig.allow_delegated_employee ? 'Customer + CS + Specialist' : 'Customer + CS Only'}
-                </p>
-              </div>
-            </div>
+          {/* Side-by-side Ticket Chat Participation Scopes */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {[
+              {
+                id: 'external',
+                title: 'External Customer Tickets',
+                subtitle: 'Customer Portal submissions',
+                icon: Users,
+                iconBg: 'bg-blue-50 text-[#252578]',
+                inputName: 'external_messaging_mode',
+                selectedValue: messagingConfig.allow_delegated_employee ? 'cs_employee_requester' : 'cs_requester',
+                onSelect: (value) =>
+                  setMessagingConfig((prev) => ({
+                    ...prev,
+                    allow_delegated_employee: value === 'cs_employee_requester',
+                  })),
+                options: [
+                  {
+                    value: 'cs_requester',
+                    label: 'CS & Requester Only',
+                    flow: 'Customer ↔ CS (Employee Read-Only)',
+                    description: 'Only Customer Support and the customer can reply in the ticket chat. Assigned employees have read-only access to the thread.',
+                  },
+                  {
+                    value: 'cs_employee_requester',
+                    label: 'CS, Assigned Employee & Requester',
+                    flow: 'Customer ↔ CS ↔ Assigned Employee',
+                    description: 'Assigned employees and technicians join the ticket chat and can reply directly alongside CS and the customer.',
+                  },
+                ],
+              },
+              {
+                id: 'internal',
+                title: 'Internal Employee Tickets',
+                subtitle: 'Staff-submitted internal tickets',
+                icon: MessageSquare,
+                iconBg: 'bg-purple-50 text-purple-700',
+                inputName: 'internal_mode',
+                selectedValue: messagingConfig.internal?.mode === 'requestor_cs_only' ? 'requestor_cs_only' : 'requestor_cs_delegated',
+                onSelect: (value) =>
+                  setMessagingConfig((prev) => ({
+                    ...prev,
+                    internal: {
+                      ...(prev.internal || {}),
+                      mode: value,
+                      allow_direct_assigned: value === 'requestor_cs_delegated',
+                    },
+                  })),
+                options: [
+                  {
+                    value: 'requestor_cs_only',
+                    label: 'CS & Requester Only',
+                    flow: 'Requester ↔ CS (Employee Read-Only)',
+                    description: 'Only Customer Support and the requesting employee can reply in the ticket chat. Assigned staff have read-only access to the thread.',
+                  },
+                  {
+                    value: 'requestor_cs_delegated',
+                    label: 'CS, Assigned Employee & Requester',
+                    flow: 'Requester ↔ CS ↔ Assigned Employee',
+                    description: 'Assigned staff join the internal ticket chat and can reply directly alongside CS and the requesting employee.',
+                  },
+                ],
+              },
+            ].map((scope) => {
+              const ScopeIcon = scope.icon;
+              return (
+                <div
+                  key={scope.id}
+                  className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col gap-4"
+                >
+                  <div className="flex items-center gap-3 pb-4 border-b border-gray-100">
+                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${scope.iconBg}`}>
+                      <ScopeIcon size={18} />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-gray-900">{scope.title}</h3>
+                      <p className="text-xs text-gray-500">{scope.subtitle}</p>
+                    </div>
+                  </div>
 
-            <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-xs flex items-center gap-3.5">
-              <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center shrink-0">
-                <MessageSquare size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Internal Channel</p>
-                <p className="text-xs font-bold text-gray-900 mt-0.5 leading-snug">
-                  {messagingConfig.internal?.mode === 'requestor_cs_only' ? 'Requestor + CS Only' : 'Requestor + CS + Specialist'}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-xs flex items-center gap-3.5">
-              <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-                <Clock size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">History Continuity</p>
-                <p className="text-xs font-bold text-gray-900 mt-0.5 leading-snug">
-                  {messagingConfig.allow_full_history ? 'Full Prior Context Enabled' : 'Post-Assignment Only'}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-xs flex items-center gap-3.5">
-              <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                <ShieldCheck size={18} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Attachment Security</p>
-                <p className="text-xs font-bold text-gray-900 mt-0.5 leading-snug">
-                  ClamAV Scan Enforced
-                </p>
-              </div>
-            </div>
+                  <div className="space-y-3" role="radiogroup" aria-label={scope.title}>
+                    {scope.options.map((opt) => {
+                      const isSelected = scope.selectedValue === opt.value;
+                      return (
+                        <label
+                          key={opt.value}
+                          className={`flex items-start gap-3 p-4 rounded-xl border cursor-pointer transition-all ${
+                            isSelected
+                              ? 'border-[#252578] bg-blue-50/40 ring-1 ring-[#252578]'
+                              : 'border-gray-200 bg-gray-50/50 hover:bg-gray-50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name={scope.inputName}
+                            value={opt.value}
+                            checked={isSelected}
+                            onChange={() => scope.onSelect(opt.value)}
+                            className="mt-1 text-[#252578] focus:ring-[#252578]"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-gray-900">{opt.label}</span>
+                              <span
+                                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${
+                                  isSelected
+                                    ? 'bg-blue-50 border-blue-200 text-[#252578]'
+                                    : 'bg-gray-100 border-gray-200 text-gray-600'
+                                }`}
+                              >
+                                {opt.flow}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
+                              {opt.description}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
-          {/* Segmented Subtab: External Tickets vs Internal Tickets */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 pb-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMessagingSubTab('external')}
-                className={`px-4 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                  messagingSubTab === 'external'
-                    ? 'bg-[#252578] text-white shadow-xs'
-                    : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
-                }`}
-              >
-                <Users size={14} />
-                <span>External Customer Tickets</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMessagingSubTab('internal')}
-                className={`px-4 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-                  messagingSubTab === 'internal'
-                    ? 'bg-[#252578] text-white shadow-xs'
-                    : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
-                }`}
-              >
-                <MessageSquare size={14} />
-                <span>Internal Employee Tickets</span>
-              </button>
-            </div>
-            <span className="text-xs text-gray-500">
-              {messagingSubTab === 'external'
-                ? 'Governs customer-submitted tickets from the Customer Portal'
-                : 'Governs staff-submitted internal service & IT requests'}
+          <p className="flex items-center gap-2 text-xs text-gray-500 px-1">
+            <Info size={14} className="text-gray-400 shrink-0" />
+            <span>
+              Changes take effect immediately upon saving. Existing conversation messages are preserved, and ClamAV attachment scanning remains enforced.
             </span>
-          </div>
-
-          {messagingSubTab === 'external' ? (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Card 1: Default Channel Baseline */}
-                <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between gap-3 pb-4 border-b border-gray-100">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#252578] flex items-center justify-center font-bold shrink-0">
-                          <Users size={18} />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-gray-900">Baseline Participants</h3>
-                          <p className="text-xs text-gray-500">Core ticket chat channel</p>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-[#252578] border border-blue-200 whitespace-nowrap shrink-0">
-                        <Lock size={11} className="shrink-0" />
-                        <span>System Core</span>
-                      </span>
-                    </div>
-
-                    <div className="mt-4 space-y-3.5">
-                      <p className="text-xs text-gray-600 leading-relaxed">
-                        Every external support ticket establishes a direct communication channel between the customer and Customer Support for immediate triage, updates, and resolution tracking.
-                      </p>
-
-                      <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 space-y-3">
-                        <div className="flex items-center justify-between gap-3 text-xs">
-                          <span className="font-semibold text-gray-700 flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-                            <span>Customer / Requester</span>
-                          </span>
-                          <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap shrink-0">
-                            Always Active
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-3 text-xs">
-                          <span className="font-semibold text-gray-700 flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-[#252578] shrink-0"></span>
-                            <span>Customer Support (CS)</span>
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#252578] bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200 whitespace-nowrap shrink-0">
-                            Always Active
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-3 text-xs pt-2 border-t border-gray-200/70">
-                          <span className="font-semibold text-gray-700 flex items-center gap-2">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${messagingConfig.allow_delegated_employee ? 'bg-purple-600' : 'bg-gray-300'}`}></span>
-                            <span>Assigned Specialist</span>
-                          </span>
-                          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${
-                            messagingConfig.allow_delegated_employee
-                              ? 'text-purple-700 bg-purple-50 border-purple-200'
-                              : 'text-gray-500 bg-gray-100 border-gray-200'
-                          }`}>
-                            {messagingConfig.allow_delegated_employee ? 'Joins on Assignment' : 'Triage Only'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 pt-3 border-t border-gray-100 text-xs text-gray-500 flex items-center justify-between gap-2">
-                    <span>Active Flow</span>
-                    <strong className="text-[#252578] whitespace-nowrap">
-                      {messagingConfig.allow_delegated_employee ? 'Customer ↔ CS ↔ Specialist' : 'Customer ↔ CS'}
-                    </strong>
-                  </div>
-                </div>
-
-                {/* Card 2: Delegated Employee Participation */}
-                <div className={`rounded-2xl border p-6 shadow-xs flex flex-col justify-between transition-all ${
-                  messagingConfig.allow_delegated_employee ? 'border-[#252578]/30 bg-white ring-1 ring-[#252578]/10' : 'border-gray-200 bg-gray-50/40'
-                }`}>
-                  <div>
-                    <div className="flex items-center justify-between gap-3 pb-4 border-b border-gray-100">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center font-bold shrink-0">
-                          <MessageSquare size={18} />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-gray-900">Employee Delegation</h3>
-                          <p className="text-xs text-gray-500">Field staff &amp; technician access</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {messagingConfig.allow_delegated_employee ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200 whitespace-nowrap shrink-0">
-                            <CheckCircle2 size={11} className="shrink-0" />
-                            <span>Enabled</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-600 border border-gray-200 whitespace-nowrap shrink-0">
-                            <span>Disabled</span>
-                          </span>
-                        )}
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={messagingConfig.allow_delegated_employee}
-                          onClick={() => setMessagingConfig(prev => ({
-                            ...prev,
-                            allow_delegated_employee: !prev.allow_delegated_employee
-                          }))}
-                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#252578]/20 cursor-pointer ${
-                            messagingConfig.allow_delegated_employee ? 'bg-emerald-600' : 'bg-gray-300'
-                          }`}
-                          title="Toggle delegated employee messaging participation"
-                        >
-                          <span
-                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${
-                              messagingConfig.allow_delegated_employee ? 'translate-x-6' : 'translate-x-1'
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 space-y-3">
-                      <p className="text-xs text-gray-600 leading-relaxed">
-                        When enabled, assigning a ticket to a field engineer or IT specialist automatically grants them access to the ticket conversation to coordinate directly with the customer and CS.
-                      </p>
-
-                      <div className="space-y-2.5 pt-1">
-                        <label className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
-                          messagingConfig.allow_full_history && messagingConfig.allow_delegated_employee
-                            ? 'border-[#252578]/25 bg-blue-50/30'
-                            : 'border-gray-200 bg-gray-50/60'
-                        }`}>
-                          <input
-                            type="checkbox"
-                            checked={messagingConfig.allow_full_history}
-                            disabled={!messagingConfig.allow_delegated_employee}
-                            onChange={(e) => setMessagingConfig(prev => ({
-                              ...prev,
-                              allow_full_history: e.target.checked
-                            }))}
-                            className="mt-0.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-xs font-bold text-gray-800 block">
-                              Full Conversation History Access
-                            </span>
-                            <span className="text-[11px] text-gray-500 block leading-snug mt-0.5">
-                              Assigned specialists can review earlier triage messages and uploaded diagnostic photos.
-                            </span>
-                          </div>
-                        </label>
-
-                        <label className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
-                          messagingConfig.notify_on_employee_join && messagingConfig.allow_delegated_employee
-                            ? 'border-[#252578]/25 bg-blue-50/30'
-                            : 'border-gray-200 bg-gray-50/60'
-                        }`}>
-                          <input
-                            type="checkbox"
-                            checked={messagingConfig.notify_on_employee_join}
-                            disabled={!messagingConfig.allow_delegated_employee}
-                            onChange={(e) => setMessagingConfig(prev => ({
-                              ...prev,
-                              notify_on_employee_join: e.target.checked
-                            }))}
-                            className="mt-0.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-xs font-bold text-gray-800 block">
-                              Notify Participants on Specialist Activity
-                            </span>
-                            <span className="text-[11px] text-gray-500 block leading-snug mt-0.5">
-                              Send instant notifications to the Customer and CS when the assigned specialist replies.
-                            </span>
-                          </div>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 pt-3 border-t border-gray-100 text-xs text-gray-500 flex items-center justify-between gap-2">
-                    <span>Specialist Workspace</span>
-                    <span className="font-semibold text-gray-700 whitespace-nowrap">Assigned Ticket Thread</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Card 3: Participant Permissions & Safeguards (Full-Width 2-Column Split) */}
-              <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-gray-100">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-bold shrink-0">
-                      <Layers size={18} />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-gray-900">Participant Access Matrix &amp; Safeguards</h3>
-                      <p className="text-xs text-gray-500">Live role capabilities and conversation integrity rules</p>
-                    </div>
-                  </div>
-                  <span className="text-xs text-gray-500">
-                    Changes take effect immediately upon saving
-                  </span>
-                </div>
-
-                <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
-                  <div className="rounded-xl border border-slate-200 overflow-hidden text-xs">
-                    <div className="grid grid-cols-3 bg-slate-50 px-4 py-2.5 font-bold text-[11px] text-slate-600 border-b border-slate-200">
-                      <span>Participant</span>
-                      <span className="text-center">Read History</span>
-                      <span className="text-right">Send Replies</span>
-                    </div>
-                    <div className="divide-y divide-slate-100 bg-white">
-                      <div className="grid grid-cols-3 items-center px-4 py-2.5">
-                        <span className="font-semibold text-slate-800 whitespace-nowrap">Customer</span>
-                        <span className="text-center text-emerald-700 font-semibold whitespace-nowrap">Full Thread</span>
-                        <span className="text-right text-emerald-700 font-semibold whitespace-nowrap">Allowed</span>
-                      </div>
-                      <div className="grid grid-cols-3 items-center px-4 py-2.5">
-                        <span className="font-semibold text-slate-800 whitespace-nowrap">CS Coordinator</span>
-                        <span className="text-center text-emerald-700 font-semibold whitespace-nowrap">Full Thread</span>
-                        <span className="text-right text-emerald-700 font-semibold whitespace-nowrap">Allowed</span>
-                      </div>
-                      <div className="grid grid-cols-3 items-center px-4 py-2.5">
-                        <span className="font-semibold text-slate-800 whitespace-nowrap">Assigned Staff</span>
-                        <span className="text-center font-semibold text-slate-600 whitespace-nowrap">
-                          {!messagingConfig.allow_delegated_employee
-                            ? 'No Access'
-                            : messagingConfig.allow_full_history
-                            ? 'Full Thread'
-                            : 'From Join'}
-                        </span>
-                        <span className={`text-right font-semibold whitespace-nowrap ${messagingConfig.allow_delegated_employee ? 'text-emerald-700' : 'text-rose-600'}`}>
-                          {messagingConfig.allow_delegated_employee ? 'Allowed' : 'Restricted'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-xs text-gray-600 space-y-2.5 leading-relaxed">
-                    <p className="flex items-start gap-2">
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      <span><strong>Historical Message Safety:</strong> Policy changes only affect future activity. Existing messages are permanently preserved.</span>
-                    </p>
-                    <p className="flex items-start gap-2">
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      <span><strong>Inline Image &amp; File Sharing:</strong> Images are rendered directly in the chat after passing antivirus verification.</span>
-                    </p>
-                    <p className="flex items-start gap-2">
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      <span><strong>Closure Locking:</strong> Closed tickets automatically transition conversations to read-only archive mode.</span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Internal Card 1: Communication Mode */}
-                <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between gap-3 pb-4 border-b border-gray-100">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center font-bold shrink-0">
-                          <Users size={18} />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-gray-900">Internal Communication Mode</h3>
-                          <p className="text-xs text-gray-500">Employee ticket collaboration model</p>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 space-y-3">
-                      <p className="text-xs text-gray-600 leading-relaxed">
-                        Choose how employees collaborate on internal service tickets. Select whether the requestor messages Customer Support exclusively, or communicates directly with the assigned employee.
-                      </p>
-
-                      <div className="space-y-3 pt-2">
-                        {/* Mode Option 1: Requestor -> CS Only */}
-                        <label
-                          className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                            messagingConfig.internal?.mode === 'requestor_cs_only'
-                              ? 'border-[#252578] bg-blue-50/40 ring-1 ring-[#252578]'
-                              : 'border-gray-200 bg-gray-50/50 hover:bg-gray-50'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="internal_mode"
-                            value="requestor_cs_only"
-                            checked={messagingConfig.internal?.mode === 'requestor_cs_only'}
-                            onChange={() => setMessagingConfig(prev => ({
-                              ...prev,
-                              internal: {
-                                ...(prev.internal || {}),
-                                mode: 'requestor_cs_only',
-                                allow_direct_assigned: false,
-                              }
-                            }))}
-                            className="mt-1 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span className="text-xs font-bold text-gray-900">Requestor &rarr; CS Only</span>
-                              <span className="text-[10px] font-semibold bg-gray-100 border border-gray-200 text-gray-700 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
-                                Triage Only
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-gray-500 mt-1 leading-normal">
-                              Employee requestors can only communicate with Customer Support coordinators. Assigned technicians do not have access to direct replies.
-                            </p>
-                          </div>
-                        </label>
-
-                        {/* Mode Option 2: Requestor -> CS -> Employee Delegated */}
-                        <label
-                          className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                            messagingConfig.internal?.mode === 'requestor_cs_delegated'
-                              ? 'border-[#252578] bg-blue-50/40 ring-1 ring-[#252578]'
-                              : 'border-gray-200 bg-gray-50/50 hover:bg-gray-50'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="internal_mode"
-                            value="requestor_cs_delegated"
-                            checked={messagingConfig.internal?.mode !== 'requestor_cs_only'}
-                            onChange={() => setMessagingConfig(prev => ({
-                              ...prev,
-                              internal: {
-                                ...(prev.internal || {}),
-                                mode: 'requestor_cs_delegated',
-                                allow_direct_assigned: true,
-                              }
-                            }))}
-                            className="mt-1 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span className="text-xs font-bold text-gray-900">Requestor &rarr; CS &rarr; Employee Delegated</span>
-                              <span className="text-[10px] font-semibold bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
-                                Recommended
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-gray-500 mt-1 leading-normal">
-                              Requestors and assigned technicians message each other directly within the internal ticket thread. CS maintains continuous supervision.
-                            </p>
-                          </div>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 pt-3 border-t border-gray-100 text-xs text-gray-500 flex items-center justify-between gap-2">
-                    <span>Active Mode</span>
-                    <strong className="text-[#252578] whitespace-nowrap">{messagingConfig.internal?.mode === 'requestor_cs_only' ? 'Requestor → CS Only' : 'Requestor → CS → Specialist'}</strong>
-                  </div>
-                </div>
-
-                {/* Internal Card 2: Collaboration Settings */}
-                <div className={`rounded-2xl border p-6 shadow-xs flex flex-col justify-between transition-all ${
-                  messagingConfig.internal?.mode !== 'requestor_cs_only'
-                    ? 'border-[#252578]/30 bg-white ring-1 ring-[#252578]/10'
-                    : 'border-gray-200 bg-gray-50/40 opacity-80'
-                }`}>
-                  <div>
-                    <div className="flex items-center justify-between gap-3 pb-4 border-b border-gray-100">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#252578] flex items-center justify-center font-bold shrink-0">
-                          <MessageSquare size={18} />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-gray-900">Direct Collaboration Rules</h3>
-                          <p className="text-xs text-gray-500">Technician response &amp; continuity</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {messagingConfig.internal?.mode !== 'requestor_cs_only' && messagingConfig.internal?.allow_direct_assigned ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 border border-emerald-200 whitespace-nowrap shrink-0">
-                            <CheckCircle2 size={11} className="shrink-0" />
-                            <span>Active</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-600 border border-gray-200 whitespace-nowrap shrink-0">
-                            <span>Restricted</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mt-4 space-y-3">
-                      <p className="text-xs text-gray-600 leading-relaxed">
-                        Configure thread continuity and direct messaging permissions between the requesting employee and assigned staff.
-                      </p>
-
-                      <div className="space-y-2.5 pt-1">
-                        <label className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
-                          Boolean(messagingConfig.internal?.allow_direct_assigned) && messagingConfig.internal?.mode !== 'requestor_cs_only'
-                            ? 'border-[#252578]/25 bg-blue-50/30'
-                            : 'border-gray-200 bg-gray-50/60'
-                        }`}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(messagingConfig.internal?.allow_direct_assigned)}
-                            disabled={messagingConfig.internal?.mode === 'requestor_cs_only'}
-                            onChange={(e) => setMessagingConfig(prev => ({
-                              ...prev,
-                              internal: {
-                                ...(prev.internal || {}),
-                                allow_direct_assigned: e.target.checked
-                              }
-                            }))}
-                            className="mt-0.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-xs font-bold text-gray-800 block">
-                              Direct Assigned Employee Replies
-                            </span>
-                            <span className="text-[11px] text-gray-500 block leading-snug mt-0.5">
-                              Assigned employees and engineers can send direct replies to the requestor within the ticket thread.
-                            </span>
-                          </div>
-                        </label>
-
-                        <label className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
-                          Boolean(messagingConfig.internal?.allow_full_history)
-                            ? 'border-[#252578]/25 bg-blue-50/30'
-                            : 'border-gray-200 bg-gray-50/60'
-                        }`}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(messagingConfig.internal?.allow_full_history)}
-                            onChange={(e) => setMessagingConfig(prev => ({
-                              ...prev,
-                              internal: {
-                                ...(prev.internal || {}),
-                                allow_full_history: e.target.checked
-                              }
-                            }))}
-                            className="mt-0.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-xs font-bold text-gray-800 block">
-                              Full Thread Continuity Across Reassignments
-                            </span>
-                            <span className="text-[11px] text-gray-500 block leading-snug mt-0.5">
-                              When an internal ticket is reassigned or escalated, the new assignee sees the complete chronological chat history.
-                            </span>
-                          </div>
-                        </label>
-
-                        <label className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
-                          Boolean(messagingConfig.internal?.notify_on_activity)
-                            ? 'border-[#252578]/25 bg-blue-50/30'
-                            : 'border-gray-200 bg-gray-50/60'
-                        }`}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(messagingConfig.internal?.notify_on_activity)}
-                            onChange={(e) => setMessagingConfig(prev => ({
-                              ...prev,
-                              internal: {
-                                ...(prev.internal || {}),
-                                notify_on_activity: e.target.checked
-                              }
-                            }))}
-                            className="mt-0.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-xs font-bold text-gray-800 block">
-                              Notify Participants on Thread Activity
-                            </span>
-                            <span className="text-[11px] text-gray-500 block leading-snug mt-0.5">
-                              Sends in-app and email notifications to the Requestor and Assigned Employee whenever a new message is posted.
-                            </span>
-                          </div>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-5 pt-3 border-t border-gray-100 text-xs text-gray-500 flex items-center justify-between gap-2">
-                    <span>Scope</span>
-                    <span className="font-semibold text-gray-700 whitespace-nowrap">Internal Staff Requests</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Internal Card 3: Security & Isolation Safeguards (Full-Width 2-Column Split) */}
-              <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-gray-100">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center font-bold shrink-0">
-                      <ShieldAlert size={18} />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-gray-900">Security &amp; AI Isolation</h3>
-                      <p className="text-xs text-gray-500">Internal ticket data safeguards and audit guarantees</p>
-                    </div>
-                  </div>
-                  <span className="text-xs text-gray-500">
-                    Protected by role-based access &amp; audit logging
-                  </span>
-                </div>
-
-                <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
-                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-3">
-                    <div className="flex items-center justify-between gap-3 text-slate-700">
-                      <span className="font-semibold">AI Chatbot Training</span>
-                      <span className="font-semibold text-[11px] text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-full border border-rose-200 whitespace-nowrap shrink-0">Excluded</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 text-slate-700">
-                      <span className="font-semibold">Access Control</span>
-                      <span className="font-semibold text-[11px] text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap shrink-0">Role-Verified</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3 text-slate-700">
-                      <span className="font-semibold">Sender Attribution</span>
-                      <span className="font-semibold text-[11px] text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200 whitespace-nowrap shrink-0">Immutable</span>
-                    </div>
-                  </div>
-
-                  <div className="text-xs text-gray-600 space-y-2.5 leading-relaxed">
-                    <p className="flex items-start gap-2">
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      <span><strong>Strict Ownership:</strong> Employees can only view and reply to internal tickets they requested, tickets assigned to them, or tickets within their managed department.</span>
-                    </p>
-                    <p className="flex items-start gap-2">
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      <span><strong>Antivirus Verification:</strong> All file and image attachments are scanned before appearing inline in the discussion thread.</span>
-                    </p>
-                    <p className="flex items-start gap-2">
-                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                      <span><strong>Confidentiality Guarantee:</strong> Internal staff discussions are isolated from customer-facing AI knowledge indexing.</span>
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+          </p>
         </div>
       ) : tab === TAB_DEFAULTS ? (
         <div className="flex flex-col gap-6">
@@ -9180,60 +8798,13 @@ export default function SuperAdminTicketConfig() {
             </div>
             <div className="text-xs sm:text-sm text-blue-900 leading-relaxed">
               <span className="font-semibold">Non-Retroactive Notice: </span>
-              Changing these defaults will not affect tickets already created under the previous defaults. These settings only apply to new tickets going forward.
+              All newly created tickets start in <span className="font-semibold">{defaultsConfig.status || 'Open'}</span> status per workflow rules. Changing these defaults only applies to new tickets going forward and will not affect existing tickets.
             </div>
           </div>
 
           {/* Configuration Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
-            {/* 1. Default Status (Locked / Non-Editable) */}
-            <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-gray-900">Default Status</h3>
-                    <div className="relative group inline-flex items-center">
-                      <button
-                        type="button"
-                        aria-label="Status locked information"
-                        className="text-gray-400 hover:text-[#252578] cursor-help p-0.5"
-                      >
-                        <Info size={14} />
-                      </button>
-                      <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-72 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
-                        Tickets cannot start in any other state without violating the system transition lifecycle.
-                        <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
-                      </div>
-                    </div>
-                  </div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-600 border border-gray-200">
-                    <Lock size={12} />
-                    Locked
-                  </span>
-                </div>
-
-                <div className="mt-5 space-y-2">
-                  <label className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
-                    Initial Ticket State
-                  </label>
-                  <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/80 px-4 py-3 select-none">
-                    <div className="flex items-center gap-2.5">
-                      <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-                      <span className="text-sm font-bold text-gray-900">{defaultsConfig.status}</span>
-                    </div>
-                    <span className="text-xs font-medium text-gray-400 flex items-center gap-1">
-                      <Lock size={12} /> Read-only
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-xs text-gray-500 mt-5 pt-3 border-t border-gray-100 leading-relaxed">
-                All newly created tickets start in Open status, per the system's transition rules. This cannot be changed.
-              </p>
-            </div>
-
-            {/* 2. Default Priority (Editable Dropdown) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+            {/* 1. Default Priority (Editable Dropdown) */}
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between pb-3 border-b border-gray-100">
@@ -9296,11 +8867,11 @@ export default function SuperAdminTicketConfig() {
               </div>
 
               <p className="text-xs text-gray-500 mt-5 pt-3 border-t border-gray-100 leading-relaxed">
-                Matches current standard ticket intake baseline (Low). Selecting a different priority assigns that tier as the default intake severity.
+                Applied as the default intake priority whenever a ticket is submitted without an explicit priority level.
               </p>
             </div>
 
-            {/* 3. Default SLA Policy (Editable Dropdown) */}
+            {/* 2. Default SLA Policy (Editable Dropdown) */}
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between min-w-0 max-w-full overflow-hidden">
               <div className="min-w-0 max-w-full">
                 <div className="flex items-center justify-between pb-3 border-b border-gray-100">
@@ -9315,7 +8886,7 @@ export default function SuperAdminTicketConfig() {
                         <Info size={14} />
                       </button>
                       <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-80 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
-                        Determines default response and resolution windows when no category-specific or contract-specific SLA applies.
+                        Fallback response and resolution targets used only when no Branch SLA or Department/Priority SLA rule matches.
                         <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
                       </div>
                     </div>
@@ -9333,8 +8904,7 @@ export default function SuperAdminTicketConfig() {
                     <select
                       id="default-sla-select"
                       value={(() => {
-                        const policy = String(defaultsConfig.slaPolicy || 'dynamic').trim();
-                        if (!policy || policy.toLowerCase() === 'dynamic') return 'dynamic';
+                        const policy = normalizeSlaPolicy(defaultsConfig.slaPolicy);
                         const found = (items.slas || []).find(
                           (s) => String(s.sla_ID) === policy || s.sla_name?.toLowerCase() === policy.toLowerCase()
                         );
@@ -9343,17 +8913,13 @@ export default function SuperAdminTicketConfig() {
                       onChange={(e) => handleSlaPolicyChange(e.target.value)}
                       className="w-full truncate rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-[#252578] cursor-pointer appearance-none pr-10 shadow-2xs max-w-full"
                     >
-                      <option value="dynamic">
-                        Dynamic (Department & Priority Rule)
-                      </option>
                       {(items.slas || []).map((sla) => (
                         <option key={sla.sla_ID} value={sla.sla_name}>
                           {sla.sla_name} ({sla.response_time_minutes ? `${sla.response_time_minutes}m` : 'N/A'} resp / {sla.resolution_time_minutes ? `${Math.round(sla.resolution_time_minutes / 60)}h` : 'N/A'} res)
                         </option>
                       ))}
                       {(() => {
-                        const policy = String(defaultsConfig.slaPolicy || 'dynamic').trim();
-                        if (!policy || policy.toLowerCase() === 'dynamic') return null;
+                        const policy = normalizeSlaPolicy(defaultsConfig.slaPolicy);
                         const exists = (items.slas || []).some(
                           (s) => String(s.sla_ID) === policy || s.sla_name?.toLowerCase() === policy.toLowerCase()
                         );
@@ -9373,43 +8939,8 @@ export default function SuperAdminTicketConfig() {
               </div>
 
               <p className="text-xs text-gray-500 mt-5 pt-3 border-t border-gray-100 leading-relaxed">
-                Choosing "Dynamic" derives SLA targets from the assigned department and priority rules. Choosing a named tier overrides that dynamic behavior as a fixed baseline.
+                Branch SLAs and Department/Priority SLA rules always apply first. This Default SLA Policy is only used as a fallback when no rule matches a ticket.
               </p>
-            </div>
-          </div>
-
-          {/* Current Defaults Summary Card */}
-          <div className="rounded-2xl border border-gray-200 bg-gradient-to-r from-gray-50 via-white to-gray-50 p-5 sm:p-6 shadow-xs">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">
-              Active Defaults Snapshot
-            </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs">
-                <span className="text-xs text-gray-500 block">Initial Status</span>
-                <span className="mt-1 inline-flex items-center gap-1.5 font-bold text-gray-900">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
-                  {defaultsConfig.status}
-                  <Lock size={12} className="text-gray-400" />
-                </span>
-              </div>
-              <div className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs">
-                <span className="text-xs text-gray-500 block">Baseline Priority</span>
-                <span className="mt-1 inline-flex items-center gap-1.5 font-bold text-[#252578]">
-                  <CheckCircle2 size={13} className="text-green-600" />
-                  {defaultsConfig.priority}
-                </span>
-              </div>
-              <div className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs">
-                <span className="text-xs text-gray-500 block">Default SLA Policy</span>
-                <span className="mt-1 inline-flex items-center gap-1.5 font-bold text-gray-900 truncate">
-                  <CheckCircle2 size={13} className="text-blue-600 shrink-0" />
-                  <span className="truncate">
-                    {defaultsConfig.slaPolicy === 'dynamic'
-                      ? 'Dynamic (Department Rule)'
-                      : (items.slas || []).find((s) => String(s.sla_ID) === String(defaultsConfig.slaPolicy) || s.sla_name?.toLowerCase() === String(defaultsConfig.slaPolicy).toLowerCase())?.sla_name || defaultsConfig.slaPolicy}
-                  </span>
-                </span>
-              </div>
             </div>
           </div>
         </div>
@@ -9513,9 +9044,9 @@ export default function SuperAdminTicketConfig() {
                 <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-indigo-300 font-mono">
                   <span className="text-slate-400 font-sans text-[10px]">Prefix:</span> {numberFormatConfig.prefix?.trim().toUpperCase() || 'TKT'}
                 </span>
-                {numberFormatConfig.includeDeptCode && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-amber-300 font-mono">
-                    <span className="text-slate-400 font-sans text-[10px]">Dept:</span> {numberFormatConfig.deptCode?.trim().toUpperCase() || 'DEPT'}
+                {previewBranchCode && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-rose-300 font-mono">
+                    <span className="text-slate-400 font-sans text-[10px]">Branch:</span> {previewBranchCode}
                   </span>
                 )}
                 {numberFormatConfig.dateSegment !== 'none' && (
@@ -9532,13 +9063,13 @@ export default function SuperAdminTicketConfig() {
 
           {/* Format Builder Form Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-            {/* Card 1: Prefix & Department Code */}
+            {/* Card 1: Prefix & Branch Code */}
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between space-y-6">
               <div>
                 <div className="pb-3 border-b border-gray-100 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Tag size={16} className="text-[#252578]" />
-                    <h3 className="text-base font-bold text-gray-900">Prefix & Department</h3>
+                    <h3 className="text-base font-bold text-gray-900">Prefix & Branch</h3>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
                     Segment 1 & 2
@@ -9573,56 +9104,43 @@ export default function SuperAdminTicketConfig() {
                     )}
                   </div>
 
-                  {/* Field 2: Branch / Department Code Segment */}
-                  <div className="pt-4 border-t border-gray-100 space-y-3">
-                    <div className="flex items-start gap-3">
+                  {/* Field 2: Branch code segment (filled from the ticket's branch) */}
+                  <div className="pt-4 border-t border-gray-100 flex flex-col gap-2">
+                    <div className="flex items-start gap-2">
                       <input
-                        id="include-dept-checkbox"
+                        id="include-branch-checkbox"
                         type="checkbox"
-                        checked={numberFormatConfig.includeDeptCode}
-                        onChange={(e) => handleIncludeDeptCodeChange(e.target.checked)}
-                        className="mt-1 h-4 w-4 rounded border-gray-300 text-[#252578] focus:ring-[#252578] cursor-pointer"
+                        checked={Boolean(numberFormatConfig.includeBranchCode)}
+                        onChange={(e) => handleIncludeBranchCodeChange(e.target.checked)}
+                        className="mt-1 h-4 w-4 rounded border-gray-300 text-[#252578] focus:ring-[#2E85D8] cursor-pointer"
                       />
-                      <label htmlFor="include-dept-checkbox" className="text-xs font-bold text-gray-900 cursor-pointer select-none">
-                        Include Branch / Department Code Segment
-                        <span className="block text-[11px] font-normal text-gray-500 mt-0.5">
-                          Adds an organizational code segment between prefix and timestamp (e.g. TKT-IT-0001).
+                      <label htmlFor="include-branch-checkbox" className="text-xs font-bold text-gray-900 cursor-pointer select-none">
+                        Include branch code
+                        <span className="block text-[11px] font-normal text-gray-500 mt-1">
+                          Filled in automatically from the ticket's branch. Left out when the branch has no code.
                         </span>
                       </label>
                     </div>
-
-                    <div className={`space-y-1.5 transition-all ${numberFormatConfig.includeDeptCode ? 'opacity-100' : 'opacity-40 pointer-events-none'}`}>
-                      <label htmlFor="dept-code-input" className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
-                        Branch / Department Code {numberFormatConfig.includeDeptCode && <span className="text-red-500">*</span>}
-                      </label>
-                      <input
-                        id="dept-code-input"
-                        type="text"
-                        maxLength={10}
-                        disabled={!numberFormatConfig.includeDeptCode}
-                        value={numberFormatConfig.deptCode}
-                        onChange={(e) => handleDeptCodeChange(e.target.value)}
-                        placeholder="e.g. IT, SVC, HQ"
-                        className={`w-full rounded-xl border bg-white px-4 py-2.5 text-sm font-semibold uppercase text-gray-800 outline-none focus:ring-2 focus:ring-[#252578] shadow-2xs transition-all ${
-                          numberFormatErrors.deptCode ? 'border-red-300 ring-1 ring-red-300' : 'border-gray-200'
-                        }`}
-                      />
-                      {numberFormatErrors.deptCode ? (
-                        <p className="text-xs font-semibold text-red-600 flex items-center gap-1 mt-1">
-                          <AlertCircle size={13} /> {numberFormatErrors.deptCode}
-                        </p>
-                      ) : (
-                        <p className="text-xs text-gray-500">
-                          Enter a short code manually (e.g. IT, SVC) — departments don't have a standardized code yet.
-                        </p>
-                      )}
-                    </div>
+                    <label htmlFor="sample-branch-select" className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
+                      Sample branch <span className="font-normal normal-case text-gray-400">(preview only, not saved)</span>
+                    </label>
+                    <select
+                      id="sample-branch-select"
+                      value={sampleBranchCode}
+                      onChange={(e) => setSampleBranchCode(e.target.value)}
+                      disabled={!numberFormatConfig.includeBranchCode}
+                      className="w-full rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-[#2E85D8] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {sampleBranchOptions.length === 0 && <option value="">No branches with a code</option>}
+                      {sampleBranchOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
                   </div>
+
                 </div>
               </div>
 
               <div className="pt-3 border-t border-gray-100 text-xs text-gray-400">
-                Current system behavior omits department codes from ticket numbers.
+                Format: PREFIX, then the branch code when turned on, then the date and the sequence.
               </div>
             </div>
 
@@ -9676,12 +9194,12 @@ export default function SuperAdminTicketConfig() {
                     <div className="relative">
                       <input
                         id="digit-length-input"
-                        type="number"
-                        min={3}
-                        max={8}
-                        step={1}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={1}
                         value={numberFormatConfig.digitLength}
-                        onChange={(e) => handleDigitLengthChange(e.target.value)}
+                        onChange={(e) => handleDigitLengthChange(e.target.value.replace(/\D/g, ''))}
                         className={`w-full rounded-xl border bg-white px-4 py-2.5 text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-[#252578] shadow-2xs transition-all pr-12 ${
                           numberFormatErrors.digitLength ? 'border-red-300 ring-1 ring-red-300' : 'border-gray-200'
                         }`}
@@ -9723,12 +9241,12 @@ export default function SuperAdminTicketConfig() {
                 </span>
               </div>
               <div className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs">
-                <span className="text-xs text-gray-500 block">Department Segment</span>
+                <span className="text-xs text-gray-500 block">Branch Segment</span>
                 <span className="mt-1 inline-flex items-center gap-1.5 font-bold text-gray-900 font-mono">
-                  {numberFormatConfig.includeDeptCode ? (
+                  {numberFormatConfig.includeBranchCode ? (
                     <>
                       <CheckCircle2 size={13} className="text-amber-600" />
-                      {numberFormatConfig.deptCode?.trim().toUpperCase() || 'DEPT'}
+                      Branch
                     </>
                   ) : (
                     <span className="text-gray-400 font-sans text-xs font-semibold">Excluded</span>
@@ -9750,15 +9268,6 @@ export default function SuperAdminTicketConfig() {
                 </span>
               </div>
             </div>
-          </div>
-
-          {/* Departments: codes (spec 0043) and the routed tickets switch (spec 0051, AC-1) */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs" data-testid="departments-card">
-            <div className="pb-4 mb-4 border-b border-gray-100 flex items-center gap-2">
-              <Building2 size={16} className="text-[#252578]" />
-              <h3 className="text-base font-bold text-gray-900">Departments</h3>
-            </div>
-            <DepartmentCodesPanel enabled />
           </div>
         </div>
       ) : tab === TAB_LIMITS ? (
@@ -9925,249 +9434,93 @@ export default function SuperAdminTicketConfig() {
             </div>
           </div>
         </div>
-      ) : (tab === TAB_BRANCH_CONFIG || tab === TAB_BRANCH_PRIORITY || tab === TAB_BRANCH_CATEGORIES) ? (
+      ) : tab === TAB_ESCALATION ? (
+        <EscalationStepUpPanel
+          businessHours={savedBusinessHours}
+          onOpenBusinessHours={() => handleSelectSubTab(TAB_SLA)}
+          onManageBranchOverrides={(branchId) => {
+            if (branchId) setConfigBranchId(branchId);
+            setBranchSlaStep(BRANCH_STEP_ESCALATION);
+            handleSelectSubTab(TAB_BRANCH_SLA);
+          }}
+        />
+      ) : tab === TAB_BRANCH_SLA ? (
         <div className="flex flex-col gap-6">
-          {/* Header & Prominent Branch Scope */}
+          {/* Header & Branch Scope */}
           <div className="flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <h2 className="text-xl font-bold text-gray-900">Branch Configuration</h2>
-                  <div className="relative group inline-flex items-center">
-                    <Info size={16} className="text-gray-400 hover:text-[#252578] cursor-pointer" />
-                    <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-80 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
-                      Branch-specific categories, priority levels, and SLA policies only apply to the selected branch and override system-wide defaults. If no override is defined, the system-wide default applies.
-                      <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
-                    </div>
-                  </div>
-                  {branchSubSection === BRANCH_SUBTAB_CATEGORIES && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      <span>Live & Synced with Branch Database</span>
-                    </span>
-                  )}
-                </div>
+                <h2 className="text-xl font-bold text-gray-900">Branch SLAs &amp; Escalation</h2>
                 <p className="text-sm text-gray-500 mt-1">
-                  {branchSubSection === BRANCH_SUBTAB_CATEGORIES
-                    ? 'Manage branch-specific ticket categories and override Category × Priority resolution SLAs for this physical location.'
-                    : 'Configure branch-specific response and resolution SLAs per priority level. Settings override system defaults for this physical location.'}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                {branchSubSection === BRANCH_SUBTAB_CATEGORIES ? (
-                  <button
-                    type="button"
-                    onClick={handleResetBranchCategories}
-                    className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all shrink-0 cursor-pointer shadow-xs"
-                  >
-                    <RotateCcw size={14} />
-                    Reset to Defaults
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            {/* Prominent Branch Selector Banner - Rendered ONCE */}
-            <BranchSelector variant="banner" />
-
-            {isGlobalBranchScope && (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-4 text-xs text-blue-900 flex items-start gap-3 shadow-xs">
-                <Info size={18} className="text-blue-600 shrink-0 mt-0.5" />
-                <div className="leading-relaxed">
-                  <p className="font-bold text-blue-950">Global Scope (Viewing System Defaults)</p>
-                  <p className="mt-0.5 text-blue-800">
-                    You are currently viewing baseline system wide categories and SLA targets. To configure branch specific SLA overrides or supplementary categories for a physical facility, choose an operational branch (Main Office, North Luzon Hub, Cebu City Office) in the branch selector above.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Secondary Pill Toggle: Categories | Priorities & SLA */}
-            <div className="flex gap-1 rounded-xl bg-gray-100 p-1 w-fit shadow-xs">
-              <button
-                type="button"
-                onClick={() => setBranchSubSection(BRANCH_SUBTAB_CATEGORIES)}
-                className={`flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                  branchSubSection === BRANCH_SUBTAB_CATEGORIES
-                    ? 'bg-white text-[#252578] shadow-sm'
-                    : 'text-gray-600 hover:text-gray-800'
-                }`}
-              >
-                <Tag size={15} />
-                <span>Categories</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setBranchSubSection(BRANCH_SUBTAB_PRIORITIES)}
-                className={`flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
-                  branchSubSection === BRANCH_SUBTAB_PRIORITIES
-                    ? 'bg-white text-[#252578] shadow-sm'
-                    : 'text-gray-600 hover:text-gray-800'
-                }`}
-              >
-                <Clock size={15} />
-                <span>Priorities & SLA</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Sub-Section Content: Categories (TS090) */}
-          {branchSubSection === BRANCH_SUBTAB_CATEGORIES ? (
-            <div className="flex flex-col gap-8">
-              {/* Section 1: Category Management */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm flex flex-col gap-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-100 pb-4">
-              <div>
-                <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                  <Tag size={16} className="text-[#252578]" />
-                  1. Branch Ticket Categories
-                </h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  System defaults ({SYSTEM_DEFAULT_CATEGORIES.join(', ')}) apply everywhere. Define supplementary categories exclusive to {activeBranchName}.
+                  Response, resolution, and escalation step-up targets that apply to one branch only.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={handleOpenAddCategoryModal}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#1f1f60] transition-all cursor-pointer shrink-0"
+                onClick={handleResetBranchCategorySlas}
+                className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 hover:text-[#252578] transition-all shrink-0 cursor-pointer shadow-xs"
               >
-                <Plus size={14} />
-                Add Category
+                <RotateCcw size={14} />
+                Reset Branch
               </button>
             </div>
 
-            {/* Inline Simulation Blocked Error Banner */}
-            {categoryError && (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800 flex items-start justify-between gap-3 shadow-xs animate-fade-slide-in">
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle size={17} className="shrink-0 text-red-600 mt-0.5" />
-                  <div>
-                    <p className="font-bold text-red-900">
-                      Cannot Remove "{categoryError.categoryName}" Category
-                    </p>
-                    <p className="mt-0.5 text-red-700 leading-relaxed">
-                      {categoryError.message}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCategoryError(null)}
-                  className="text-red-400 hover:text-red-700 text-xs font-bold px-2 py-1 rounded cursor-pointer"
+            <div className="rounded-xl border border-blue-100 bg-blue-50/80 p-4 text-xs text-blue-900 flex items-start gap-2.5" data-testid="sla-precedence-note">
+              <Info size={16} className="shrink-0 text-blue-600 mt-0.5" />
+              <p className="leading-relaxed">
+                <span className="font-bold">SLA Resolution Precedence:</span> Policies are evaluated sequentially. The first match applies: (1) Branch Category × Priority Policy, (2) Branch Priority Override, (3) Department SLA Rule, and (4) Default SLA Policy.
+              </p>
+            </div>
+
+            {/* Branch picker for this tab only (local state, never BranchContext) */}
+            <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-gray-200 bg-white px-6 py-4 shadow-xs">
+              <Building2 size={18} className="text-[#252578] shrink-0" />
+              <label htmlFor="branch-sla-branch" className="text-sm font-semibold text-[#1E293B]">
+                Branch
+              </label>
+              <div className="relative min-w-[240px]">
+                <select
+                  id="branch-sla-branch"
+                  data-testid="branch-sla-branch-select"
+                  value={configBranchId ?? ''}
+                  onChange={(e) => setConfigBranchId(e.target.value || null)}
+                  disabled={configBranches.length === 0}
+                  className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-4 py-2 text-sm font-semibold text-gray-800 outline-none focus:bg-white focus:ring-2 focus:ring-[#2E85D8] cursor-pointer appearance-none pr-10 disabled:cursor-not-allowed"
                 >
-                  Dismiss
-                </button>
+                  {configBranches.length === 0 && <option value="">Loading branches…</option>}
+                  {configBranches.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}{b.code ? ` (${b.code})` : ''}</option>
+                  ))}
+                </select>
+                <ChevronRight size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 rotate-90 pointer-events-none" />
               </div>
-            )}
-
-            {/* Categories Grid */}
-            {branchCategoryLoading ? (
-              <div className="flex flex-col items-center justify-center p-12 text-center bg-gray-50/50 rounded-xl border border-dashed border-gray-200">
-                <RefreshCw size={24} className="animate-spin text-[#252578] mb-3" />
-                <p className="text-sm font-semibold text-gray-700">Loading branch categories from server...</p>
-                <p className="text-xs text-gray-400 mt-1">Fetching live category records for {activeBranchName}</p>
-              </div>
-            ) : currentBranchCategories.length === 0 ? (
-              <div className="p-8 text-center bg-gray-50 rounded-xl border border-gray-200">
-                <p className="text-sm text-gray-500">No categories found for {activeBranchName}. Click "Add Category" above to create one.</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {currentBranchCategories.map((cat) => (
-                  <div
-                    key={cat.id || cat.name}
-                    className={`rounded-xl border p-4.5 flex flex-col justify-between gap-4 transition-all hover:shadow-xs ${
-                      cat.isSystemDefault
-                        ? 'border-gray-200 bg-gray-50/50'
-                        : 'border-indigo-100 bg-white ring-1 ring-indigo-50'
-                    }`}
-                  >
-                    <div className="flex flex-col gap-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className="text-sm font-bold text-gray-900 leading-snug break-words">
-                          {cat.name}
-                        </h4>
-                        {cat.isSystemDefault ? (
-                          <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] font-semibold text-gray-600 border border-gray-200">
-                            System Default
-                          </span>
-                        ) : (
-                          <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
-                            Branch Custom
-                          </span>
-                        )}
-                      </div>
-
-                      {cat.description && (
-                        <p className="text-xs text-gray-500 line-clamp-2">
-                          {cat.description}
-                        </p>
-                      )}
-
-                      <div className="flex items-center gap-2">
-                        {cat.inUse ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
-                            {cat.openTicketCount ?? cat.activeTicketCount ?? 1} Open Ticket(s) in Branch
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-gray-400">
-                            0 open tickets
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-2">
-                      <span className="text-[11px] text-gray-400">
-                        {cat.isSystemDefault ? 'Applies system-wide' : `Scoped to ${activeBranchName}`}
-                      </span>
-
-                      <div className="flex items-center gap-1.5">
-                        {cat.isSystemDefault ? (
-                          <span className="text-[11px] font-medium text-gray-400 italic">
-                            Protected default
-                          </span>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveCategory(cat)}
-                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 transition-all cursor-pointer"
-                              title="Remove category from this branch"
-                            >
-                              <Trash2 size={13} />
-                              Remove
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditCategoryModal(cat)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-all cursor-pointer shadow-xs"
-                            >
-                              <Edit3 size={13} />
-                              Edit
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+              <p className="text-xs text-[#8D8B8F]">Applies to this tab only. Other tabs and the dashboards keep their own branch.</p>
+            </div>
           </div>
 
+          <ConfigAccordionSection
+            id={BRANCH_STEP_CATEGORY}
+            index={1}
+            title="Category × Priority"
+            subtitle={(() => {
+              const n = currentBranchSlaMatrix.filter((m) => !m.isInherited).length;
+              return n === 0 ? 'No overrides' : `${n} ${n === 1 ? 'override' : 'overrides'}`;
+            })()}
+            open={branchSlaStep === BRANCH_STEP_CATEGORY}
+            onToggle={toggleBranchSlaStep}
+          >
+          {branchSlaStep === BRANCH_STEP_CATEGORY && (
+          <>
           {/* Section 2: SLA Policy Management */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm flex flex-col gap-6">
+          <div className="flex flex-col gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-100 pb-4">
               <div>
                 <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
                   <Clock size={16} className="text-[#252578]" />
-                  2. Category × Priority SLA Policies
+                  1. Category × Priority SLA Policies
                 </h3>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  Resolution time limits per Category and Priority combination for {activeBranchName}. Combos with no override inherit the system-wide baseline.
+                  Resolution time limits per category and priority for {activeBranchName}. A combination with no override here uses the priority override below, then the department SLA rules.
                 </p>
               </div>
 
@@ -10203,6 +9556,14 @@ export default function SuperAdminTicketConfig() {
 
             {/* Matrix grouped by Category */}
             <div className="flex flex-col gap-5">
+              {branchCategoryLoading && currentBranchCategories.length === 0 && (
+                <DataTableSkeleton columns={4} rows={4} />
+              )}
+              {!branchCategoryLoading && currentBranchCategories.length === 0 && (
+                <p className="rounded-xl border border-gray-200 bg-gray-50 p-8 text-center text-sm text-gray-500">
+                  No ticket categories are visible to {activeBranchName}. Add one under Classification → Ticket Categories.
+                </p>
+              )}
               {currentBranchCategories
                 .filter((c) => slaCategoryFilter === 'ALL' || slaCategoryFilter === c.name)
                 .map((cat) => {
@@ -10255,9 +9616,7 @@ export default function SuperAdminTicketConfig() {
                             <div className="flex flex-col gap-2.5">
                               {/* Priority Badge + Inherited Status Badge */}
                               <div className="flex items-center justify-between gap-1 flex-wrap">
-                                <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${item.priorityColor}`}>
-                                  {item.priorityName}
-                                </span>
+                                <PriorityBadge priority={item.priorityName} color={item.priorityColor} size="sm" />
                                 {item.isInherited ? (
                                   <span className="text-[10px] font-medium text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full border border-gray-200">
                                     System default
@@ -10336,87 +9695,6 @@ export default function SuperAdminTicketConfig() {
             </div>
           </div>
 
-          {/* TS090: Add / Edit Category Modal */}
-          {editingCategory && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none animate-fade-slide-in">
-              <div className="w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain rounded-2xl bg-white p-6 shadow-2xl flex flex-col gap-5">
-                <div className="flex items-start justify-between border-b border-gray-100 pb-3">
-                  <div>
-                    <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
-                      {activeBranchName}
-                    </span>
-                    <h3 className="text-lg font-bold text-gray-900 mt-1">
-                      {editingCategory.isNew ? 'Add Branch Ticket Category' : 'Edit Branch Ticket Category'}
-                    </h3>
-                  </div>
-                </div>
-
-                {categoryModalError && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-center gap-2">
-                    <AlertCircle size={15} className="shrink-0 text-red-600" />
-                    <span>{categoryModalError}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-bold uppercase tracking-wider text-gray-600">
-                    Category Name <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={editingCategory.name}
-                    onChange={(e) => {
-                      setEditingCategory({ ...editingCategory, name: e.target.value });
-                      setCategoryModalError('');
-                    }}
-                    placeholder="e.g. Biomedical Facility Maintenance"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-[#252578] focus:ring-1 focus:ring-[#252578] outline-none"
-                    autoFocus
-                  />
-                  <p className="text-[11px] text-gray-400 mt-0.5">
-                    This category will only apply to tickets assigned to {activeBranchName}.
-                  </p>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-bold uppercase tracking-wider text-gray-600">
-                    Description <span className="text-gray-400 font-normal">(Optional)</span>
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={editingCategory.description || ''}
-                    onChange={(e) => {
-                      setEditingCategory({ ...editingCategory, description: e.target.value });
-                      setCategoryModalError('');
-                    }}
-                    placeholder="Brief description of when to select this category"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:border-[#252578] focus:ring-1 focus:ring-[#252578] outline-none resize-none"
-                  />
-                </div>
-
-                <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-100">
-                  <button
-                    type="button"
-                    onClick={() => setEditingCategory(null)}
-                    disabled={branchCategorySaving}
-                    className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveCategory}
-                    disabled={branchCategorySaving}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#252578] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#1f1f60] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {branchCategorySaving && <RefreshCw size={13} className="animate-spin" />}
-                    {editingCategory.isNew ? 'Create Category' : 'Save Changes'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* TS090: Set / Edit SLA Policy Modal */}
           {editingSlaPolicy && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none animate-fade-slide-in">
@@ -10428,9 +9706,7 @@ export default function SuperAdminTicketConfig() {
                         {editingSlaPolicy.categoryName}
                       </span>
                       <span className="text-xs font-bold text-gray-400">•</span>
-                      <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${editingSlaPolicy.priorityColor}`}>
-                        {editingSlaPolicy.priorityName} Priority
-                      </span>
+                      <PriorityBadge priority={`${editingSlaPolicy.priorityName} Priority`} color={editingSlaPolicy.priorityColor} size="sm" />
                       <span className="text-xs font-bold text-gray-400">•</span>
                       <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
                         {activeBranchName}
@@ -10548,10 +9824,33 @@ export default function SuperAdminTicketConfig() {
               </div>
             </div>
           )}
-            </div>
-          ) : (
-            /* Sub-Section Content: Priorities & SLA (TS092) */
+          </>
+          )}
+          </ConfigAccordionSection>
+
+          {/* Priority SLA Overrides */}
+          <ConfigAccordionSection
+            id={BRANCH_STEP_PRIORITY}
+            index={2}
+            title="Priority Overrides"
+            subtitle={(() => {
+              const n = currentBranchOverrides.filter((o) => !o.isInherited).length;
+              return n === 0 ? 'Using system-wide' : `${n} ${n === 1 ? 'override' : 'overrides'}`;
+            })()}
+            open={branchSlaStep === BRANCH_STEP_PRIORITY}
+            onToggle={toggleBranchSlaStep}
+          >
+          {branchSlaStep === BRANCH_STEP_PRIORITY && (
             <div className="flex flex-col gap-6">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                  <Clock size={16} className="text-[#252578]" />
+                  2. Priority SLA Overrides
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Response and resolution limits per priority level for {activeBranchName}, used when no category policy above matches.
+                </p>
+              </div>
               {/* Inline Simulation Blocked Error Banner */}
           {branchOverrideError && (
             <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-xs text-red-800 flex items-start justify-between gap-3 shadow-xs animate-fade-slide-in">
@@ -10602,9 +9901,7 @@ export default function SuperAdminTicketConfig() {
                     {/* Top Row: Priority Badge + Scope Indicator Badge */}
                     <div className="flex items-center justify-between border-b border-gray-100 pb-4 gap-3 flex-wrap">
                       <div className="flex items-center gap-2.5">
-                        <span className={`inline-block rounded-full px-3.5 py-1 text-xs font-semibold ${override.color}`}>
-                          {override.name} Priority
-                        </span>
+                        <PriorityBadge priority={`${override.name} Priority`} color={override.color} size="lg" />
                         {override.inUse && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
                             <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -10721,9 +10018,7 @@ export default function SuperAdminTicketConfig() {
                 <div className="flex items-start justify-between border-b border-gray-100 pb-4">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${editingBranchOverride.color}`}>
-                        {editingBranchOverride.priorityName} Priority
-                      </span>
+                      <PriorityBadge priority={`${editingBranchOverride.priorityName} Priority`} color={editingBranchOverride.color} size="sm" />
                       <span className="text-xs font-bold text-gray-400">•</span>
                       <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
                         {activeBranchName}
@@ -10855,93 +10150,200 @@ export default function SuperAdminTicketConfig() {
           )}
             </div>
           )}
+          </ConfigAccordionSection>
+
+          <ConfigAccordionSection
+            id={BRANCH_STEP_ESCALATION}
+            index={3}
+            title="Escalation Override"
+            subtitle="Team lead to branch admin"
+            open={branchSlaStep === BRANCH_STEP_ESCALATION}
+            onToggle={toggleBranchSlaStep}
+          >
+            {branchSlaStep === BRANCH_STEP_ESCALATION && (
+              <BranchEscalationOverride branchId={configBranchId} branchName={selectedBranch?.name} />
+            )}
+          </ConfigAccordionSection>
         </div>
-      ) : tab === TAB_ESCALATION ? (
-        <div className="flex flex-col gap-6">
-          {/* Page Header */}
-          <div className="flex items-center justify-between">
+      ) : tab === TAB_PRIORITY_SLA ? (
+        <div className="flex flex-col gap-6" data-testid="priority-sla-tab">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-xl font-bold text-gray-900">Escalation Rules</h2>
-              <p className="text-sm text-gray-500 mt-0.5">Define when and how tickets are automatically escalated</p>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h2 className="text-xl font-bold text-gray-900">Priority SLAs</h2>
+                {prioritySlaDirty && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-semibold text-amber-700">
+                    Unsaved changes
+                  </span>
+                )}
+              </div>
+              <p className="text-sm text-gray-500 mt-1">
+                System-wide default response and resolution targets per priority level.
+              </p>
             </div>
-            <button onClick={handleAddEscalation} className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg shrink-0">
-              <Plus size={18} />
-              Add Rule
+
+            <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={handleRecalculateOpenTickets}
+                disabled={businessHoursLoading || recalculatingSlas || prioritySlaDirty}
+                title={prioritySlaDirty ? 'Save Priority SLAs first' : undefined}
+                className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-semibold text-gray-700 hover:border-[#252578]/40 hover:text-[#252578] disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw size={14} className={recalculatingSlas ? 'animate-spin' : ''} />
+                {recalculatingSlas ? 'Recalculating...' : 'Recalculate Open Tickets'}
+              </button>
+              {prioritySlaDirty && (
+                <button
+                  type="button"
+                  onClick={handleResetPrioritySlas}
+                  disabled={prioritySlaSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
+                >
+                  <RotateCcw size={14} />
+                  Discard
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSavePrioritySlas}
+                disabled={prioritySlaLoading || prioritySlaSaving || !prioritySlaDirty || prioritySlaItems.length === 0}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg disabled:opacity-50 cursor-pointer"
+              >
+                <Save size={16} />
+                {prioritySlaSaving ? 'Saving...' : 'Save Priority SLAs'}
+              </button>
+            </div>
+          </div>
+
+          {/* Sync & Precedence Callout */}
+          <div className="rounded-xl border border-blue-100 bg-blue-50/80 p-4 text-xs text-blue-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3" data-testid="priority-sla-sync-note">
+            <div className="flex items-start gap-2.5">
+              <Info size={16} className="shrink-0 text-blue-600 mt-0.5" />
+              <div className="leading-relaxed">
+                <p className="font-bold text-blue-950">Synced with Branch SLAs, Department SLAs &amp; Priority Levels</p>
+                <p className="mt-0.5">
+                  Every branch without a custom override in <strong>Branch SLAs</strong> inherits these limits automatically, and every branch&apos;s <strong>System-wide Reference</strong> updates to match. Limits count {describeBusinessHours(savedBusinessHours)}.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectSubTab(TAB_BRANCH_SLA)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#252578] hover:bg-blue-50 shrink-0 cursor-pointer"
+            >
+              View Branch SLAs
+              <ArrowRight size={13} />
             </button>
           </div>
 
-          {/* Escalation Rule Cards */}
-          <div className="flex flex-col gap-4">
-            {escalationRules.length === 0 && (
-              <div className="rounded-2xl border border-gray-100 bg-white p-8 text-center text-sm text-gray-500">
-                No escalation rules configured.
-              </div>
-            )}
-            {escalationRules.map((rule) => (
-              <div
-                key={rule.id}
-                className={`rounded-2xl border bg-white p-6 shadow-sm transition-all ${rule.isActive ? 'border-gray-200' : 'border-gray-100 opacity-55'
-                  }`}
-              >
-                {/* Header: rule name + status badge + actions */}
-                <div className="flex items-center justify-between mb-5">
-                  <div className="flex items-center gap-3">
-                    <h3 className="text-base font-semibold text-gray-900">{rule.name}</h3>
-                    <span className={`inline-block rounded-full px-3 py-0.5 text-xs font-semibold ${rule.isActive ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'
-                      }`}>
-                      {rule.isActive ? 'Active' : 'Inactive'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => handleToggleEscalation(rule.id)}
-                      className={`rounded-full p-2 transition-colors ${rule.isActive ? 'text-gray-400 hover:bg-gray-100' : 'text-gray-300 hover:bg-gray-100'
-                        }`}
-                      title={rule.isActive ? 'Deactivate' : 'Activate'}
-                    >
-                      <Power size={16} />
-                    </button>
-                    <button onClick={() => handleEditEscalation(rule)} className="rounded-full p-2 text-gray-400 hover:bg-gray-100 transition-colors" title="Edit">
-                      <Edit3 size={16} />
-                    </button>
-                    <button onClick={() => handleDeleteEscalation(rule)} className="rounded-full p-2 text-gray-400 hover:bg-red-50 hover:text-red-500 transition-colors" title="Delete">
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                </div>
+          {/* Priority Cards Grid */}
+          {prioritySlaLoading && prioritySlaItems.length === 0 ? (
+            <DataTableSkeleton columns={2} rows={4} />
+          ) : prioritySlaItems.length === 0 ? (
+            <div className="rounded-2xl border border-gray-100 bg-white p-8 text-center text-sm text-gray-500">
+              No priority levels configured. Add priorities under Classification → Priority Levels.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {prioritySlaItems.map((p) => {
+                const draft = prioritySlaForm[p.id] || {
+                  response_time_limit: String(p.responseTimeLimit ?? ''),
+                  resolution_time_limit: String(p.resolutionTimeLimit ?? ''),
+                };
+                const cardErr = prioritySlaErrors[p.id];
+                const overrideCount = Number(p.branchOverrideCount || 0);
+                const overriddenNames = (p.overriddenBranches || []).map((b) => b.name).join(', ');
 
-                {/* Rule details grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Trigger</p>
-                    <p className="text-sm text-gray-800">{rule.trigger}</p>
+                return (
+                  <div
+                    key={p.id}
+                    data-testid={`priority-sla-card-${p.id}`}
+                    className={`rounded-2xl border bg-white p-6 shadow-sm flex flex-col justify-between gap-4 transition-all hover:shadow-md ${
+                      cardErr ? 'border-red-300 ring-1 ring-red-100' : 'border-gray-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between border-b border-gray-100 pb-4 gap-3 flex-wrap">
+                      <PriorityBadge priority={`${p.name} Priority`} color={p.color} size="lg" />
+
+                      {overrideCount > 0 ? (
+                        <span
+                          title={overriddenNames ? `Overridden in: ${overriddenNames}` : undefined}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-[#252578] border border-indigo-200"
+                        >
+                          <Building2 size={12} />
+                          Overridden in {overrideCount} {overrideCount === 1 ? 'branch' : 'branches'}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
+                          <Check size={12} />
+                          Inherited by all branches
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="mb-1.5 block text-xs font-semibold text-gray-700">
+                          First Response Limit
+                        </label>
+                        <DurationInput
+                          ariaLabel={`${p.name} system response limit`}
+                          minutes={draft.response_time_limit}
+                          onChange={(mins) => handlePrioritySlaInputChange(p.id, 'response_time_limit', mins)}
+                          placeholderMinutes={p.responseTimeLimit}
+                        />
+                        <p className="mt-1 text-xs font-medium text-[#252578] flex items-center gap-1 min-h-[18px]">
+                          {draft.response_time_limit ? (
+                            <>
+                              <Clock size={12} />
+                              {formatMinutes(draft.response_time_limit)} ({draft.response_time_limit}m)
+                            </>
+                          ) : ''}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-xs font-semibold text-gray-700">
+                          Resolution Target
+                        </label>
+                        <DurationInput
+                          ariaLabel={`${p.name} system resolution limit`}
+                          minutes={draft.resolution_time_limit}
+                          onChange={(mins) => handlePrioritySlaInputChange(p.id, 'resolution_time_limit', mins)}
+                          placeholderMinutes={p.resolutionTimeLimit}
+                        />
+                        <p className="mt-1 text-xs font-medium text-[#252578] flex items-center gap-1 min-h-[18px]">
+                          {draft.resolution_time_limit ? (
+                            <>
+                              <Clock size={12} />
+                              {formatMinutes(draft.resolution_time_limit)} ({draft.resolution_time_limit}m)
+                            </>
+                          ) : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    {cardErr && (
+                      <p className="text-xs font-semibold text-red-600 flex items-center gap-1.5">
+                        <AlertCircle size={13} />
+                        {cardErr}
+                      </p>
+                    )}
+
+                    <div className="pt-2 border-t border-gray-100 text-[11px] text-gray-500 flex items-center justify-between gap-2 flex-wrap">
+                      <span>
+                        {overrideCount > 0
+                          ? `Custom overrides active in: ${overriddenNames}`
+                          : 'All branches inherit this target unless overridden in Branch SLAs'}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Condition</p>
-                    <p className="text-sm text-gray-800">
-                      {(() => {
-                        const parts = rule.condition.text.split(rule.condition.highlight);
-                        return parts.map((part, i) => (
-                          <React.Fragment key={i}>
-                            {i > 0 && <span className="font-semibold text-orange-600">{rule.condition.highlight}</span>}
-                            {part}
-                          </React.Fragment>
-                        ));
-                      })()}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Action</p>
-                    <p className="text-sm text-gray-800">{rule.action}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Notify</p>
-                    <p className="text-sm font-semibold text-[#252578]">{rule.notify}</p>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : tab === TAB_SLA ? (
         <div className="flex flex-col gap-6">
@@ -11067,6 +10469,117 @@ export default function SuperAdminTicketConfig() {
                         })}
                       </div>
                     </div>
+
+                    {/* Holiday Calendar (SLA Exclusions) */}
+                    <div className="lg:col-span-3 rounded-xl border border-gray-200 bg-gray-50/60 p-4 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#252578]">
+                            <Calendar size={14} />
+                            Holiday Calendar (SLA Exclusions)
+                          </span>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                            Enabled holidays are skipped by SLA response, resolution, and step-up clocks just like weekends.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleLoadDefaultHolidays}
+                          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#252578] hover:border-[#252578]/40 transition-colors"
+                        >
+                          <RotateCcw size={13} />
+                          Load Default Holidays (PH)
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-3">
+                          <label htmlFor="holiday-date" className="mb-1 block text-xs font-semibold text-gray-700">Date</label>
+                          <input
+                            id="holiday-date"
+                            type="date"
+                            value={newHolidayDate}
+                            onChange={(e) => setNewHolidayDate(e.target.value)}
+                            className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-[#252578]"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label htmlFor="holiday-name" className="mb-1 block text-xs font-semibold text-gray-700">Holiday Name</label>
+                          <input
+                            id="holiday-name"
+                            type="text"
+                            maxLength={120}
+                            placeholder="e.g., Company Foundation Day"
+                            value={newHolidayName}
+                            onChange={(e) => setNewHolidayName(e.target.value)}
+                            className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-[#252578]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex items-center h-[34px]">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={newHolidayRecurring}
+                              onChange={(e) => setNewHolidayRecurring(e.target.checked)}
+                              className="h-3.5 w-3.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
+                            />
+                            Repeats yearly
+                          </label>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={handleAddHoliday}
+                            className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[#252578] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1e1e63] transition-colors"
+                          >
+                            <Plus size={14} />
+                            Add Holiday
+                          </button>
+                        </div>
+                      </div>
+
+                      {(businessHours.holidays || []).length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2.5 text-xs text-gray-500">
+                          No holidays configured yet. Click &ldquo;Load Default Holidays (PH)&rdquo; or add a custom date above.
+                        </p>
+                      ) : (
+                        <div className="max-h-56 overflow-y-auto divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
+                          {(businessHours.holidays || []).map((holiday, idx) => {
+                            const isEnabled = holiday.enabled !== false;
+                            return (
+                              <div key={`${holiday.date}-${idx}`} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Toggle ${holiday.name}`}
+                                    checked={isEnabled}
+                                    onChange={() => handleToggleHoliday(idx)}
+                                    className="h-3.5 w-3.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
+                                  />
+                                  <span className={`font-semibold truncate ${isEnabled ? 'text-gray-800' : 'text-gray-400 line-through'}`}>
+                                    {holiday.name}
+                                  </span>
+                                  <span className="shrink-0 rounded bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                                    {formatHolidayDateLabel(holiday)}
+                                  </span>
+                                  <span className="shrink-0 text-[11px] text-gray-400">
+                                    {holiday.recurring ? 'Yearly' : 'One-time'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${holiday.name}`}
+                                  onClick={() => handleRemoveHoliday(idx)}
+                                  className="shrink-0 rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
@@ -11149,16 +10662,18 @@ export default function SuperAdminTicketConfig() {
                             const matchedRule = deptRules
                               .filter((r) => String(r.priority || '').toLowerCase() === p.name.toLowerCase())
                               .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || Number(b.id) - Number(a.id))[0];
+                            const chipProps = getPriorityBadgeProps(p.name, p.color);
                             return (
                               <div
                                 key={p.name}
-                                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium border ${p.badgeClass}`}
+                                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium border ${chipProps.className}`}
+                                style={chipProps.style}
                               >
                                 <span>{p.name}:</span>
                                 {matchedRule ? (
                                   <span className="font-semibold">{formatMinutes(matchedRule.response_time_limit)} / {formatMinutes(matchedRule.resolution_time_limit)}</span>
                                 ) : (
-                                  <span className="italic text-gray-400">Not set</span>
+                                  <span className="italic opacity-75">Not set</span>
                                 )}
                               </div>
                             );
@@ -11213,9 +10728,7 @@ export default function SuperAdminTicketConfig() {
                     return (
                       <div key={p.name} className="rounded-xl border border-gray-200 bg-white p-5 shadow-xs flex flex-col gap-4 transition-all hover:border-[#252578]/30 hover:shadow-md">
                         <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-                          <span className={`inline-block rounded-full px-3.5 py-1 text-xs font-semibold border ${p.badgeClass}`}>
-                            {p.name} Priority
-                          </span>
+                          <PriorityBadge priority={`${p.name} Priority`} color={p.color} size="lg" />
                         </div>
 
                         <div className="grid grid-cols-2 gap-4">
@@ -11296,6 +10809,20 @@ export default function SuperAdminTicketConfig() {
               </div>
             )}
             {tab === TAB_PRIORITY && <div className="flex-1" />}
+            {tab === TAB_TICKET_CATEGORIES && (
+              <select
+                aria-label="Filter by branch"
+                data-testid="ticket-category-branch-filter"
+                value={categoryBranchFilter}
+                onChange={(e) => setCategoryBranchFilter(e.target.value)}
+                className="shrink-0 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-[#2E85D8] cursor-pointer"
+              >
+                <option value="">All Branches</option>
+                {configBranches.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            )}
             <button onClick={handleAdd} className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg shrink-0">
               <Plus size={18} />
               Add {tab === TAB_TICKET_CATEGORIES ? 'Ticket Category' : tab === TAB_EQUIPMENT ? 'Category' : 'Priority'}
@@ -11303,37 +10830,59 @@ export default function SuperAdminTicketConfig() {
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-gray-100 bg-white shadow-sm">
-            <table className="w-full text-left text-xs">
+            <table
+              className="w-full text-left text-xs"
+              data-testid={tab === TAB_TICKET_CATEGORIES ? 'ticket-category-table' : undefined}
+            >
               <thead className="border-b border-gray-100 bg-gray-50/50 text-[11px] font-bold uppercase tracking-wider text-muted-slate">
                 <tr>
                   <th className="px-3 py-2.5">ID</th>
                   <th className="px-3 py-2.5">Name</th>
-                  {tab === TAB_TICKET_CATEGORIES && <th className="px-3 py-2.5">Description</th>}
+                  {tab === TAB_TICKET_CATEGORIES && <th className="px-3 py-2.5">Visible in</th>}
                   {tab === TAB_TICKET_CATEGORIES && <th className="px-3 py-2.5">Type</th>}
+                  {tab === TAB_TICKET_CATEGORIES && <th className="px-3 py-2.5">Status</th>}
+                  {tab === TAB_TICKET_CATEGORIES && <th className="px-3 py-2.5 text-right">Tickets (All Branches)</th>}
                   <th className="px-3 py-2.5 text-center w-16"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={tab === TAB_TICKET_CATEGORIES ? 5 : 3} className="px-3 py-8 text-center text-xs text-muted-slate">
+                    <td colSpan={tab === TAB_TICKET_CATEGORIES ? 7 : 3} className="px-3 py-8 text-center text-xs text-muted-slate">
                       No {tab === TAB_TICKET_CATEGORIES ? 'ticket categories' : tab === TAB_EQUIPMENT ? 'categories' : 'priorities'} found.
                     </td>
                   </tr>
                 )}
-                {filtered.map((item) => (
-                  <tr key={item.id} className="hover:bg-gray-50/60 transition-colors">
+                {filtered.map((item) => {
+                  const isEquipmentHighlighted =
+                    tab === TAB_EQUIPMENT &&
+                    highlightedEquipmentId != null &&
+                    Number(item.id) === Number(highlightedEquipmentId);
+                  return (
+                  <tr
+                    key={item.id}
+                    data-equipment-row={tab === TAB_EQUIPMENT ? item.id : undefined}
+                    aria-current={isEquipmentHighlighted ? 'true' : undefined}
+                    className={`transition-colors duration-700 ${
+                      isEquipmentHighlighted
+                        ? 'bg-accent/10 shadow-[inset_4px_0_0_0_#2E85D8]'
+                        : 'hover:bg-gray-50/60'
+                    }`}
+                  >
                     <td className="px-3 py-2.5 text-xs font-semibold text-[#252578]">{item.id}</td>
                     <td className="px-3 py-2.5 text-xs text-dark-slate font-medium">
-                      {tab === TAB_PRIORITY && item.color ? (
-                        <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${item.color}`}>{item.name}</span>
-                      ) : (
-                        item.name
+                      {tab === TAB_PRIORITY && (
+                        <PriorityBadge priority={item.name} color={item.color} size="sm" />
                       )}
+                      {tab !== TAB_PRIORITY && item.name}
                     </td>
                     {tab === TAB_TICKET_CATEGORIES && (
                       <td className="px-3 py-2.5 text-xs text-muted-slate max-w-xs truncate">
-                        {item.description || '—'}
+                        {(item.branch_ids || []).length === 0
+                          ? 'All branches'
+                          : item.branch_ids
+                            .map((id) => configBranches.find((b) => b.id === id)?.name || id)
+                            .join(', ')}
                       </td>
                     )}
                     {tab === TAB_TICKET_CATEGORIES && (
@@ -11349,22 +10898,53 @@ export default function SuperAdminTicketConfig() {
                         )}
                       </td>
                     )}
+                    {tab === TAB_TICKET_CATEGORIES && (
+                      <td className="px-3 py-2.5 text-xs">
+                        <Badge variant={isActiveCategory(item) ? 'medium-success' : 'medium-muted'} size="sm">
+                          {isActiveCategory(item) ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </td>
+                    )}
+                    {tab === TAB_TICKET_CATEGORIES && (
+                      <td className="px-3 py-2.5 text-xs text-right text-dark-slate">{item.ticket_count ?? '—'}</td>
+                    )}
                     <td className="px-3 py-2.5 text-center" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={(e) => {
-                          if (openMenuId === item.id) { setOpenMenuId(null); setMenuPos(null); return; }
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          setMenuPos({ x: rect.right - 132, y: rect.bottom + 4 });
-                          setOpenMenuId(item.id);
-                        }}
-                        className="rounded-full p-1.5 text-muted-slate hover:bg-gray-100 hover:text-dark-slate menu-trigger cursor-pointer"
-                        aria-label="Actions"
-                      >
-                        <MoreVertical size={16} />
-                      </button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            className="rounded-full p-1.5 text-muted-slate hover:bg-gray-100 hover:text-dark-slate menu-trigger cursor-pointer"
+                            aria-label="Actions"
+                          >
+                            <MoreVertical size={16} />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-36 bg-white">
+                          <DropdownMenuItem onClick={() => handleEdit(item)}>
+                            Edit
+                          </DropdownMenuItem>
+                          {tab === TAB_TICKET_CATEGORIES && !item.is_system_default && (
+                            <DropdownMenuItem onClick={() => handleToggleTicketCategoryActive(item)}>
+                              {isActiveCategory(item) ? 'Deactivate' : 'Activate'}
+                            </DropdownMenuItem>
+                          )}
+                          {tab === TAB_TICKET_CATEGORIES && item.is_system_default ? (
+                            <span title="System default categories cannot be deleted" className="block cursor-not-allowed">
+                              <DropdownMenuItem disabled>
+                                Delete
+                              </DropdownMenuItem>
+                            </span>
+                          ) : (
+                            <DropdownMenuItem destructive onClick={() => handleDelete(item)}>
+                              Delete
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -11372,35 +10952,22 @@ export default function SuperAdminTicketConfig() {
       )}
         </div>
 
-      {openMenuId && menuPos && createPortal(
-        (() => {
-          const t = filtered.find((x) => x.id === openMenuId);
-          return t ? (
-            <div data-menu-id={t.id} style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, zIndex: 9999 }}
-              className="w-36 rounded-xl border border-gray-200 bg-white shadow-lg">
-              <button onClick={() => { handleEdit(t); }}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-50 rounded-t-xl">
-                Edit
-              </button>
-              {tab === TAB_TICKET_CATEGORIES && t.is_system_default ? (
-                <button disabled title="System default categories cannot be deleted"
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-gray-400 cursor-not-allowed rounded-b-xl opacity-60">
-                  Delete
-                </button>
-              ) : (
-                <button onClick={() => { handleDelete(t); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 rounded-b-xl">
-                  Delete
-                </button>
-              )}
-            </div>
-          ) : null;
-        })(),
-        document.body
-      )}
+      {/* Ticket Category Modal */}
+      <CategoryFormModal
+        isOpen={editingItem !== null && tab === TAB_TICKET_CATEGORIES}
+        isNew={editingItem?.id == null}
+        initialName={editingItem?.name || ''}
+        initialBranchIds={editingItem?.branch_ids || []}
+        isSystemDefault={Boolean(editingItem?.is_system_default)}
+        branches={configBranches}
+        saving={ticketCategorySaving}
+        error={ticketCategoryError}
+        onCancel={() => { if (!ticketCategorySaving) setEditingItem(null); }}
+        onSave={handleSaveTicketCategory}
+      />
 
-      {/* Equipment / Priority / Ticket Category Modal */}
-      {editingItem !== null && (
+      {/* Equipment / Priority Modal */}
+      {editingItem !== null && tab !== TAB_TICKET_CATEGORIES && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
           <div className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-5 shrink-0">
@@ -11422,252 +10989,99 @@ export default function SuperAdminTicketConfig() {
                   className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
                 />
               </div>
-              {tab === TAB_TICKET_CATEGORIES && (
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Description (Optional)</label>
-                  <textarea
-                    rows={3}
-                    value={editDescription}
-                    onChange={(e) => setEditDescription(e.target.value)}
-                    placeholder="Brief description of issues covered by this category..."
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#252578] resize-none"
-                  />
-                </div>
-              )}
               {tab === TAB_PRIORITY && (
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Color</label>
-                  <div className="flex flex-wrap gap-2">
-                    {priorityColorOptions.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setEditColor(opt.value)}
-                        className={`h-8 w-8 rounded-full border-2 transition-all ${opt.value.split(' ')[0]} ${editColor === opt.value ? 'border-gray-900 scale-110' : 'border-transparent'}`}
-                        title={opt.label}
+                <div className="flex flex-col gap-3.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-sm font-medium text-gray-700">Badge Color</label>
+                    <PriorityBadge priority={editName.trim() || 'Preview'} color={editColor} />
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-gray-500">Solid Colors</p>
+                    <div className="flex flex-wrap gap-2">
+                      {SOLID_PRIORITY_COLOR_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setEditColor(opt.value);
+                            setCustomHexInput(opt.value);
+                          }}
+                          style={{ backgroundColor: opt.value }}
+                          className={`h-8 w-8 rounded-full border-2 transition-all cursor-pointer ${
+                            normalizeHexColor(editColor) === opt.value
+                              ? 'border-gray-900 ring-2 ring-gray-900/20 scale-110'
+                              : 'border-white shadow-xs hover:scale-105'
+                          }`}
+                          title={opt.label}
+                          aria-label={opt.label}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-gray-500">Soft / Pastel Colors</p>
+                    <div className="flex flex-wrap gap-2">
+                      {PASTEL_PRIORITY_COLOR_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setEditColor(opt.value);
+                            setCustomHexInput(toColorInputHex(opt.value));
+                          }}
+                          className={`h-8 w-8 rounded-full border-2 transition-all cursor-pointer ${opt.value.split(' ')[0]} ${
+                            editColor === opt.value
+                              ? 'border-gray-900 ring-2 ring-gray-900/20 scale-110'
+                              : 'border-gray-200 hover:scale-105'
+                          }`}
+                          title={opt.label}
+                          aria-label={opt.label}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-gray-500">Custom Color</p>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="color"
+                        aria-label="Custom priority color picker"
+                        value={toColorInputHex(editColor)}
+                        onChange={(e) => {
+                          const hex = e.target.value.toUpperCase();
+                          setEditColor(hex);
+                          setCustomHexInput(hex);
+                        }}
+                        className="h-9 w-12 cursor-pointer rounded-lg border border-gray-200 bg-white p-0.5"
                       />
-                    ))}
+                      <input
+                        type="text"
+                        aria-label="Custom priority hex color"
+                        value={customHexInput}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCustomHexInput(raw);
+                          const candidate = raw.startsWith('#') ? raw : `#${raw}`;
+                          const normalized = normalizeHexColor(candidate);
+                          if (normalized) {
+                            setEditColor(normalized);
+                          }
+                        }}
+                        placeholder="#DC2626"
+                        maxLength={7}
+                        className="w-32 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-mono uppercase text-gray-800 outline-none focus:ring-2 focus:ring-[#252578]"
+                      />
+                      <span className="text-xs text-gray-500">Pick any color or enter a hex code</span>
+                    </div>
                   </div>
                 </div>
               )}
               <div className="flex justify-end gap-3 pt-1">
                 <button onClick={() => setEditingItem(null)} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
                 <button onClick={handleSaveItem} disabled={!editName.trim()} className="rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg disabled:opacity-50">Save</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Workflow Status Modal */}
-      {editingWorkflow !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
-          <div className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-gray-100 px-6 py-5 shrink-0">
-              <h2 className="text-lg font-bold text-gray-900">{editingWorkflow.id === null ? 'Add' : 'Edit'} Workflow Status</h2>
-              <button type="button" onClick={() => setEditingWorkflow(null)} className="p-2 text-gray-400 hover:text-gray-600">
-                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="p-6 flex flex-col gap-5 overflow-y-auto overscroll-contain flex-1">
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Status Name</label>
-                <input
-                  type="text"
-                  value={editingWorkflow.name}
-                  onChange={(e) => setEditingWorkflow({ ...editingWorkflow, name: e.target.value })}
-                  placeholder="Enter status name"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Description</label>
-                <textarea
-                  value={editingWorkflow.description}
-                  onChange={(e) => setEditingWorkflow({ ...editingWorkflow, description: e.target.value })}
-                  placeholder="Enter description"
-                  rows={3}
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578] resize-none"
-                />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Color</label>
-                <div className="flex flex-wrap gap-2">
-                  {workflowColorOptions.map((opt) => (
-                    <button
-                      key={opt.bgColor}
-                      type="button"
-                      onClick={() => setEditingWorkflow({ ...editingWorkflow, bgColor: opt.bgColor, textColor: opt.textColor })}
-                      className={`h-8 w-8 rounded-full border-2 transition-all ${editingWorkflow.bgColor === opt.bgColor ? 'border-gray-900 scale-110' : 'border-transparent'}`}
-                      style={{ backgroundColor: opt.bgColor }}
-                      title={opt.label}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Order / Position</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={editingWorkflow.order}
-                  onChange={(e) => setEditingWorkflow({ ...editingWorkflow, order: parseInt(e.target.value, 10) || 1 })}
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-
-              {/* Prerequisite Progression Gate */}
-              <div className="rounded-xl border border-gray-200/80 bg-gray-50/70 p-4">
-                <label className="flex items-start gap-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(editingWorkflow.requiresPreviousFulfilled)}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      const preceding = workflowStatuses
-                        .filter((s) => s.id !== editingWorkflow.id && s.order < editingWorkflow.order)
-                        .sort((a, b) => a.order - b.order)
-                        .slice(-1)[0];
-                      setEditingWorkflow({
-                        ...editingWorkflow,
-                        requiresPreviousFulfilled: checked,
-                        prerequisiteStatusId: checked ? (editingWorkflow.prerequisiteStatusId || (preceding?.id || '')) : '',
-                      });
-                    }}
-                    className="mt-0.5 h-4 w-4 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
-                  />
-                  <div className="flex-1">
-                    <span className="text-sm font-semibold text-gray-900">Require preceding status to be fulfilled</span>
-                    <p className="text-xs text-gray-500 mt-0.5">Tickets cannot transition into this status unless the prerequisite status has been satisfied.</p>
-                  </div>
-                </label>
-
-                {editingWorkflow.requiresPreviousFulfilled && (
-                  <div className="mt-3 pt-3 border-t border-gray-200">
-                    <label className="mb-1.5 block text-xs font-semibold text-gray-700 uppercase tracking-wider">
-                      Specify Prerequisite Status
-                    </label>
-                    <select
-                      value={editingWorkflow.prerequisiteStatusId || ''}
-                      onChange={(e) => setEditingWorkflow({ ...editingWorkflow, prerequisiteStatusId: e.target.value ? parseInt(e.target.value, 10) : '' })}
-                      className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm font-medium text-gray-800 outline-none focus:ring-2 focus:ring-[#252578]"
-                    >
-                      <option value="">Immediate preceding status in sequence</option>
-                      {workflowStatuses
-                        .filter((s) => s.id !== editingWorkflow.id)
-                        .sort((a, b) => a.order - b.order)
-                        .map((s) => (
-                          <option key={s.id} value={s.id}>
-                            Stage {s.order}: {s.name} {s.isSystem ? '(System)' : ''}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex justify-end gap-3 pt-1">
-                <button onClick={() => setEditingWorkflow(null)} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
-                <button onClick={handleSaveWorkflow} disabled={!editingWorkflow.name.trim()} className="rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg disabled:opacity-50">Save</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Escalation Rule Modal */}
-      {editingEscalation !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
-          <div className="w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-gray-100 px-6 py-5 shrink-0">
-              <h2 className="text-lg font-bold text-gray-900">{editingEscalation.id === null ? 'Add' : 'Edit'} Escalation Rule</h2>
-              <button type="button" onClick={() => setEditingEscalation(null)} className="p-2 text-gray-400 hover:text-gray-600">
-                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-            <div className="p-6 flex flex-col gap-5 max-h-[70vh] overflow-y-auto overscroll-contain flex-1">
-              <div className="flex items-center justify-between">
-                <div className="flex-1">
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Rule Name</label>
-                  <input
-                    type="text"
-                    value={editingEscalation.name}
-                    onChange={(e) => setEditingEscalation({ ...editingEscalation, name: e.target.value })}
-                    placeholder="Enter rule name"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                  />
-                </div>
-                <div className="flex items-center gap-2 ml-4 mt-6">
-                  <span className="text-sm text-gray-600">Active</span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingEscalation({ ...editingEscalation, isActive: !editingEscalation.isActive })}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${editingEscalation.isActive ? 'bg-green-500' : 'bg-gray-300'}`}
-                  >
-                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${editingEscalation.isActive ? 'translate-x-6' : 'translate-x-1'}`} />
-                  </button>
-                </div>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Trigger</label>
-                <input
-                  type="text"
-                  value={editingEscalation.trigger}
-                  onChange={(e) => setEditingEscalation({ ...editingEscalation, trigger: e.target.value })}
-                  placeholder="e.g. Response deadline approaching"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Condition Text</label>
-                  <input
-                    type="text"
-                    value={editingEscalation.condition.text}
-                    onChange={(e) => setEditingEscalation({ ...editingEscalation, condition: { ...editingEscalation.condition, text: e.target.value } })}
-                    placeholder="e.g. No response within 30 minutes before deadline"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">Highlight Value</label>
-                  <input
-                    type="text"
-                    value={editingEscalation.condition.highlight}
-                    onChange={(e) => setEditingEscalation({ ...editingEscalation, condition: { ...editingEscalation.condition, highlight: e.target.value } })}
-                    placeholder="e.g. 30 minutes"
-                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-orange-400"
-                  />
-                  <p className="mt-1 text-xs text-gray-400">This value will appear highlighted in orange.</p>
-                </div>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Action</label>
-                <input
-                  type="text"
-                  value={editingEscalation.action}
-                  onChange={(e) => setEditingEscalation({ ...editingEscalation, action: e.target.value })}
-                  placeholder="e.g. Auto-escalate to Senior Engineer"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">Notify</label>
-                <input
-                  type="text"
-                  value={editingEscalation.notify}
-                  onChange={(e) => setEditingEscalation({ ...editingEscalation, notify: e.target.value })}
-                  placeholder="e.g. CS + Manager"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-1">
-                <button onClick={() => setEditingEscalation(null)} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
-                <button onClick={handleSaveEscalation} disabled={!editingEscalation.name.trim()} className="rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg disabled:opacity-50">Save</button>
               </div>
             </div>
           </div>
@@ -11685,7 +11099,7 @@ export default function SuperAdminTicketConfig() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-gray-900">Send Test Email</h3>
-                  <p className="text-xs text-gray-500">Verify your Resend delivery gateway setup</p>
+                  <p className="text-xs text-gray-500">Verify your Brevo delivery gateway setup</p>
                 </div>
               </div>
               <button
@@ -11712,7 +11126,7 @@ export default function SuperAdminTicketConfig() {
                 <p className="text-xs font-semibold text-red-600">{emailConfigErrors.testEmail}</p>
               )}
               <p className="text-[11px] text-gray-400">
-                A sample verification alert will be sent from <span className="font-semibold text-gray-600">{emailConfig?.fromName || emailConfig?.from_name || newEmailConfig.fromName || 'SBSI Support'}</span> ({emailConfig?.fromEmail || emailConfig?.from_email || newEmailConfig.fromEmail || 'support@sbs-med.com'}) via Resend.
+                A sample verification alert will be sent from <span className="font-semibold text-gray-600">{emailConfig?.fromName || emailConfig?.from_name || newEmailConfig.fromName || 'SBSI Support'}</span> ({emailConfig?.fromEmail || emailConfig?.from_email || newEmailConfig.fromEmail || 'support@sbs-med.com'}) via Brevo.
               </p>
             </div>
 
@@ -11758,8 +11172,8 @@ export default function SuperAdminTicketConfig() {
                   <Key size={20} />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-gray-900">Change Resend API Key</h3>
-                  <p className="text-xs text-gray-500">Enter a new secret key from your Resend dashboard</p>
+                  <h3 className="text-base font-bold text-gray-900">Change Brevo API Key</h3>
+                  <p className="text-xs text-gray-500">Enter a new secret key from your Brevo account (SMTP &amp; API settings)</p>
                 </div>
               </div>
               <button
@@ -11790,7 +11204,7 @@ export default function SuperAdminTicketConfig() {
                     setChangeApiKeyInput(e.target.value);
                     setChangeApiKeyError(null);
                   }}
-                  placeholder="re_••••••••••••••••••••••••"
+                  placeholder="xkeysib-••••••••••••••••••••••••"
                   autoFocus
                   className={`w-full rounded-xl border pl-10 pr-11 py-2.5 text-sm font-mono outline-none transition-all ${
                     changeApiKeyError
@@ -11811,7 +11225,7 @@ export default function SuperAdminTicketConfig() {
                 <p className="text-xs font-semibold text-red-600">{changeApiKeyError}</p>
               )}
               <p className="text-[11px] text-amber-600 font-medium">
-                Note: Once you save, you cannot see the API key again. It will be permanently masked as <span className="font-mono font-semibold text-gray-700">re_•••••••••</span>.
+                Note: Once you save, you cannot see the API key again. It will be permanently masked as <span className="font-mono font-semibold text-gray-700">{BREVO_API_KEY_MASK}</span>.
               </p>
             </div>
 

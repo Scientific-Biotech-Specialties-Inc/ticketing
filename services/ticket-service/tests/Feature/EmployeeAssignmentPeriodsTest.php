@@ -60,7 +60,7 @@ class EmployeeAssignmentPeriodsTest extends TestCase
 
         foreach ([self::BRANCH => 'spec39-main', self::OTHER_BRANCH => 'spec39-other'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
-                'slug' => $slug, 'name' => "Spec39 {$id}", 'code' => "T{$id}", 'region' => 'Test',
+                'slug' => $slug, 'name' => "Spec39 {$id}", 'code' => "T{$id}", 
                 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }

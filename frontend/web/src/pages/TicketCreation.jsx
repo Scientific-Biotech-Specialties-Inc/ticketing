@@ -25,6 +25,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PersistentBanner } from '@/components/ui/alert-banner';
+import { resolveRegisteredMachine } from '@/utils/machineMatching';
+import CmsSyncBanner from '@/components/CmsSyncBanner';
 import { useToast } from '@/context/ToastContext';
 import {
   ArrowLeft,
@@ -64,7 +66,9 @@ export default function TicketCreation() {
     machine_ID: incomingPrefill?.machine_ID || '',
     problem_category_ID: incomingPrefill?.problem_category_ID || '',
     description: incomingPrefill?.description || incomingPrefill?.conversationSummary || '',
-    priority_ID: 1, // default to Low (1)
+    // No priority selector on this form: leave priority unset so ticket-service applies
+    // the SuperAdmin's configured Baseline Priority.
+    priority_ID: '',
     origin: isFromAi ? 'ai_chatbot' : undefined,
     conversation_id: location.state?.conversationId || location.state?.conversation_id || location.state?.fromConversationId || undefined,
   });
@@ -213,12 +217,6 @@ export default function TicketCreation() {
       try {
         const data = await getTicketFormOptions({ forceRefresh: true });
         setOptions(data);
-        if (data.ticket_priorities?.length > 0) {
-          setFormData((prev) => ({
-            ...prev,
-            priority_ID: data.ticket_priorities[0].priority_ID,
-          }));
-        }
       } catch (err) {
         setError('Failed to load ticket configuration options. Please refresh the page.');
         console.error(err);
@@ -243,7 +241,7 @@ export default function TicketCreation() {
               machine_ID: draft.machine_ID || '',
               problem_category_ID: draft.problem_category_ID || '',
               description: draft.description || '',
-              priority_ID: draft.priority_ID || 1,
+              priority_ID: draft.priority_ID || '',
             }));
             if (draft.attachments && Array.isArray(draft.attachments)) {
               setExistingDraftAttachments(draft.attachments);
@@ -316,6 +314,8 @@ export default function TicketCreation() {
       (c) => String(c.category_name || '').trim().toLowerCase() === derivedCategoryName.toLowerCase()
     )?.problem_category_ID ?? '')
     : '';
+  // Items with an expired contract stay pickable; the server sends the note to show.
+  const withContractNote = (label, asset) => (asset?.contract_note ? `${label} (${asset.contract_note})` : label);
   const equipmentAssets = assets.filter((a) => a.asset_type !== 'software');
   const softwareAssets = assets.filter((a) => a.asset_type === 'software');
 
@@ -398,9 +398,11 @@ export default function TicketCreation() {
         machine_ID: formData.machine_ID ? Number(formData.machine_ID) : null,
         problem_category_ID: formData.problem_category_ID ? Number(formData.problem_category_ID) : null,
         description: formData.description || '',
-        priority_ID: formData.priority_ID ? Number(formData.priority_ID) : (options.ticket_priorities?.[0]?.priority_ID || 1),
         attachments: allDraftAttachments,
       };
+      if (formData.priority_ID) {
+        payload.priority_ID = Number(formData.priority_ID);
+      }
       if (draftId) {
         payload.id = draftId;
       }
@@ -615,7 +617,9 @@ export default function TicketCreation() {
       // Category and department are set by the server from the item (spec 0047 AC-5).
       payload.append('machine_ID', formData.machine_ID);
       payload.append('description', normalizedDesc);
-      payload.append('priority_ID', formData.priority_ID || options.ticket_priorities?.[0]?.priority_ID || 1);
+      if (formData.priority_ID) {
+        payload.append('priority_ID', formData.priority_ID);
+      }
       if (draftId) {
         payload.append('draft_id', draftId);
       }
@@ -651,17 +655,50 @@ export default function TicketCreation() {
       const newTicketId = newTicket?.ticket_ID || response.ticket_ID || response.id;
       setCreatedTicketId(newTicketId);
 
+      // Build optimistic attachment list from the files the customer uploaded so the Files tab
+      // is populated immediately when the post-submit summary modal opens. useLiveTicket will
+      // replace these with the authoritative server records once the background fetch completes.
+      const submittedAttachments = (() => {
+        // Prefer the attachment records the server returned (most reliable).
+        const serverAtts =
+          newTicket?.attachments ||
+          newTicket?.ticket_attachments ||
+          response?.attachments ||
+          [];
+        if (Array.isArray(serverAtts) && serverAtts.length > 0) return serverAtts;
+
+        // Fall back to the local File objects we sent so the tab is never empty on first open.
+        const cleanFiles = files.filter((f) => f.status === 'clean');
+        const draftAtts = existingDraftAttachments.map((att, idx) => ({
+          id: att.id || att.attachment_id || `draft-att-${idx}`,
+          name: att.name || att.file_name || `Attachment #${idx + 1}`,
+          url: att.url || att.path || '',
+          source: 'ticket',
+        }));
+        const uploadedAtts = cleanFiles.map((f, idx) => ({
+          id: f.attachmentId || `upload-att-${idx}`,
+          name: f.name || f.file?.name || `File ${idx + 1}`,
+          url: f.url || f.preview || '',
+          source: 'ticket',
+        }));
+        return [...draftAtts, ...uploadedAtts];
+      })();
+
       const createdTicketObj = {
         ...newTicket,
         id: newTicket.ticket_number || (newTicketId ? `TKT-${String(newTicketId).padStart(4, '0')}` : 'TKT-0001'),
         ticket_ID: newTicketId,
         title: finalTitle.trim(),
         description: normalizedDesc.trim(),
-        priority: options.ticket_priorities?.find(p => String(p.priority_ID || p.id) === String(formData.priority_ID))?.priority_name || 'Low',
+        priority: newTicket?.priority_name
+          || (typeof newTicket?.priority === 'string' ? newTicket.priority : newTicket?.priority?.priority_name)
+          || options.ticket_priorities?.find(p => String(p.priority_ID || p.id) === String(newTicket?.priority_ID ?? formData.priority_ID))?.priority_name
+          || 'Low',
         category: derivedCategoryName || 'General',
         equipment: selectedAsset?.name || 'Equipment',
         status: 'Open',
         date_created: new Date().toISOString(),
+        attachments: submittedAttachments,
       };
       setCreatedTicketSummary(createdTicketObj);
       setShowCreatedSummaryModal(true);
@@ -710,6 +747,9 @@ export default function TicketCreation() {
           }
         />
 
+        {/* Spec 3.1: the machine list comes from the CMS; warn when it may be stale. */}
+        <CmsSyncBanner />
+
         {isFromAi && (
           <div className="rounded-xl p-3.5 bg-blue-50/80 border border-blue-200 text-xs text-primary flex items-center justify-between shadow-xs">
             <div className="flex items-center gap-2">
@@ -745,7 +785,7 @@ export default function TicketCreation() {
               type="button"
               onClick={() => {
                 setDraftId(null);
-                setFormData({ title: '', machine_ID: '', problem_category_ID: '', description: '', priority_ID: 1 });
+                setFormData({ title: '', machine_ID: '', problem_category_ID: '', description: '', priority_ID: '' });
                 setExistingDraftAttachments([]);
                 setFiles([]);
               }}
@@ -812,18 +852,23 @@ export default function TicketCreation() {
                   {equipmentAssets.length > 0 && (
                     <optgroup label="Equipment">
                       {equipmentAssets.map((a) => (
-                        <option key={a.machine_ID} value={a.machine_ID}>{a.label || a.name}</option>
+                        <option key={a.machine_ID} value={a.machine_ID}>{withContractNote(a.label || a.name, a)}</option>
                       ))}
                     </optgroup>
                   )}
                   {softwareAssets.length > 0 && (
                     <optgroup label="Software">
                       {softwareAssets.map((a) => (
-                        <option key={a.machine_ID} value={a.machine_ID}>{a.name}</option>
+                        <option key={a.machine_ID} value={a.machine_ID}>{withContractNote(a.name, a)}</option>
                       ))}
                     </optgroup>
                   )}
                 </select>
+                )}
+                {selectedAsset?.contract_note && (
+                  <p className="text-xs font-medium text-red-700 mt-2" data-testid="asset-contract-note">
+                    {selectedAsset.contract_note}. You can still report the problem.
+                  </p>
                 )}
               </div>
             </div>

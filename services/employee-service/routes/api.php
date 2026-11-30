@@ -7,6 +7,7 @@ use App\Http\Controllers\EmployeeReassignmentController;
 use App\Http\Controllers\WorkLogController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\DepartmentRoutingController;
+use App\Http\Controllers\EmployeeLeaveController;
 use App\Http\Controllers\TicketingAccessController;
 
 /*
@@ -31,6 +32,13 @@ Route::middleware(['auth.subsystem'])->group(function () {
     // Employee Profile & Workbenches
     Route::get('/employee/profile', [EmployeeDirectoryController::class, 'employeeProfile']);
     Route::match(['put', 'patch'], '/employee/profile', [EmployeeDirectoryController::class, 'updateProfile']);
+    Route::get('/employee/leave-requests', [EmployeeLeaveController::class, 'myRequests']);
+    Route::post('/employee/leave-requests', [EmployeeLeaveController::class, 'store']);
+    Route::post('/employee/leave-requests/{id}/cancel', [EmployeeLeaveController::class, 'cancel'])->whereNumber('id');
+
+    // Leave request approvals (managers, branch admins, superadmin — scoped in service)
+    Route::get('/leave-requests', [EmployeeLeaveController::class, 'index']);
+    Route::post('/leave-requests/{id}/respond', [EmployeeLeaveController::class, 'respond'])->whereNumber('id');
     // Requestors (spec 0045) keep My Tickets: internal tickets they raised stay unguarded.
     Route::get('/employee/tickets/internal', [EmployeeAssignmentController::class, 'internalTickets']);
 

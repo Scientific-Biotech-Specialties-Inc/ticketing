@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useCallback, useEffect } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, Filter, Inbox, AlertTriangle, Bell } from 'lucide-react';
 import {
@@ -18,6 +19,7 @@ import { isReassignmentDenied, hasPendingReassignment } from '@/utils/reassignme
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
@@ -648,7 +650,7 @@ export default function EmployeeAssigned() {
                   </TableCell>
                   <TableCell className="text-muted-slate text-sm truncate">{t.category}</TableCell>
                   <TableCell>
-                    <span className="text-xs font-semibold text-muted-slate">{t.priority}</span>
+                    <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" />
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -664,9 +666,7 @@ export default function EmployeeAssigned() {
                         </span>
                       ) : t.proofRejected ? (
                         <div className="flex flex-col gap-1 items-start">
-                          <Badge variant={getStatusBadgeVariant(t.status)}>
-                            {t.status}
-                          </Badge>
+                          <TicketStatusBadge ticket={t} />
                           <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs">
                             <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
                             Proof Rejected

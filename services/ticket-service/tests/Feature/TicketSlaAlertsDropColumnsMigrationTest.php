@@ -43,10 +43,19 @@ class TicketSlaAlertsDropColumnsMigrationTest extends TestCase
 
     private function ticket(array $columns): int
     {
+        $clientId = (int) (DB::table('clients')->value('id') ?? DB::table('clients')->insertGetId([
+            'client_name' => 'Migration Test Client',
+            'email' => 'mig2_' . uniqid() . '@example.com',
+            'address' => '1 Test St',
+            'contact_number' => '0000000000',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]));
+
         $id = DB::table('tickets')->insertGetId(array_merge([
             'ticket_number' => 'TKT-MIG2-' . random_int(100000, 999999),
             'ticket_type_ID' => 1,
-            'created_by' => 401,
+            'created_by' => $clientId,
             'problem_category_ID' => 1,
             'priority_ID' => 1,
             'ticket_status_ID' => 1,

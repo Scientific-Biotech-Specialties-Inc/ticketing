@@ -41,7 +41,7 @@ class TicketBranchResolver
     }
 
     /** Accepts a branch id, slug, code or name and returns the branch slug, or null if no such branch. */
-    private function toSlug($value): ?string
+    public function toSlug($value): ?string
     {
         if ($value === null || $value === '') {
             return null;

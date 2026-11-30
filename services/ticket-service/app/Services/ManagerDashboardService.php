@@ -96,8 +96,10 @@ class ManagerDashboardService
             't.ticket_number',
             't.title',
             't.ticket_status_ID',
+            't.custom_status_id',
             'ts.status_name',
             'tp.priority_name',
+            'tp.color_code as priority_color',
             't.assigned_to',
             'e.first_name as assignee_first_name',
             'e.last_name as assignee_last_name',
@@ -141,6 +143,7 @@ class ManagerDashboardService
                     'title' => $t->title,
                     'status_name' => $t->status_name,
                     'priority_name' => $t->priority_name,
+                    'priority_color' => $t->priority_color ?? null,
                     'department' => empty($t->assigned_to) ? null : ($t->assignee_department ?: null),
                     'assignee_id' => empty($t->assigned_to) ? null : (int) $t->assigned_to,
                     'assignee_name' => empty($t->assigned_to) ? null : $this->assigneeName($t),
@@ -202,10 +205,11 @@ class ManagerDashboardService
             ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->whereNotIn(DB::raw('LOWER(TRIM(ts.status_name))'), self::NOT_OPEN_STATUSES);
 
-        // Tickets escalated to this manager show (and can be reassigned) even outside their branch scope.
+        // Tickets escalated to this manager show (and can be reassigned): those naming them in an escalation
+        // record, or Escalated tickets worked by their department in their own branch.
         $escalatedToMe = $isBranchMode
             ? []
-            : app(EscalationParticipants::class)->ticketIdsForManager((int) ($manager->emp_id ?? 0), $department);
+            : app(EscalationParticipants::class)->ticketIdsForManager((int) ($manager->emp_id ?? 0), $department, (int) ($branch->id ?? 1));
 
         $scoped = function ($scope) use ($branch, $isBranchMode, $department) {
             BranchScope::applyTicketFilter($scope, $branch);
@@ -228,11 +232,15 @@ class ManagerDashboardService
             't.title',
             't.description',
             't.ticket_status_ID',
+            't.custom_status_id',
             'ts.status_name',
             't.priority_ID',
             'tp.priority_name',
+            'tp.color_code as priority_color',
             'pc.category_name',
             't.assigned_to',
+            't.assigned_department_id',
+            't.in_progress_owner',
             't.resolution_due_at',
             't.resolved_at',
             't.closed_at',
@@ -280,8 +288,12 @@ class ManagerDashboardService
         // Tickets escalated to this manager: they may join the ticket conversation.
         $managerId = (int) ($manager->emp_id ?? 0);
         $escalationManagers = app(EscalationParticipants::class)->managerIdsFor($ticketIds);
+        // Held by the branch admin now: reached that level and not sent back down since.
+        $withBranchAdmin = app(EscalationParticipants::class)->ticketIdsWithBranchAdmin($ticketIds);
+        // Latest step up countdown per ticket, one query for the whole list.
+        $timers = app(EscalationStepUpService::class)->latestFor($ticketIds);
 
-        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe) {
+        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe, $withBranchAdmin, $timers) {
             $escalatedToThisManager = in_array($managerId, $escalationManagers[(int) $t->ticket_ID] ?? [], true)
                 || in_array((int) $t->ticket_ID, $escalatedToMe, true);
             $isEscalated = strcasecmp(trim((string) $t->status_name), 'Escalated') === 0;
@@ -296,6 +308,31 @@ class ManagerDashboardService
                 : ($t->client_name ?: 'Unknown Customer');
             $requesterEmail = $isInternal ? ($t->requester_employee_email ?: null) : ($t->client_email ?: null);
 
+            // The manager's own open assignment row, when the ticket was routed or assigned to them.
+            $myAssignment = collect($assigneesByTicket[(int) $t->ticket_ID] ?? [])
+                ->first(fn ($a) => (int) $a['id'] === $managerId);
+            $isPendingAssignment = (int) $t->ticket_status_ID === TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT;
+            // The manager accepted the ticket and works it themself (In Progress, employee owned).
+            $worksItMyself = (int) $t->ticket_status_ID === TicketStateMachine::STATUS_ID_IN_PROGRESS
+                && ($t->in_progress_owner ?? null) !== TicketStateMachine::OWNER_CS
+                && ((int) ($t->assigned_to ?? 0) === $managerId
+                    || ($myAssignment['assignment_status'] ?? null) === 'accepted');
+
+            // Supervisor actions (close, hold, resume, take over), the same rules the endpoints apply:
+            // the team lead supervises an escalated or breaching ticket they do not work themself,
+            // while the branch admin does not hold it. The menu shows only what the matrix allows.
+            $statusId = (int) $t->ticket_status_ID;
+            $atBranchAdmin = in_array((int) $t->ticket_ID, $withBranchAdmin, true);
+            $onMine = (int) ($t->assigned_to ?? 0) === $managerId
+                || in_array($myAssignment['assignment_status'] ?? null, ['assigned', 'accepted'], true);
+            $supervised = !$onMine && !$atBranchAdmin && (($isEscalated && $escalatedToThisManager) || $isBreached);
+            $isOnHold = in_array($statusId, [TicketStateMachine::STATUS_ID_ON_HOLD, TicketStateMachine::STATUS_ID_PENDING], true);
+            $allowed = ($supervised || $isOnHold || ($isEscalated && $escalatedToThisManager))
+                ? $this->stateMachine()->getAllowedTransitions($this->stateMachine()->resolveState($t))
+                : [];
+            $canResume = $isOnHold && !$onMine
+                && ($supervised || app(EscalationChain::class)->heldByTeamLead($t, $managerId));
+
             return [
                 'ticket_ID' => (int) $t->ticket_ID,
                 'id' => TicketNumberGeneratorService::refFor($t->ticket_ID, $t->ticket_number ?? null),
@@ -303,7 +340,9 @@ class ManagerDashboardService
                 'description' => $t->description,
                 'status' => $t->status_name,
                 'ticket_status_ID' => (int) $t->ticket_status_ID,
+                'custom_status' => CustomStatusLabel::forTicket($t),
                 'priority' => $t->priority_name,
+                'priority_color' => $t->priority_color ?? null,
                 'priority_ID' => $t->priority_ID ? (int) $t->priority_ID : null,
                 'category' => $t->category_name,
                 'customer' => $requesterName,
@@ -314,6 +353,13 @@ class ManagerDashboardService
                 'is_internal' => $isInternal,
                 'assigned_to' => $t->assigned_to ? (int) $t->assigned_to : null,
                 'assignees' => $assigneesByTicket[(int) $t->ticket_ID] ?? [],
+                'assigned_department_id' => $t->assigned_department_id ? (int) $t->assigned_department_id : null,
+                // Routed tickets are claimed through the department flow, which also clears the other managers' rows.
+                'routed_to_department' => !empty($t->assigned_department_id) && $isPendingAssignment,
+                'assigned_to_me' => $myAssignment !== null,
+                // The manager may take a ticket that waits on their own acceptance.
+                'can_accept' => $myAssignment !== null && $isPendingAssignment
+                    && ($myAssignment['assignment_status'] ?? null) === 'assigned',
                 'resolution_due_at' => $t->resolution_due_at ? Carbon::parse($t->resolution_due_at)->toIso8601String() : null,
                 'sla_status' => $isBreached ? 'Breached' : $t->sla_status,
                 'escalation_reason' => $t->escalation_reason,
@@ -323,10 +369,28 @@ class ManagerDashboardService
                 'can_reassign' => $isEscalated || $isBreached,
                 'can_join_conversation' => $escalatedToThisManager,
                 'escalated_to_me' => $escalatedToThisManager,
+                // The team lead passes an escalated ticket up to the branch admin, again after a return,
+                // and may escalate a ticket they work themself straight to the branch admin.
+                'can_escalate_to_branch_admin' => (($isEscalated && $escalatedToThisManager) || $worksItMyself)
+                    && !in_array((int) $t->ticket_ID, $withBranchAdmin, true),
+                'escalated_to_branch_admin' => in_array((int) $t->ticket_ID, $withBranchAdmin, true),
+                'allowed_transitions' => $allowed,
+                'is_supervised' => $supervised,
+                // CS evaluates proof, so a team lead never closes a Pending Evaluation ticket.
+                'can_close' => $supervised && $statusId !== TicketStateMachine::STATUS_ID_PENDING_EVALUATION
+                    && in_array('Closed', $allowed, true),
+                'can_hold' => $supervised && !$isOnHold && in_array('On Hold/Pending', $allowed, true),
+                'can_resume' => $canResume,
+                'can_take_over' => $isEscalated && $escalatedToThisManager && !$atBranchAdmin
+                    && in_array('In Progress (Employee-owned)', $allowed, true),
+                'escalation_timer' => $timers[(int) $t->ticket_ID] ?? null,
                 'created_at' => $t->created_at ? Carbon::parse($t->created_at)->toIso8601String() : null,
                 'updated_at' => $t->updated_at ? Carbon::parse($t->updated_at)->toIso8601String() : null,
             ];
         })->values()->all();
+        $tickets = app(HoldRequestService::class)->annotateRows($tickets);
+        // A branch with no branch admin keeps the escalation with the team lead.
+        $tickets = app(EscalationChain::class)->markNoBranchAdmin($tickets);
 
         return [
             'scope' => [
@@ -336,6 +400,7 @@ class ManagerDashboardService
                 'mode' => $isBranchMode ? 'branch' : 'department',
             ],
             'tickets' => $tickets,
+            'server_time' => now()->toIso8601String(),
         ];
     }
 
@@ -432,4 +497,10 @@ class ManagerDashboardService
 
         return $prefix !== '' ? ucwords(str_replace(['.', '_', '-'], ' ', $prefix)) : 'Employee #' . $t->assigned_to;
     }
+
+    private function stateMachine(): TicketStateMachine
+    {
+        return app(TicketStateMachine::class);
+    }
+
 }

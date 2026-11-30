@@ -15,10 +15,24 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { getTicketMessages, sendTicketMessage } from '@/services/messagingService';
+import { getMessagingConfiguration } from '@/services/configurationService';
 import { getMessagingEcho } from '@/services/messagingEcho';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { useAuth } from '@/context/AuthContext';
 import { Skeleton } from '@/components/ui/skeleton';
+
+const checkIsCSUser = (user) => {
+  if (!user) return false;
+  const dept = String(user.department || user.profile?.department?.name || '').toLowerCase();
+  const role = String(user.role || user.profile?.role?.name || '').toLowerCase();
+  return dept.includes('customer service') || dept.includes('support') || dept === 'cs' || role.includes('cs') || role.includes('customer service');
+};
+
+const checkIsAdminUser = (user) => {
+  if (!user) return false;
+  const role = String(user.role || user.profile?.role?.name || '').toLowerCase().replace(/[\s_-]/g, '');
+  return ['superadmin', 'admin', 'itadmin'].includes(role);
+};
 
 // Helper for formatting file sizes
 const formatFileSize = (bytes) => {
@@ -84,6 +98,8 @@ export default function InternalTicketMessageThread({
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState(null);
+  const [messagingPolicy, setMessagingPolicy] = useState(null);
+  const [threadAccess, setThreadAccess] = useState({ canReply: true, readOnlyReason: null });
 
   // Composer state
   const [messageText, setMessageText] = useState('');
@@ -102,6 +118,40 @@ export default function InternalTicketMessageThread({
   const isTicketArchived = isClosed || ticketStatus === 'closed' || Number(ticket?.ticket_status_ID) === 4;
 
   const currentUserId = user?.emp_id ?? user?.id;
+  const isCS = checkIsCSUser(user);
+  const isAdmin = checkIsAdminUser(user);
+  const isRequester = ticket?.requested_by != null && currentUserId != null && Number(ticket.requested_by) === Number(currentUserId);
+  const isInternalTicket = Boolean(ticket?.is_internal || ticket?.ticket_type === 'Internal' || (!isCustomerThread && ticket?.is_internal !== false));
+
+  useEffect(() => {
+    let active = true;
+    if (typeof getMessagingConfiguration === 'function') {
+      getMessagingConfiguration()
+        .then((cfg) => {
+          if (active && cfg) setMessagingPolicy(cfg);
+        })
+        .catch(() => {});
+    }
+    return () => { active = false; };
+  }, []);
+
+  const isPolicyReadOnly = (() => {
+    if (threadAccess.canReply === false) return true;
+    if (!user || isCS || isAdmin || isRequester) return false;
+    if (ticket?.is_internal === false) {
+      return messagingPolicy?.allow_delegated_employee === false;
+    }
+    if (isInternalTicket) {
+      return messagingPolicy?.internal?.mode === 'requestor_cs_only';
+    }
+    return false;
+  })();
+
+  const policyReadOnlyReason =
+    threadAccess.readOnlyReason ||
+    (ticket?.is_internal === false
+      ? 'Read-only access: Only Customer Support and the customer can reply in this thread. Use Internal Notes to communicate with CS.'
+      : 'Read-only access: Only Customer Support and the requesting employee can reply in this thread. Use Internal Notes to communicate with CS.');
 
   const scrollToBottom = useCallback((smooth = true) => {
     // Scroll only the thread pane. scrollIntoView also scrolls every ancestor (the
@@ -122,6 +172,10 @@ export default function InternalTicketMessageThread({
     setFetchError(null);
     try {
       const thread = await getTicketMessages(numericTicketId);
+      setThreadAccess({
+        canReply: thread?.canReply !== false,
+        readOnlyReason: thread?.readOnlyReason || null,
+      });
       const filtered = (thread || []).filter(
         (m) => !m.ticket_id || Number(m.ticket_id) === numericTicketId
       );
@@ -353,7 +407,9 @@ export default function InternalTicketMessageThread({
             </div>
             <p className="text-sm font-semibold text-foreground">No messages yet</p>
             <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-              Use the composer below to message the assigned technician or request updates on this internal ticket.
+              {isPolicyReadOnly
+                ? 'Only Customer Support and the requester can post messages in this thread.'
+                : 'Use the composer below to message the assigned technician or request updates on this internal ticket.'}
             </p>
           </div>
         ) : (
@@ -502,6 +558,14 @@ export default function InternalTicketMessageThread({
         <div className="p-4 border-t border-amber-300 bg-amber-50 text-amber-950 flex items-center justify-center gap-2 text-xs font-semibold shadow-xs">
           <AlertCircle className="w-4 h-4 text-amber-800 shrink-0" />
           <span className="text-amber-950 font-bold">This ticket is closed. The message thread is locked and read only.</span>
+        </div>
+      ) : isPolicyReadOnly ? (
+        <div
+          data-testid="internal-thread-readonly-banner"
+          className="p-4 border-t border-amber-300 bg-amber-50 text-amber-950 flex items-center justify-center gap-2 text-xs font-semibold shadow-xs"
+        >
+          <AlertCircle className="w-4 h-4 text-amber-800 shrink-0" />
+          <span className="text-amber-950 font-bold">{policyReadOnlyReason}</span>
         </div>
       ) : (
         <div className="p-4 border-t border-border bg-card">

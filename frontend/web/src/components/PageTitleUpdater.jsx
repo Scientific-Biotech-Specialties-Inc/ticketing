@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 
 /**
  * Route pattern to page name mapping.
- * Titles will be formatted as: `"[Page Name] – SBSI"`
+ * Titles will be formatted as: `"[Page Name] – SBSI"`, unless an entry sets its own `documentTitle`.
  */
 const ROUTE_MAP = [
   // Customer Portal Routes
@@ -50,6 +50,7 @@ const ROUTE_MAP = [
   { pattern: /^\/admin\/?$/, title: 'Admin Dashboard' },
 
   // SuperAdmin Routes
+  { pattern: /^\/superadmin\/dashboard\/?$/, title: 'Organization Overview', documentTitle: 'Organization Overview | SBSI' },
   { pattern: /^\/superadmin\/cms-integration\/?$/, title: 'Customer & Contract' },
   { pattern: /^\/superadmin\/(ticket-config|config)(\/.*)?$/, title: 'Ticket Configuration' },
   { pattern: /^\/superadmin\/audit-logs\/?$/, title: 'Audit Logs' },
@@ -97,12 +98,45 @@ export function resolvePageTitle(pathname) {
   return 'Ticketing System';
 }
 
+/** Full browser tab title for a path. */
+export function resolveDocumentTitle(pathname) {
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const entry = ROUTE_MAP.find((e) => e.pattern.test(cleanPath));
+  if (entry?.documentTitle) return entry.documentTitle;
+  return `${resolvePageTitle(pathname)} – SBSI`;
+}
+
+/**
+ * The route title and the unread notification count are set from different
+ * components (this one and the Header), so both are kept here and combined
+ * into the tab title whenever either changes.
+ */
+let baseDocumentTitle = typeof document !== 'undefined' ? document.title : '';
+let unreadBadgeCount = 0;
+
+/** Tab title with an unread prefix, e.g. "(3) My Tickets – SBSI". Counts above 99 show as "99+". */
+export function formatTitleWithBadge(title, count) {
+  const n = Number(count) || 0;
+  if (n <= 0) return title;
+  return `(${n > 99 ? '99+' : n}) ${title}`;
+}
+
+function applyDocumentTitle() {
+  document.title = formatTitleWithBadge(baseDocumentTitle, unreadBadgeCount);
+}
+
+/** Sets the unread notification count shown in the browser tab. Pass 0 to clear it. */
+export function setDocumentTitleBadge(count) {
+  unreadBadgeCount = Math.max(0, Number(count) || 0);
+  applyDocumentTitle();
+}
+
 export default function PageTitleUpdater() {
   const location = useLocation();
 
   useEffect(() => {
-    const pageName = resolvePageTitle(location.pathname);
-    document.title = `${pageName} – SBSI`;
+    baseDocumentTitle = resolveDocumentTitle(location.pathname);
+    applyDocumentTitle();
   }, [location.pathname]);
 
   return null;

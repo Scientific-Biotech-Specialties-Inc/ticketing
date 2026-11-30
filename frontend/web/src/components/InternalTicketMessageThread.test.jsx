@@ -27,6 +27,14 @@ vi.mock('@/services/messagingService', () => ({
   sendTicketMessage: vi.fn(),
 }));
 
+// Mock configuration service
+vi.mock('@/services/configurationService', () => ({
+  getMessagingConfiguration: vi.fn(() => Promise.resolve({
+    allow_delegated_employee: true,
+    internal: { mode: 'requestor_cs_delegated', allow_direct_assigned: true },
+  })),
+}));
+
 // Mock messaging Echo
 let eventCallback = null;
 const mockListen = vi.fn((eventName, cb) => {
@@ -443,5 +451,33 @@ describe('InternalTicketMessageThread Component Tests (Acceptance Criteria)', ()
     });
 
     expect(await screen.findByText('Repair complete! Please test the spindle now.')).toBeInTheDocument();
+  });
+
+  it('renders read-only mode for assigned employees when internal messaging is CS & Requester Only', async () => {
+    const authModule = await import('@/context/AuthContext');
+    const configModule = await import('@/services/configurationService');
+    authModule.useAuth.mockReturnValue({
+      user: { emp_id: 301, id: 301, first_name: 'David', last_name: 'Vance', role: 'Technician', department: 'Service' },
+    });
+    configModule.getMessagingConfiguration.mockResolvedValueOnce({
+      allow_delegated_employee: false,
+      internal: { mode: 'requestor_cs_only', allow_direct_assigned: false },
+    });
+    messagingService.getTicketMessages.mockResolvedValueOnce(mockHistoricalMessages);
+
+    try {
+      render(
+        <InternalTicketMessageThread
+          ticketId={501}
+          ticket={{ ticket_ID: 501, is_internal: true, status: 'In Progress', requested_by: 101, assigned_to: 301 }}
+        />
+      );
+
+      expect(await screen.findByText('Inspected mechanical bearings. Reassigning to electrical team.')).toBeInTheDocument();
+      expect(await screen.findByTestId('internal-thread-readonly-banner')).toHaveTextContent(/read-only/i);
+      expect(screen.queryByLabelText(/Internal message input/i)).not.toBeInTheDocument();
+    } finally {
+      authModule.useAuth.mockReturnValue({ user: mockRequestor });
+    }
   });
 });

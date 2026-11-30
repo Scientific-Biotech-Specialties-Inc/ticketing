@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   FileText,
   Download,
@@ -10,8 +10,7 @@ import {
   FileCode,
   Search,
 } from 'lucide-react';
-import { exportAdminReport, getAdminReports } from '@/services/ticketService';
-import { exportStructuredCsv, exportStructuredExcel, exportStructuredPdf } from '@/utils/reportExportUtils';
+import { exportAdminReport, getAdminReports, getDepartments } from '@/services/ticketService';
 import { useBranch } from '@/context/BranchContext';
 import BranchSelector from '@/components/BranchSelector';
 import { PageHeader } from '@/components/ui/page-header';
@@ -39,6 +38,12 @@ const REPORT_TYPES = [
     name: 'Ticket Volume & Status Summary',
     description: 'Breakdown of incoming, active, resolved, and closed tickets.',
     headers: ['Ticket ID', 'Subject', 'Category', 'Equipment', 'Branch', 'Department', 'Assigned Technician', 'Priority', 'Status', 'Created Date'],
+  },
+  {
+    id: 'branch_performance',
+    name: 'Branch Performance & Comparison',
+    description: 'Side-by-side comparison of ticket volume, backlog, SLA compliance, resolution speed, and CSAT across branches.',
+    headers: ['Branch', 'Total Tickets', 'Open', 'Unassigned', 'Resolved', 'Breached', 'SLA Compliance (%)', 'Avg Resolution (hrs)', 'CSAT Score'],
   },
   {
     id: 'sla_compliance',
@@ -72,15 +77,37 @@ const REPORT_TYPES = [
   },
 ];
 
-const DEPARTMENTS = [
-  'All Departments',
-  'IT',
-  'Customer Service',
-  'Service',
+const ALL_DEPARTMENTS = 'All Departments';
+
+// Used only until the managed department list loads, or if it cannot be fetched.
+const FALLBACK_DEPARTMENTS = ['IT', 'Customer Service', 'Service'];
+
+// Waits for rapid filter changes (e.g. clicking through a date picker) to settle before querying.
+const AUTO_PREVIEW_DEBOUNCE_MS = 300;
+
+// YYYY-MM-DD in the viewer's local time zone; toISOString() would give the UTC date,
+// which is still "yesterday" for the first hours of the day east of UTC.
+function toLocalDateString(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+const BRANCH_BREAKDOWN_HEADERS = [
+  'Branch',
+  'Total Tickets',
+  'Open',
+  'Unassigned',
+  'Resolved',
+  'Breached',
+  'SLA Compliance (%)',
 ];
 
+const PAGE_SIZE = 25;
+
 export default function AdminReports() {
-  const { selectedBranch, selectedBranchId, isSuperAdmin } = useBranch();
+  const { selectedBranch, selectedBranchId, isSuperAdmin, branches = [], setSelectedBranchId } = useBranch();
   const branchName = selectedBranch?.name || (isSuperAdmin ? 'All Branches' : 'Main Branch');
 
   // ─── Filter Configuration State (TS061 Criteria) ──────────────────────────
@@ -89,20 +116,46 @@ export default function AdminReports() {
   const [customStartDate, setCustomStartDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
-    return d.toISOString().split('T')[0];
+    return toLocalDateString(d);
   });
-  const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [selectedDepartment, setSelectedDepartment] = useState('All Departments');
+  const [customEndDate, setCustomEndDate] = useState(() => toLocalDateString(new Date()));
+  const [selectedDepartment, setSelectedDepartment] = useState(ALL_DEPARTMENTS);
+  const [departmentOptions, setDepartmentOptions] = useState(FALLBACK_DEPARTMENTS);
   const [priorityFilter, setPriorityFilter] = useState('All');
   const [dateRangeError, setDateRangeError] = useState('');
 
   // ─── Preview Display State ────────────────────────────────────────────────
   const [previewData, setPreviewData] = useState([]);
   const [previewHeaders, setPreviewHeaders] = useState(REPORT_TYPES[0].headers);
+  const [branchBreakdown, setBranchBreakdown] = useState([]);
+  const [viewMode, setViewMode] = useState('details');
+  const [currentPage, setCurrentPage] = useState(1);
   const [appliedFilters, setAppliedFilters] = useState(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationNotice, setGenerationNotice] = useState('');
   const [generationError, setGenerationError] = useState(null);
+
+  // Incremented per preview request so a slow, outdated response cannot overwrite a newer one.
+  const previewRequestSeq = useRef(0);
+
+  // Department options come from the superadmin managed departments table.
+  useEffect(() => {
+    let cancelled = false;
+    getDepartments()
+      .then((list) => {
+        if (cancelled) return;
+        const names = (Array.isArray(list) ? list : [])
+          .map((d) => String(d?.name ?? d ?? '').trim())
+          .filter(Boolean);
+        if (names.length > 0) setDepartmentOptions(names);
+      })
+      .catch(() => {
+        // Keep the fallback list; the report itself still works with "All Departments".
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Active report definition
   const currentReportDef = useMemo(() => {
@@ -132,7 +185,7 @@ export default function AdminReports() {
       params.date_to = customEndDate;
     }
 
-    if (selectedDepartment && selectedDepartment !== 'All Departments') {
+    if (selectedDepartment && selectedDepartment !== ALL_DEPARTMENTS) {
       params.department = selectedDepartment;
     }
 
@@ -148,6 +201,24 @@ export default function AdminReports() {
     return params;
   }, [datePreset, customStartDate, customEndDate, selectedDepartment, priorityFilter, isSuperAdmin, selectedBranchId]);
 
+  const resolveBranchMatch = useCallback((name) => {
+    if (!isSuperAdmin || !name || !Array.isArray(branches)) return null;
+    const target = String(name).trim().toLowerCase();
+    return branches.find((b) => String(b?.name || '').trim().toLowerCase() === target) || null;
+  }, [isSuperAdmin, branches]);
+
+  const handleBranchDrillDown = useCallback((branchRowName) => {
+    const match = resolveBranchMatch(branchRowName);
+    if (!match || typeof setSelectedBranchId !== 'function') return;
+    setSelectedBranchId(match.id ?? match.slug);
+    if (selectedReportType === 'branch_performance') {
+      setSelectedReportType('ticket_volume');
+    } else {
+      setViewMode('details');
+    }
+    setCurrentPage(1);
+  }, [resolveBranchMatch, setSelectedBranchId, selectedReportType]);
+
   // ─── Generate Live Preview Action ─────────────────────────────────────────
   const handleGeneratePreview = useCallback(async () => {
     if (datePreset === 'Custom Range' && !isDateRangeValid(customStartDate, customEndDate)) {
@@ -155,6 +226,8 @@ export default function AdminReports() {
       setGenerationError(DATE_RANGE_ERROR_MESSAGE);
       return;
     }
+    const requestId = ++previewRequestSeq.current;
+    const isStale = () => requestId !== previewRequestSeq.current;
     setIsGenerating(true);
     setGenerationError(null);
     setGenerationNotice(`Querying live "${currentReportDef.name}" records across ${branchName}...`);
@@ -163,13 +236,18 @@ export default function AdminReports() {
       const params = { report_type: selectedReportType, ...buildFilterParams() };
 
       const res = await getAdminReports(params);
+      if (isStale()) return;
       const rows = Array.isArray(res?.rows) ? res.rows : [];
       const headers = Array.isArray(res?.headers) && res.headers.length > 0
         ? res.headers
         : currentReportDef.headers;
+      const breakdown = Array.isArray(res?.branch_breakdown) ? res.branch_breakdown : [];
 
       setPreviewHeaders(headers);
       setPreviewData(rows);
+      setBranchBreakdown(breakdown);
+      setViewMode(isSuperAdmin && !selectedBranchId && breakdown.length > 1 ? 'summary' : 'details');
+      setCurrentPage(1);
       setAppliedFilters({
         reportType: currentReportDef.name,
         branch: res?.branch?.name || branchName,
@@ -179,14 +257,18 @@ export default function AdminReports() {
         generationTime: new Date().toLocaleTimeString(),
       });
     } catch (err) {
+      if (isStale()) return;
       setGenerationError(
         err?.response?.data?.message ||
           'Failed to retrieve and compile live report data. Please check your connection or try again.'
       );
       setPreviewData([]);
+      setBranchBreakdown([]);
     } finally {
-      setIsGenerating(false);
-      setGenerationNotice('');
+      if (!isStale()) {
+        setIsGenerating(false);
+        setGenerationNotice('');
+      }
     }
   }, [
     currentReportDef,
@@ -199,11 +281,21 @@ export default function AdminReports() {
     selectedDepartment,
     priorityFilter,
     effectiveDateRange,
+    isSuperAdmin,
+    selectedBranchId,
   ]);
 
-  // Initial preview on load and when filters change
+  // Initial preview runs immediately on load; later filter changes are debounced so a burst of
+  // changes sends one query.
+  const hasLoadedInitialPreview = useRef(false);
   useEffect(() => {
-    handleGeneratePreview();
+    if (!hasLoadedInitialPreview.current) {
+      hasLoadedInitialPreview.current = true;
+      handleGeneratePreview();
+      return undefined;
+    }
+    const timer = setTimeout(handleGeneratePreview, AUTO_PREVIEW_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
   }, [handleGeneratePreview]);
 
   // ─── Format Export Handlers (TS061 Criteria: PDF, Excel, CSV) ─────────────
@@ -218,43 +310,14 @@ export default function AdminReports() {
     const apiFormat = format === 'excel' ? 'xlsx' : format;
     const resolvedBranch = (appliedFilters?.branch || branchName).replace(/\s+/g, '_');
     const fallbackName = `${currentReportDef.id}_${resolvedBranch}_${new Date().toISOString().split('T')[0]}.${apiFormat}`;
-    const reportFilterMeta = appliedFilters || {
-      reportType: currentReportDef.name,
-      branch: branchName,
-      dateRange: effectiveDateRange,
-      department: selectedDepartment,
-      priority: priorityFilter,
-    };
-
     try {
+      // Every format is rendered by the server from the same query as the preview, so the file
+      // always matches the previewed snapshot and large reports never get built in the browser.
       const response = await exportAdminReport({
         reportType: selectedReportType,
         format: apiFormat,
         filters: buildFilterParams(),
       });
-
-      // If CSV export, generate structured CSV with clean formatting
-      if (format === 'csv') {
-        exportStructuredCsv(
-          fallbackName,
-          activeHeaders,
-          previewData,
-          reportFilterMeta
-        );
-        return;
-      }
-
-      // If Excel export, generate genuine styled OOXML workbook matching Pic 3
-      if (format === 'excel' || format === 'xlsx') {
-        exportStructuredExcel(
-          fallbackName,
-          currentReportDef.name,
-          activeHeaders,
-          previewData,
-          reportFilterMeta
-        );
-        return;
-      }
 
       const disposition = response?.headers?.['content-disposition'] || '';
       const match = /filename="?([^";]+)"?/i.exec(disposition);
@@ -267,11 +330,23 @@ export default function AdminReports() {
       link.remove();
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setGenerationError(
-        err?.response?.status === 403
-          ? 'You do not have access to export this report.'
-          : 'The export could not be generated. Please try again.'
-      );
+      const status = err?.response?.status;
+      if (status === 403) {
+        setGenerationError('You do not have access to export this report.');
+        return;
+      }
+      // Error bodies arrive as a Blob because the request asks for a file; read the server's message
+      // (e.g. "too many rows for a PDF export") so the user knows how to fix it.
+      let serverMessage = '';
+      const body = err?.response?.data;
+      if (status === 422 && body && typeof body.text === 'function') {
+        try {
+          serverMessage = JSON.parse(await body.text())?.message || '';
+        } catch {
+          serverMessage = '';
+        }
+      }
+      setGenerationError(serverMessage || 'The export could not be generated. Please try again.');
     }
   };
 
@@ -305,67 +380,99 @@ export default function AdminReports() {
 
       {/* ─── Filter Toolbar (Matches dropdown styling across other roles) ──── */}
       <div className="w-full space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2.5 w-full">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 w-full">
           {/* 1. Report Type Selector */}
-          <select
-            id="report-type-select"
-            aria-label="Report Type"
-            title="Report Type"
-            value={selectedReportType}
-            onChange={(e) => setSelectedReportType(e.target.value)}
-            className="h-10 flex-1 min-w-[180px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
-          >
-            {REPORT_TYPES.map((r) => (
-              <option key={r.id} value={r.id}>{r.name}</option>
-            ))}
-          </select>
+          <div>
+            <label
+              htmlFor="report-type-select"
+              className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1"
+            >
+              Report Type
+            </label>
+            <select
+              id="report-type-select"
+              aria-label="Report Type"
+              title="Report Type"
+              value={selectedReportType}
+              onChange={(e) => setSelectedReportType(e.target.value)}
+              className="h-10 w-full rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+            >
+              {REPORT_TYPES.map((r) => (
+                <option key={r.id} value={r.id}>{r.name}</option>
+              ))}
+            </select>
+          </div>
 
           {/* 2. Date Range Presets */}
-          <select
-            id="report-date-range-select"
-            aria-label="Date Range"
-            title="Date Range"
-            value={datePreset}
-            onChange={(e) => {
-              setDatePreset(e.target.value);
-              setDateRangeError('');
-            }}
-            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
-          >
-            {['Today', 'Last 7 Days', 'Last 30 Days', 'Last 90 Days', 'Custom Range'].map((p) => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
+          <div>
+            <label
+              htmlFor="report-date-range-select"
+              className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1"
+            >
+              Date Range
+            </label>
+            <select
+              id="report-date-range-select"
+              aria-label="Date Range"
+              title="Date Range"
+              value={datePreset}
+              onChange={(e) => {
+                setDatePreset(e.target.value);
+                setDateRangeError('');
+              }}
+              className="h-10 w-full rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+            >
+              {['Today', 'Last 7 Days', 'Last 30 Days', 'Last 90 Days', 'Custom Range'].map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          </div>
 
           {/* 3. Department Scope */}
-          <select
-            id="report-department-select"
-            aria-label="Department Filter"
-            title="Department Filter"
-            value={selectedDepartment}
-            onChange={(e) => setSelectedDepartment(e.target.value)}
-            className="h-10 flex-1 min-w-[150px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
-          >
-            {DEPARTMENTS.map((d) => (
-              <option key={d} value={d}>{d}</option>
-            ))}
-          </select>
+          <div>
+            <label
+              htmlFor="report-department-select"
+              className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1"
+            >
+              Technician Department
+            </label>
+            <select
+              id="report-department-select"
+              aria-label="Technician Department"
+              title="Filters by the assigned technician's department. Unassigned tickets are only included under All Departments."
+              value={selectedDepartment}
+              onChange={(e) => setSelectedDepartment(e.target.value)}
+              className="h-10 w-full rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+            >
+              {[ALL_DEPARTMENTS, ...departmentOptions].map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          </div>
 
           {/* 4. Priority Filter */}
-          <select
-            id="report-priority-select"
-            aria-label="Severity / Priority"
-            title="Severity / Priority"
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value)}
-            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
-          >
-            <option value="All">All Severity Levels</option>
-            <option value="Critical Only">Critical Only</option>
-            <option value="High">High Only</option>
-            <option value="Medium">Medium Only</option>
-            <option value="Low">Low Only</option>
-          </select>
+          <div>
+            <label
+              htmlFor="report-priority-select"
+              className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1"
+            >
+              Severity / Priority
+            </label>
+            <select
+              id="report-priority-select"
+              aria-label="Severity / Priority"
+              title="Severity / Priority"
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value)}
+              className="h-10 w-full rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+            >
+              <option value="All">All Severity Levels</option>
+              <option value="Critical Only">Critical Only</option>
+              <option value="High">High Only</option>
+              <option value="Medium">Medium Only</option>
+              <option value="Low">Low Only</option>
+            </select>
+          </div>
         </div>
 
         {datePreset === 'Custom Range' && (
@@ -440,8 +547,14 @@ export default function AdminReports() {
                 <span className="font-bold text-foreground">Report:</span>
                 <span className="text-primary font-semibold">{appliedFilters.reportType}</span>
               </div>
+              <p className="text-muted-foreground text-xs" data-testid="applied-filter-summary">
+                Branch: <strong className="text-foreground">{appliedFilters.branch}</strong>
+                {' · '}Period: <strong className="text-foreground">{appliedFilters.dateRange}</strong>
+                {' · '}Department: <strong className="text-foreground">{appliedFilters.department}</strong>
+                {' · '}Priority: <strong className="text-foreground">{appliedFilters.priority === 'All' ? 'All Severity Levels' : appliedFilters.priority}</strong>
+              </p>
               {appliedFilters.generationTime && (
-                <p className="text-muted-foreground text-[11px]">
+                <p className="text-muted-foreground text-xs">
                   Generated: <strong className="text-foreground">{appliedFilters.generationTime}</strong>
                 </p>
               )}
@@ -499,6 +612,46 @@ export default function AdminReports() {
           </div>
         )}
 
+        {/* View Mode Toggle */}
+        {!isGenerating && previewData && previewData.length > 0 && branchBreakdown.length > 0 && (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="inline-flex rounded-lg border border-border bg-muted/30 p-0.5" role="tablist" aria-label="Report preview view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'summary'}
+                onClick={() => {
+                  setViewMode('summary');
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  viewMode === 'summary'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Summary by Branch ({branchBreakdown.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'details'}
+                onClick={() => {
+                  setViewMode('details');
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  viewMode === 'details'
+                    ? 'bg-card text-primary shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Detailed Records ({previewData.length})
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Data Table Preview */}
         {isGenerating ? (
           <div className="overflow-x-auto rounded-lg border border-border">
@@ -518,7 +671,7 @@ export default function AdminReports() {
             </Table>
           </div>
         ) : !previewData || previewData.length === 0 ? (
-          /* Clear "No Data Found" state (TS061 Criteria) */
+          /* Clear "No Data Found" state */
           <div className="py-12 text-center space-y-2 border border-border/60 rounded-xl bg-muted/10">
             <Search className="w-8 h-8 text-muted-foreground mx-auto" />
             <h4 className="text-sm font-semibold text-foreground">No data found for the selected filters</h4>
@@ -526,53 +679,112 @@ export default function AdminReports() {
               No matching ticket records were found for {branchName} under &ldquo;{selectedDepartment}&rdquo; within the {effectiveDateRange} range. Try selecting &ldquo;All Departments&rdquo; or expanding the date range.
             </p>
           </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <Table>
-              <TableHeader className="bg-primary/5">
-                <TableRow>
-                  {activeHeaders.map((h) => (
-                    <TableHead key={h} className="text-xs font-semibold text-foreground whitespace-nowrap">
-                      {h}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {previewData.map((row, idx) => (
-                  <TableRow key={idx} className="hover:bg-muted/40 transition-colors">
-                    {activeHeaders.map((h) => {
-                      const val = row[h] ?? '—';
-                      const isStatus = h === 'Status' || h === 'SLA Status' || h === 'Reliability Status';
-                      const isPriority = h === 'Priority' || h === 'Confidence / Risk Level';
+        ) : (() => {
+          const showingBranchSummary = viewMode === 'summary' && branchBreakdown.length > 0;
+          const displayHeaders = showingBranchSummary ? BRANCH_BREAKDOWN_HEADERS : activeHeaders;
+          const allDisplayRows = showingBranchSummary ? branchBreakdown : previewData;
+          const totalRows = allDisplayRows.length;
+          const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
+          const safePage = Math.min(currentPage, totalPages);
+          const startIdx = (safePage - 1) * PAGE_SIZE;
+          const endIdx = Math.min(startIdx + PAGE_SIZE, totalRows);
+          const visibleRows = allDisplayRows.slice(startIdx, endIdx);
+
+          return (
+            <>
+              <div className="overflow-x-auto rounded-lg border border-border">
+                <Table>
+                  <TableHeader className="bg-primary/5">
+                    <TableRow>
+                      {displayHeaders.map((h) => (
+                        <TableHead key={h} className="text-xs font-semibold text-foreground whitespace-nowrap">
+                          {h}
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {visibleRows.map((row, idx) => {
+                      const isBranchSummaryTable = showingBranchSummary || selectedReportType === 'branch_performance';
+                      const drillTarget = isBranchSummaryTable ? resolveBranchMatch(row.Branch) : null;
                       return (
-                        <TableCell key={h} className="text-xs py-2.5">
-                          {isStatus ? (
-                            <Badge variant={getStatusBadgeVariant(val)}>{val}</Badge>
-                          ) : isPriority ? (
-                            <Badge variant={String(val).includes('Critical') || String(val).includes('High') ? 'destructive' : 'secondary'}>
-                              {val}
-                            </Badge>
-                          ) : (
-                            <span className="text-foreground font-medium">{val}</span>
-                          )}
-                        </TableCell>
+                        <TableRow
+                          key={startIdx + idx}
+                          onClick={drillTarget ? () => handleBranchDrillDown(row.Branch) : undefined}
+                          title={drillTarget ? `Click to drill down into ${row.Branch}` : undefined}
+                          className={`transition-colors ${
+                            drillTarget ? 'cursor-pointer hover:bg-primary/5' : 'hover:bg-muted/40'
+                          }`}
+                        >
+                          {displayHeaders.map((h) => {
+                            const val = row[h] ?? '—';
+                            const isStatus = h === 'Status' || h === 'SLA Status' || h === 'Reliability Status';
+                            const isPriority = h === 'Priority' || h === 'Confidence / Risk Level';
+                            const isDrillBranchCell = drillTarget && h === 'Branch';
+                            return (
+                              <TableCell key={h} className="text-xs py-2.5">
+                                {isStatus ? (
+                                  <Badge variant={getStatusBadgeVariant(val)}>{val}</Badge>
+                                ) : isPriority ? (
+                                  <Badge variant={String(val).includes('Critical') || String(val).includes('High') ? 'destructive' : 'secondary'}>
+                                    {val}
+                                  </Badge>
+                                ) : isDrillBranchCell ? (
+                                  <span className="text-primary font-semibold hover:underline">{val}</span>
+                                ) : (
+                                  <span className="text-foreground font-medium">{val}</span>
+                                )}
+                              </TableCell>
+                            );
+                          })}
+                        </TableRow>
                       );
                     })}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
+                  </TableBody>
+                </Table>
+              </div>
 
-        {/* Preview Footer summary */}
-        {previewData && previewData.length > 0 && (
-          <div className="flex items-center justify-between text-xs text-muted-foreground pt-2">
-            <span>Showing {previewData.length} records ready for export</span>
-            <span className="italic">Preview accurately reflects the data scope that will be downloaded.</span>
-          </div>
-        )}
+              {/* Preview Footer summary & pagination */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-muted-foreground pt-2">
+                <span>
+                  {totalRows <= PAGE_SIZE
+                    ? `Showing ${totalRows} records ready for export`
+                    : `Previewing ${startIdx + 1}–${endIdx} of ${totalRows} records (full dataset included in export)`}
+                </span>
+                <div className="flex items-center gap-3">
+                  {totalPages > 1 && (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage <= 1}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        Previous
+                      </Button>
+                      <span className="text-[11px] font-medium text-foreground">
+                        Page {safePage} of {totalPages}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  )}
+                  <span className="italic">Preview accurately reflects the data scope that will be downloaded.</span>
+                </div>
+              </div>
+            </>
+          );
+        })()}
       </div>
     </div>
   );

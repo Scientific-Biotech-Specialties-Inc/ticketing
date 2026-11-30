@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, Loader2, Filter, RotateCcw, X, AlertTriangle, Clock, CheckCircle2, PauseCircle, HelpCircle, ArrowUpDown, Bell, UserCog } from 'lucide-react';
 import Pagination from '@/components/Pagination';
@@ -15,6 +16,8 @@ import {
   getTicketDetails,
   updateTicket,
   respondReassignment,
+  closeTicket,
+  cancelTicket,
 } from '@/services/ticketService';
 import { TicketSummary, AssignModal } from '@/components/CSModals';
 import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
@@ -22,10 +25,12 @@ import { formatDisplayDate, parseUTCDate } from '@/utils/dateUtils';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
+import { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 
 const getDisplayStatus = (ticket) => ticket.status;
 
@@ -111,6 +116,7 @@ export default function CSAssigned() {
   const location = useLocation();
   const navigate = useNavigate();
   const [tickets, setTickets] = useState([]);
+  const [closeNotice, setCloseNotice] = useState('');
   const [employees, setEmployees] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [priorityOptions, setPriorityOptions] = useState(['Low','Medium','High','Critical']);
@@ -327,7 +333,7 @@ export default function CSAssigned() {
         const numericId = Number(String(focusId).replace(/\D/g, ''));
         window.history.replaceState({}, document.title);
         if (numericId) {
-          getTicketDetails(numericId)
+          getTicketDetails(numericId, { forceRefresh: true })
             .then((details) => {
               if (details) handleRowAction({ ...details, ticket_ID: details.ticket_ID ?? numericId });
             })
@@ -435,7 +441,7 @@ export default function CSAssigned() {
       // Instantly open the modal with existing ticket data from list so user never experiences latency
       setModal({ mode: 'summary', ticket: t, isLoadingDetails: true });
       const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
-      getTicketDetails(ticketId)
+      getTicketDetails(ticketId, { forceRefresh: true })
         .then((details) => {
           setModal((prev) => {
             if (!prev || prev.mode !== 'summary') return prev;
@@ -503,8 +509,41 @@ export default function CSAssigned() {
     }
   };
 
+  // Close or cancel from the summary/assign modal. Errors (e.g. the Transition Matrix refuses the
+  // move, or proof review is incomplete) are re-thrown so the confirmation dialog can show them.
+  const removeTicketRow = (ticket) =>
+    setTickets((prev) => prev.filter((t) => (t.ticket_ID || t.id) !== (ticket.ticket_ID || ticket.id)));
+
+  const showCloseNotice = (text) => {
+    setCloseNotice(text);
+    setTimeout(() => setCloseNotice(''), 5000);
+  };
+
+  const handleCloseTicket = async (ticket, remarks) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+    await closeTicket(ticketId, remarks);
+    removeTicketRow(ticket);
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    setModal(null);
+    showCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was resolved.`);
+  };
+
+  const handleCancelTicket = async (ticket, reason) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+    await cancelTicket(ticketId, reason);
+    removeTicketRow(ticket);
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    setModal(null);
+    showCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was cancelled.`);
+  };
+
   return (
     <div className="space-y-6 w-full min-w-0 max-w-full">
+      {closeNotice && (
+        <div role="status" className="rounded-xl border border-success-border bg-success-bg px-4 py-3 text-sm font-medium text-success">
+          {closeNotice}
+        </div>
+      )}
       <PageHeader
         title="Assigned Tickets"
         subtitle="Manage and track ongoing assigned support tickets"
@@ -816,6 +855,7 @@ export default function CSAssigned() {
                     <TableCell className="font-medium text-foreground max-w-[18rem]">
                       <div className="flex flex-col gap-1">
                         <span className="truncate">{t.title}</span>
+                        <ExpiredAtOpenBadge ticket={t} />
                         {t.status === 'Pending Evaluation' && !isReassignmentReq && (
                           <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-accent/15 text-accent w-fit">
                             Pending Evaluation
@@ -824,9 +864,7 @@ export default function CSAssigned() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority || 'Medium')}>
-                        {t.priority || 'Medium'}
-                      </Badge>
+                      <PriorityBadge priority={t.priority || 'Medium'} color={t.priority_color} />
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {t.category}
@@ -839,6 +877,10 @@ export default function CSAssigned() {
                           ? PROOF_REJECTED_LABEL
                           : holdRequestDisplayStatus(t, t.status === 'Reopen' ? 'Reopened' : t.status);
                         const reason = label === PROOF_REJECTED_LABEL ? (t.rejectionReason || t.rejection_reason) : '';
+                        // A custom status label wins over the plain status (pending requests still show).
+                        if (t.custom_status && label === (t.status === 'Reopen' ? 'Reopened' : t.status)) {
+                          return <TicketStatusBadge ticket={t} />;
+                        }
                         return (
                           <Badge
                             variant={getStatusBadgeVariant(label)}
@@ -952,6 +994,8 @@ export default function CSAssigned() {
           isLoadingDetails={Boolean(modal.isLoadingDetails)}
           employees={employees}
           onManagerReassignmentSeen={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
+          onCloseTicket={handleCloseTicket}
+          onCancelTicket={handleCancelTicket}
           onClose={() => setModal(null)}
           onEdit={() => setModal({ mode: 'assign', ticket: modal.ticket })}
           onStatusUpdate={async (updatedFields) => {
@@ -1035,7 +1079,10 @@ export default function CSAssigned() {
           priorityOptions={priorityOptions}
           onClose={() => setModal(null)}
           onSave={handleSave}
+          onCloseTicket={handleCloseTicket}
+          onCancelTicket={handleCancelTicket}
           onRouted={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
+          onEscalated={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
         />
       )}
     </div>

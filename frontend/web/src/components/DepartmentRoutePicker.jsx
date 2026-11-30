@@ -99,7 +99,7 @@ export function DepartmentRoutePicker({
 
       {!loading && !error && departments.length === 0 && (
         <div className="p-6 border border-dashed border-border rounded-xl text-center text-xs text-slate-muted">
-          No department accepts routed tickets yet. A superadmin can turn this on in Departments.
+          No department accepts routed tickets yet. A superadmin can turn one on in Ticketing Access.
         </div>
       )}
 

@@ -57,4 +57,34 @@ class SlaBusinessHoursTest extends TestCase
     {
         $this->assertSame('2026-11-08 01:22', $this->due('2026-11-07 21:22:00', 240, ['enabled' => false]));
     }
+
+    public function test_default_business_hours_timezone_is_asia_manila(): void
+    {
+        $this->assertSame('Asia/Manila', \App\Services\TicketConfigurationService::DEFAULT_BUSINESS_HOURS['timezone']);
+        // Monday 01:00 UTC = Monday 09:00 Asia/Manila; +2h => Monday 11:00 Asia/Manila (03:00 UTC)
+        $due = app(SLAService::class)
+            ->addBusinessHours(Carbon::parse('2026-11-09 01:00:00', 'UTC'), 120, ['enabled' => true])
+            ->setTimezone('Asia/Manila')
+            ->format('Y-m-d H:i');
+        $this->assertSame('2026-11-09 11:00', $due);
+    }
+
+    public function test_one_time_and_recurring_holidays_are_skipped_while_disabled_holidays_count(): void
+    {
+        $config = array_merge($this->manila, [
+            'holidays' => [
+                ['date' => '2026-11-10', 'name' => 'One-time Holiday', 'recurring' => false, 'enabled' => true],
+                ['date' => '2025-11-11', 'name' => 'Recurring Yearly Holiday', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-11-12', 'name' => 'Disabled Holiday', 'recurring' => false, 'enabled' => false],
+            ],
+        ]);
+
+        // Monday 2026-11-09 16:00 Manila + 2h => 1h Mon, skips Tue (one-time) & Wed (recurring), 1h Thu 08:00 -> Thu 09:00
+        $this->assertSame('2026-11-12 09:00', $this->due('2026-11-09 08:00:00', 120, $config));
+
+        $sla = app(SLAService::class);
+        $from = Carbon::parse('2026-11-09 08:00:00', 'UTC');
+        $due = $sla->addBusinessHours($from, 120, $config);
+        $this->assertSame(120, $sla->businessMinutesBetween($from, $due, $config));
+    }
 }

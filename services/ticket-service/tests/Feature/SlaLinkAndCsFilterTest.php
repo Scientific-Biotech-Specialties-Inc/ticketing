@@ -147,6 +147,7 @@ class SlaLinkAndCsFilterTest extends TestCase
     public function test_nothing_resolves_means_no_sla_configured(): void
     {
         DB::table('slas')->update(['is_active' => false]);
+        DB::table('sla_rules')->whereRaw('LOWER(priority) = ?', ['high'])->delete();
         $ticketId = $this->ticket();
 
         app(SLAService::class)->assignSlaToTicket($ticketId, $this->deptId, $this->categoryId, 'High', now(), 'dynamic', null);
@@ -228,7 +229,7 @@ class SlaLinkAndCsFilterTest extends TestCase
         $cs = Employee::create([
             'first_name' => 'Spec37', 'last_name' => 'CS', 'email' => 'cs.' . uniqid() . '@spec37.test',
             'role' => 'cs', 'department' => 'Customer Service', 'position_level' => 'Employee',
-            'is_active' => 1, 'password_hash' => bcrypt('password'),
+            'is_active' => 1, 'is_ticketing_employee' => 1, 'password_hash' => bcrypt('password'),
         ]);
 
         $this->actingAs($cs, 'api')->getJson('/api/cs-incoming?sla_status=no_sla&forceRefresh=1')->assertOk();
@@ -419,7 +420,7 @@ class SlaLinkAndCsFilterTest extends TestCase
         $cs = Employee::create([
             'first_name' => 'Spec37', 'last_name' => 'CS', 'email' => 'cs2.' . uniqid() . '@spec37.test',
             'role' => 'cs', 'department' => 'Customer Service', 'position_level' => 'Employee',
-            'is_active' => 1, 'password_hash' => bcrypt('password'),
+            'is_active' => 1, 'is_ticketing_employee' => 1, 'password_hash' => bcrypt('password'),
         ]);
 
         $this->actingAs($cs, 'api')->getJson('/api/cs-incoming?scope=everything')->assertStatus(422);
