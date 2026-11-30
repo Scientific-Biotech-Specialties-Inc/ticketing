@@ -709,7 +709,8 @@ export function Loginpage({ mode = 'customer' }) {
   };
 
   return (
-    <div className="login-container">
+    <>
+      <div className="login-container">
       {/* ── LEFT PANEL (Branding & Enterprise Identity) ── */}
       <div className="left-panel">
         <div className="bg-image" style={{ backgroundImage: `url(${loginImage})` }} />
@@ -868,6 +869,7 @@ export function Loginpage({ mode = 'customer' }) {
           )}
         </div>
       </div>
+      </div>
 
       {/* FORGOT PASSWORD MODAL */}
       {showForgot && (
@@ -879,7 +881,7 @@ export function Loginpage({ mode = 'customer' }) {
 
       {/* FORCE CHANGE PASSWORD / FIRST LOGIN OTP MODAL */}
       {isFirstLogin && <ForceChangePasswordModal />}
-    </div>
+    </>
   );
 }
 

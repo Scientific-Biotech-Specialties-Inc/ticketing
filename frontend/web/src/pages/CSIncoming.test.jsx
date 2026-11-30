@@ -180,18 +180,22 @@ describe('CSIncoming server driven queue (spec 0037)', () => {
     await chooseMoreAction('assign-escalate');
 
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    // Nobody is picked yet, so the escalation cannot be confirmed.
+    expect(screen.getByRole('button', { name: 'Confirm Escalation' })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Escalate to Reymie Gonzaga'));
     fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
       target: { value: 'Technician has not accepted assignment.' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Escalation' }));
 
     await waitFor(() => {
-      expect(ticketService.updateTicket).toHaveBeenCalledWith({
+      expect(ticketService.updateTicket).toHaveBeenCalledWith(expect.objectContaining({
         ticketId: 401,
         statusId: 5,
         escalation_reason: 'Technician has not accepted assignment.',
+        escalation_recipient_ids: [expect.any(Number)],
         assignedByEmail: 'cs@example.com',
-      });
+      }));
     });
 
     expect(await screen.findByRole('status')).toHaveTextContent(/escalated to Reymie Gonzaga/i);

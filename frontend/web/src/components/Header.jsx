@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Home, User, Bell, PanelLeft, ChevronDown } from 'lucide-react';
-import { useAuth, checkIsServiceManager, checkIsItManager, checkIsCSManager } from '@/context/AuthContext';
+import { useAuth, checkIsServiceManager, checkIsItManager, checkIsCSManager, checkIsTeamLead } from '@/context/AuthContext';
 import { getNotifications, markNotificationRead, markNotificationsRead, getTicketDetails, getAssignableEmployees, getDepartments, respondReassignment, acceptTicket } from '@/services/ticketService';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
@@ -61,13 +61,15 @@ export const headerDisplayName = (u) => {
 };
 
 /**
- * Label under the name in the top right. Requestors and staff with the generic auth role
- * "service" see their department (Finance, IT, Service...). Other roles keep their role.
+ * Label under the name in the top right. A team lead reads as their department's lead
+ * ("Service Lead"). Requestors and staff with the generic auth role "service" see their
+ * department (Finance, IT, Service...). Other roles keep their role.
  */
 export const headerRoleLabel = (u) => {
   if (!u) return '';
   const role = String(u.role || '').trim();
   const department = String(u.department || '').trim();
+  if (department && checkIsTeamLead(u)) return `${department} Lead`;
   const generic = role.toLowerCase() === 'service' || checkIsRequestor(u);
   return (generic && department) ? department : role;
 };

@@ -15,6 +15,8 @@ import TicketFeedbackSection from '@/components/feedback/TicketFeedbackSection';
 import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import ContractInfoCard, { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
+import { resolveTicketSlaDueDate, formatTicketResponseSla } from '@/components/ticket-modal/ticketModalUtils';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 
 export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) {
   const navigate = useNavigate();
@@ -27,8 +29,8 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
   useEffect(() => {
     setTicketDetails(ticket);
     const numericId = Number(String(ticket?.ticket_ID || ticket?.id || '').replace(/\D/g, ''));
-    if (numericId && (!ticket?.timeline || isReassignmentDenied(ticket))) {
-      getTicketDetails(numericId)
+    if (numericId && (!ticket?.timeline || isReassignmentDenied(ticket) || !resolveTicketSlaDueDate(ticket))) {
+      Promise.resolve(getTicketDetails(numericId))
         .then((full) => {
           if (full) {
             setTicketDetails((prev) => ({
@@ -147,14 +149,19 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
           <div className="grid grid-cols-2 gap-3">
             <div className="bg-gray-50 rounded-xl p-3">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-dark mb-0.5">Requestor</p>
-              <p className="text-sm font-normal text-slate-600">{ticket.customer || '—'}</p>
+              <p className="text-sm font-normal text-slate-600">{currentTicket.customer || ticket.customer || '—'}</p>
               {ticket.facility && (
                 <p className="text-xs text-slate-muted mt-0.5">{ticket.facility}</p>
               )}
             </div>
             <div className="bg-gray-50 rounded-xl p-3">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-dark mb-0.5">Date Filed</p>
-              <p className="text-sm font-normal text-slate-600">{ticket.date ? formatDisplayDate(ticket.date) : '—'}</p>
+              {/* created_at carries the real filing time; the date-only 'date' would read as 8:00 AM. */}
+              <p className="text-sm font-normal text-slate-600">
+                {(currentTicket.created_at || ticket.created_at)
+                  ? formatDisplayDate(currentTicket.created_at || ticket.created_at)
+                  : (ticket.date || '—')}
+              </p>
             </div>
           </div>
 
@@ -172,16 +179,37 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
 
           <ContractInfoCard contract={currentTicket.contract} variant="staff" />
 
-          {/* SLA Target Resolution */}
-          {(currentTicket.resolution_due_at || currentTicket.due_at || currentTicket.sla_due_date || currentTicket.sla?.resolution?.target) && (
-            <div className="bg-rose-50/50 border border-rose-100 rounded-xl p-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-rose-900 mb-0.5 flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5 text-rose-600" />
-                <span>SLA Resolution Target</span>
-              </p>
-              <p className="text-sm font-semibold text-rose-800">
-                {formatDisplayDate(currentTicket.resolution_due_at || currentTicket.due_at || currentTicket.sla_due_date || currentTicket.sla?.resolution?.target)}
-              </p>
+          <EscalationTimerPanel
+            ticketId={Number(String(currentTicket?.ticket_ID || currentTicket?.id || '').replace(/\D/g, '')) || null}
+            enabled={!currentTicket?.isMock}
+            showSkeleton={currentTicket?.status === 'Escalated' || Boolean(currentTicket?.escalation_timer)}
+          />
+
+          {/* SLA Target Resolution & Response SLA */}
+          {(resolveTicketSlaDueDate(currentTicket) || formatTicketResponseSla(currentTicket)) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {resolveTicketSlaDueDate(currentTicket) && (
+                <div className="bg-rose-50/50 border border-rose-100 rounded-xl p-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-rose-900 mb-0.5 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-rose-600" />
+                    <span>SLA Resolution Target</span>
+                  </p>
+                  <p className="text-sm font-semibold text-rose-800">
+                    {formatDisplayDate(resolveTicketSlaDueDate(currentTicket))}
+                  </p>
+                </div>
+              )}
+              {formatTicketResponseSla(currentTicket) && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-0.5 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Response SLA</span>
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {formatTicketResponseSla(currentTicket)}
+                  </p>
+                </div>
+              )}
             </div>
           )}
 

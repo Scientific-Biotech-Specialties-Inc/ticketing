@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Log;
  * Who an escalation goes to, one level at a time:
  *
  *   CS escalates     -> the team lead (manager) of the assignee's department, in the ticket's branch
+ *                       (every team lead of the branch for an unassigned ticket with no department)
  *   team lead        -> the branch admin of the ticket's branch (manual, by the team lead)
  *
  * When the department has no team lead, CS's escalation goes straight to the branch admin.
@@ -148,24 +149,29 @@ class EscalationChain
         $departmentName = $departmentId > 0
             ? trim((string) DB::table('departments')->where('id', $departmentId)->value('name'))
             : '';
-        if ($departmentName === '') {
-            return [];
-        }
 
-        return $this->teamLeadsForDepartment($ticket, $departmentName)
+        // An incoming ticket with no assignee and no department has no single department to pick a
+        // lead from, so it goes to the team leads of the branch who work tickets (ticketing employees).
+        $leads = $departmentName === ''
+            ? $this->teamLeadsForDepartment($ticket, null)
+            : $this->teamLeadsForDepartment($ticket, $departmentName);
+
+        return $leads
             ->pluck('emp_id')
             ->map(fn ($id) => (int) $id)
             ->all();
     }
 
     /**
-     * Active team leads (managers) of a department in the ticket's branch.
+     * Active team leads (managers) in the ticket's branch: of one department, or, when no department
+     * name is given, of every department but only those flagged as ticketing employees.
      */
-    private function teamLeadsForDepartment(object $ticket, string $departmentName): \Illuminate\Support\Collection
+    private function teamLeadsForDepartment(object $ticket, ?string $departmentName): \Illuminate\Support\Collection
     {
         return $this->inBranch(DB::table('employees'), $this->sla->ticketBranchId($ticket))
             ->where('is_active', 1)
-            ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower(trim($departmentName))])
+            ->when($departmentName !== null, fn ($q) => $q->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower(trim($departmentName))]))
+            ->when($departmentName === null, fn ($q) => \Ticketing\Auth\Access\TicketingAccess::onlyTicketingEmployees($q))
             ->whereNotIn(DB::raw('LOWER(TRIM(COALESCE(role, "")))'), self::ADMIN_ROLES)
             ->where(function ($q) {
                 $q->whereRaw('LOWER(TRIM(COALESCE(position_level, ""))) = ?', ['manager'])

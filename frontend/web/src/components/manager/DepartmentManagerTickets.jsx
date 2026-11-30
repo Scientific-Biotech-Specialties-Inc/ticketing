@@ -29,6 +29,7 @@ import { EscalationCountdownBadge } from '@/components/escalation/EscalationCoun
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import ProofCompletionModal from '@/components/employee/ProofCompletionModal';
 import MyTicketsPanel, { ManagerMyTicketWorkActions } from '@/components/manager/ManagerMyTicketsPanel';
+import ManagerReassignmentDecision from '@/components/manager/ManagerReassignmentDecision';
 import {
   getManagerTickets,
   getAssignableEmployees,
@@ -494,6 +495,18 @@ export default function DepartmentManagerTickets({
                             {t.escalation_timer && (
                               <EscalationCountdownBadge timer={t.escalation_timer} serverTime={serverTime} className="text-[10px]" />
                             )}
+                            {t.reassignmentRequested && (
+                              <span
+                                data-testid="pending-reassignment-badge"
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-warning/15 text-warning w-fit"
+                                title={[
+                                  t.reassignmentRequestedBy ? `Requested by ${t.reassignmentRequestedBy}` : '',
+                                  t.reassignmentReason ? `Reason: ${t.reassignmentReason}` : '',
+                                ].filter(Boolean).join('. ')}
+                              >
+                                Pending Reassignment
+                              </span>
+                            )}
                           </div>
                         </TableCell>
 
@@ -626,7 +639,25 @@ export default function DepartmentManagerTickets({
           isOpen={Boolean(detailModalTicket)}
           onClose={() => setDetailModalTicket(null)}
           hideMessageButton
-          extraActions={
+          // Like the CS ticket modal: a pending reassignment request from the team lead's staff is
+          // approved or rejected right here, at the top of the Details tab.
+          decisionPanel={
+            <ManagerReassignmentDecision
+              ticket={detailModalTicket}
+              staff={assignableStaff}
+              department={managerDepartment}
+              managerId={managerId}
+              onDone={async (result) => {
+                setDetailModalTicket(null);
+                setNotice(result);
+                window.dispatchEvent(new Event('notifications:updated'));
+                await loadTickets({ silent: true });
+              }}
+            />
+          }
+          // While a reassignment request waits on the team lead, the only choices are in the decision
+          // card (approve and reassign, reject, or take it myself): no other footer actions.
+          extraActions={detailModalTicket.can_respond_reassignment ? null : (
             <>
               {detailModalTicket.assignedToMe && !detailModalTicket.canAccept && (
                 <ManagerMyTicketWorkActions
@@ -676,10 +707,11 @@ export default function DepartmentManagerTickets({
                 </Button>
               ) : null}
             </>
-          }
+          )}
           assignLabel="Edit & reassign"
           onAssign={
-            detailModalTicket.assignedToMe && !detailModalTicket.canReassign && !detailModalTicket.canAccept
+            detailModalTicket.can_respond_reassignment
+              || (detailModalTicket.assignedToMe && !detailModalTicket.canReassign && !detailModalTicket.canAccept)
               ? undefined
               : () => {
                   const t = detailModalTicket;

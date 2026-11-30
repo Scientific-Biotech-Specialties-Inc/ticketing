@@ -33,7 +33,15 @@ export function getTicketSlaStatus(ticket) {
 
 export function getTicketSlaDueDate(ticket) {
   if (!ticket) return null;
-  return ticket.resolution_due_at || ticket.due_at || ticket.sla?.resolution?.target || ticket.sla_due_at || ticket.sla_due_date || null;
+  return (
+    ticket.resolution_due_at ||
+    ticket.due_at ||
+    ticket.sla_metrics?.due_at ||
+    ticket.sla?.resolution?.target ||
+    ticket.sla_due_at ||
+    ticket.sla_due_date ||
+    null
+  );
 }
 
 export default function SlaStatusBadge({ ticket, showDueDate = true, className = '' }) {

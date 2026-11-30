@@ -221,6 +221,12 @@ class DepartmentRoutingService
                 'manager_ids' => $managerIds,
                 'note' => $note,
             ]);
+
+            try {
+                app(SLAService::class)->recordFirstResponse($ticketId, now());
+            } catch (\Throwable $e) {
+                Log::warning("Failed to record first response in route: " . $e->getMessage());
+            }
         });
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();

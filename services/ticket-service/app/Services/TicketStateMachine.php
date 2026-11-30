@@ -1001,10 +1001,12 @@ class TicketStateMachine
                 $reason = $context['reason'] ?? null;
                 if ($reason) {
                     $isStaff = in_array(strtolower($actorType), ['employee', 'admin', 'superadmin', 'cs', 'customerservice'], true);
-                    if ($isStaff && $actorId > 0) {
+                    // An approved hold request carries the requesting employee's reason: the note is theirs.
+                    $noteAuthorId = (int) ($context['hold_reason_author_id'] ?? 0) ?: $actorId;
+                    if ($isStaff && $noteAuthorId > 0) {
                         DB::table('internal_notes')->insert([
                             'ticket_id' => $ticketId,
-                            'employee_id' => $actorId,
+                            'employee_id' => $noteAuthorId,
                             'note' => 'Hold reason: ' . $reason,
                             'created_at' => now(),
                             'updated_at' => now(),

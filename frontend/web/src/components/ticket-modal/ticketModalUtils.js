@@ -515,3 +515,50 @@ export const isUserRequestorOfTicket = (ticket, user) => {
   return Boolean(userName && ticketRequestor && userName === ticketRequestor);
 };
 
+/**
+ * Resolve the ticket's SLA resolution due timestamp across backend and legacy field names.
+ */
+export const resolveTicketSlaDueDate = (ticket) => {
+  if (!ticket) return null;
+  return (
+    ticket.resolution_due_at ||
+    ticket.due_at ||
+    ticket.sla_metrics?.due_at ||
+    ticket.sla?.resolution?.target ||
+    ticket.sla_due_at ||
+    ticket.sla_due_date ||
+    ticket.slaDueDate ||
+    ticket.expected_resolution ||
+    null
+  );
+};
+
+/**
+ * Format the ticket's CS/first-response SLA target and recorded response time for staff modals.
+ */
+export const formatTicketResponseSla = (ticket) => {
+  if (!ticket) return null;
+  const dueAt = ticket.response_due_at || null;
+  const respondedAt = ticket.first_response_at || null;
+  if (!dueAt && !respondedAt) return null;
+
+  const rawStatus = ticket.response_sla_status ? String(ticket.response_sla_status).trim().toUpperCase() : null;
+  const statusLabel =
+    rawStatus === 'MET'
+      ? 'Met'
+      : rawStatus === 'BREACHED'
+      ? 'Breached'
+      : rawStatus === 'PENDING'
+      ? 'Pending'
+      : null;
+
+  if (respondedAt) {
+    const respondedText = `Responded ${formatPHT(respondedAt)}`;
+    return statusLabel ? `${respondedText} (${statusLabel})` : respondedText;
+  }
+
+  const dueText = `Due ${formatPHT(dueAt)}`;
+  return statusLabel ? `${dueText} (${statusLabel})` : dueText;
+};
+
+

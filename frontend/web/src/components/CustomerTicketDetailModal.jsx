@@ -38,6 +38,8 @@ import {
   getFileName,
   getFileUrl,
   getMessagesPath,
+  resolveTicketSlaDueDate,
+  formatTicketResponseSla,
 } from './ticket-modal';
 import { isFeedbackFormEnabled } from '@/data/mockFeedbackData';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
@@ -86,6 +88,9 @@ export default function CustomerTicketDetailModal({
   showMessagesTab = false,
   // Extra footer buttons rendered just before the primary action (e.g. a manager's Accept).
   extraActions = null,
+  // A decision to make on the ticket, shown first in the Details tab (e.g. a team lead's
+  // reassignment request decision card).
+  decisionPanel = null,
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -477,11 +482,7 @@ export default function CustomerTicketDetailModal({
     effectiveTicket?.sla_status === 'sla_breached'
   );
 
-  const slaTargetDate =
-    effectiveTicket?.resolution_due_at ||
-    effectiveTicket?.due_at ||
-    effectiveTicket?.sla_due_date ||
-    effectiveTicket?.sla?.resolution?.target;
+  const slaTargetDate = resolveTicketSlaDueDate(effectiveTicket);
 
   const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : 'today';
 
@@ -823,10 +824,13 @@ export default function CustomerTicketDetailModal({
         {/* 4. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            {decisionPanel}
+
             {/* Escalation countdown to the branch admin: staff in the employee portal only. */}
             <EscalationTimerPanel
               ticketId={toNumericTicketId(effectiveTicket)}
               enabled={isStaffView && import.meta.env.VITE_APP_MODE === 'employee' && !effectiveTicket?.isMock}
+              showSkeleton={effectiveTicket?.status === 'Escalated' || Boolean(effectiveTicket?.escalation_timer)}
             />
 
             {/* WHAT YOU REPORTED / PROBLEM DESCRIPTION */}
@@ -851,7 +855,7 @@ export default function CustomerTicketDetailModal({
               </div>
             </div>
 
-            {/* FieldGrid: Priority + Category + Equipment + Department + Date Filed */}
+            {/* FieldGrid: Priority + Category + Equipment + Department + Date Filed + SLA Due Date */}
             <FieldGrid
               priority={effectiveTicket.priority || null}
               category={effectiveTicket.category ? `${effectiveTicket.category}${effectiveTicket.equipment_type || effectiveTicket.machine_category ? ` · ${effectiveTicket.equipment_type || effectiveTicket.machine_category}` : ''}` : 'Imaging Equipment'}
@@ -859,6 +863,8 @@ export default function CustomerTicketDetailModal({
               assetId={effectiveTicket.serial_number || effectiveTicket.machine?.serial_number}
               department={effectiveTicket.department || null}
               dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date ? formatPHT(effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date) : null}
+              slaDueDate={slaTargetDate ? formatPHT(slaTargetDate) : null}
+              responseSla={isStaffView ? formatTicketResponseSla(effectiveTicket) : null}
             />
 
             <ContractInfoCard contract={effectiveTicket.contract} variant="customer" />

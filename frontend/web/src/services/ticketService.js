@@ -1023,8 +1023,11 @@ export const acceptTicket = async ({ ticketId, employeeIds, assignedByEmail, pri
   return response.data;
 };
 
-export const updateTicket = async ({ ticketId, statusId, priorityId, assignedByEmail, proof_rejected, rejection_reason, escalation_reason, title, description, machine_ID, problem_category_ID } = {}) => {
+export const updateTicket = async ({ ticketId, statusId, priorityId, assignedByEmail, proof_rejected, rejection_reason, escalation_reason, escalation_recipient_ids, title, description, machine_ID, problem_category_ID } = {}) => {
   const payload = {};
+  if (Array.isArray(escalation_recipient_ids) && escalation_recipient_ids.length > 0) {
+    payload.escalation_recipient_ids = escalation_recipient_ids.map(Number).filter(Boolean);
+  }
   if (statusId !== undefined) payload.ticket_status_ID = statusId;
   if (priorityId !== undefined) payload.priority_ID = priorityId;
   if (assignedByEmail !== undefined) payload.assigned_by_email = assignedByEmail;

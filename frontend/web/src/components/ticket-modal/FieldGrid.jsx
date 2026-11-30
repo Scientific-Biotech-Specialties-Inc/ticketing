@@ -17,11 +17,12 @@ export default function FieldGrid({
   assetId = null,
   slaDueDate = null,
   slaStatusBadge = null,
+  responseSla = null,
   dateFiled = null,
   extraFields = [],
   className = '',
 }) {
-  const hasSla = Boolean(slaDueDate || slaStatusBadge);
+  const hasSla = Boolean(slaDueDate || slaStatusBadge || responseSla);
 
   const renderDateFiled = () => (
     dateFiled ? (
@@ -161,6 +162,20 @@ export default function FieldGrid({
           </span>
           <div className="mt-0.5 flex items-center justify-between gap-2">
             {slaStatusBadge}
+          </div>
+        </div>
+      )}
+
+      {/* Response SLA */}
+      {responseSla && (
+        <div className="rounded-lg border border-[#D5D9E4] bg-white py-2 px-3 flex flex-col justify-between">
+          <span className="text-[11px] font-semibold text-[#5A6178] uppercase tracking-wider">
+            Response SLA
+          </span>
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-[#1B2033] leading-snug">
+              {responseSla}
+            </span>
           </div>
         </div>
       )}

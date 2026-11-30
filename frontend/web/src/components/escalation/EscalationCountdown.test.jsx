@@ -67,6 +67,7 @@ describe('EscalationTimerPanel', () => {
     render(<EscalationTimerPanel ticketId={42} />);
     expect(screen.getByTestId('escalation-countdown-skeleton')).toBeInTheDocument();
     expect(await screen.findByText(/Auto Escalates to Branch Admin in/)).toBeInTheDocument();
+    expect(screen.getByText(/Team Lead due:/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Acknowledge/ }));
     await waitFor(() => expect(acknowledgeEscalation).toHaveBeenCalledWith(42));
@@ -85,5 +86,12 @@ describe('EscalationTimerPanel', () => {
 
     rerender(<EscalationTimerPanel ticketId={9} enabled={false} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('does not flash a skeleton while loading when showSkeleton is false', async () => {
+    getEscalationTimer.mockResolvedValueOnce(null);
+    const { container } = render(<EscalationTimerPanel ticketId={11} showSkeleton={false} />);
+    expect(screen.queryByTestId('escalation-countdown-skeleton')).not.toBeInTheDocument();
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 });

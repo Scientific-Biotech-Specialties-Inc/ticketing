@@ -1523,6 +1523,9 @@ class TicketService
             'sla' => $this->slaLabel($ticket->created_at, $ticket),
             'sla_status' => $this->slaLabel($ticket->created_at, $ticket),
             'resolution_due_at' => (!empty($ticket->resolution_due_at)) ? Carbon::parse($ticket->resolution_due_at)->toIso8601String() : null,
+            'response_due_at' => (!empty($ticket->response_due_at)) ? Carbon::parse($ticket->response_due_at)->toIso8601String() : null,
+            'first_response_at' => (!empty($ticket->first_response_at)) ? Carbon::parse($ticket->first_response_at)->toIso8601String() : null,
+            'response_sla_status' => $ticket->response_sla_status ?? ($this->slaService->evaluateSlaStatusForTicket($ticket)['response_sla_status'] ?? null),
             'sla_metrics' => $this->slaService->computeTicketSlaMetrics($ticket),
             // Managers the ticket is escalated to, by hand or automatically on an SLA breach.
             'escalated_to' => $isCustomer ? [] : $this->escalatedTo($ticket),
@@ -1742,6 +1745,20 @@ class TicketService
                     'code' => 'NO_ESCALATION_RECIPIENT',
                 ],
             ];
+        }
+
+        // When CS picked specific team leads, at least one of them must be a valid first-step recipient.
+        if ($statusToSet === 5 && !empty($validated['escalation_recipient_ids'])) {
+            $picked = array_map('intval', $validated['escalation_recipient_ids']);
+            if (empty(array_intersect($picked, app(EscalationChain::class)->firstStep($ticket)['ids']))) {
+                return [
+                    'status' => 422,
+                    'data' => [
+                        'message' => 'None of the selected people can receive this escalation. Reload the dialog and pick from the listed team leads.',
+                        'code' => 'INVALID_ESCALATION_RECIPIENT',
+                    ],
+                ];
+            }
         }
 
         $isReopenAttempt = ($statusToSet === 8) || ($statusToSet === 2 && in_array((int)$ticket->ticket_status_ID, [3, 4], true));
@@ -2157,6 +2174,13 @@ class TicketService
             try {
                 $freshTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first() ?? $ticket;
                 $step = app(EscalationChain::class)->firstStep($freshTicket);
+                // CS may narrow the first step to the team leads it picked (never anyone outside it).
+                if (!empty($validated['escalation_recipient_ids'])) {
+                    $picked = array_values(array_intersect($step['ids'], array_map('intval', $validated['escalation_recipient_ids'])));
+                    if (!empty($picked)) {
+                        $step['ids'] = $picked;
+                    }
+                }
                 $escalationLevel = $step['level'];
                 $escalationManagerIds = $step['ids'];
             } catch (\Throwable $e) {
@@ -2628,6 +2652,10 @@ class TicketService
             if (!empty($options['hold_request_id'])) {
                 $holdContext['hold_request_id'] = (int) $options['hold_request_id'];
                 $holdContext['hold_request_note'] = $options['hold_request_note'] ?? null;
+                // The reason is the requesting employee's words, so its staff note is theirs, not the approver's.
+                if (!empty($options['hold_reason_author_id'])) {
+                    $holdContext['hold_reason_author_id'] = (int) $options['hold_reason_author_id'];
+                }
             }
             if (!empty($options['custom_status_id'])) {
                 $customId = (int) $options['custom_status_id'];

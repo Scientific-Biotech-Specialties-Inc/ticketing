@@ -334,6 +334,9 @@ class TicketController extends Controller
             'proof_rejected' => ['nullable', 'boolean'],
             'rejection_reason' => ['nullable', 'string', new \App\Rules\NoMarkup()],
             'escalation_reason' => ['nullable', 'string', 'max:1000', new \App\Rules\NoMarkup()],
+            // The team leads CS picked to receive an escalation; only valid first-step recipients are kept.
+            'escalation_recipient_ids' => ['nullable', 'array', 'max:50'],
+            'escalation_recipient_ids.*' => ['integer', 'min:1'],
             'reason' => ['nullable', 'string', 'max:1000', new \App\Rules\NoMarkup()],
             'title' => ['nullable', 'string', 'max:255', $this->ticketService->rejectMarkup(), $this->ticketService->validateProperCasing()],
             'description' => ['nullable', 'string', $this->ticketService->rejectMarkup()],

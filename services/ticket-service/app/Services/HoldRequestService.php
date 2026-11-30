@@ -203,6 +203,8 @@ class HoldRequestService
                 'hold_request_id' => $requestId,
                 'hold_request_note' => $note,
                 'skip_assignee_notify_emp_id' => $requesterId,
+                // The hold reason was written by the requesting employee, so the staff note is credited to them.
+                'hold_reason_author_id' => $requesterId,
                 // Checked again at approval: an archived or no longer allowed status falls back
                 // to plain On Hold, with "requested status no longer available" in the audit entry.
                 'custom_status_id' => !empty($row->custom_status_id) ? (int) $row->custom_status_id : null,

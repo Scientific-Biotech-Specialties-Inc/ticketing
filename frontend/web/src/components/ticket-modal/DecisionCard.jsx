@@ -16,6 +16,11 @@ export default function DecisionCard({
   suggestedEmployeeId = null,
   onApproveAndReassign, // (newEmployeeIds: string[]) => Promise
   onOpenRejectDialog, // () => void
+  // Optional third choice: the decider takes the ticket themself (e.g. a team lead). Hidden when absent.
+  onTakeOver = null, // () => Promise
+  takeOverLabel = 'Take it myself',
+  // Shown while the list of employees is loading, instead of "No other technicians".
+  isLoadingEmployees = false,
   isProcessing = false,
   className = '',
 }) {
@@ -214,7 +219,12 @@ export default function DecisionCard({
 
           {/* Checklist */}
           <div className="max-h-36 overflow-y-auto space-y-0.5" role="group" aria-label="Available technicians">
-            {availableEmployees.length === 0 ? (
+            {isLoadingEmployees ? (
+              <div className="flex items-center justify-center gap-2 p-3 text-xs text-slate-500">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                Loading technicians...
+              </div>
+            ) : availableEmployees.length === 0 ? (
               <div className="p-3 text-center text-xs text-slate-500">
                 No other technicians are available for this ticket.
               </div>
@@ -295,6 +305,17 @@ export default function DecisionCard({
         >
           Reject with reason
         </button>
+
+        {typeof onTakeOver === 'function' && (
+          <button
+            type="button"
+            onClick={onTakeOver}
+            disabled={isProcessing}
+            className="flex-1 sm:flex-initial h-9 px-4 border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {takeOverLabel}
+          </button>
+        )}
       </div>
     </div>
   );

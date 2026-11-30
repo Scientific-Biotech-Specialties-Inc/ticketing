@@ -3665,51 +3665,11 @@ function AIKnowledgeBase() {
 
   const allFileTypes = useMemo(() => [...new Set(documents.map(d => d.fileType).filter(Boolean))], [documents]);
 
-  const handleDocumentCreated = (newDoc) => {
-    if (Array.isArray(newDoc)) {
-      setDocuments((prev) => {
-        const next = [...newDoc, ...prev];
-        try {
-          localStorage.setItem('ai_kb_documents', JSON.stringify(next));
-        } catch (err) {
-          console.error('Failed to save document to localStorage:', err);
-        }
-        return next;
-      });
-      fetchDocuments();
-      return;
-    }
-
-    setDocuments((prev) => {
-      const next = [newDoc, ...prev];
-      try {
-        localStorage.setItem('ai_kb_documents', JSON.stringify(next));
-      } catch (err) {
-        console.error('Failed to save document to localStorage:', err);
-      }
-      return next;
-    });
-
-    // Synchronize document creation and RAG indexing with AI-service backend
-    aiKbClient.post('/articles', {
-      title: newDoc.title,
-      category: newDoc.category,
-      machine: newDoc.machine,
-      version: newDoc.version,
-      file_type: newDoc.fileType,
-      file_size: newDoc.size,
-      status: newDoc.publishState || (newDoc.status === 'Ready' ? 'Published' : newDoc.status) || 'Draft',
-      tags: newDoc.tags,
-      description: newDoc.description,
-      content: newDoc.description || newDoc.title,
-    }).then((res) => {
-      if (res.data?.data?.id) {
-        const backendDoc = res.data.data;
-        setDocuments((prev) => prev.map((d) => d.id === newDoc.id ? { ...d, id: backendDoc.id } : d));
-      }
-    }).catch((err) => {
-      console.warn('Failed to sync created document with AI service:', err);
-    });
+  // Every caller (manual article, file upload, CSV import) has already saved the article through
+  // the AI-service before calling this, so only reload the list. Posting again here created a
+  // duplicate article whose content was just the description, hiding the real steps.
+  const handleDocumentCreated = () => {
+    fetchDocuments();
   };
 
   const refreshSelectedDoc = useCallback((id) => {

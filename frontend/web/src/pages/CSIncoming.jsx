@@ -578,6 +578,27 @@ export default function CSIncoming() {
     return false;
   };
 
+  // A row still listed as Open can be stale: another CS agent may have assigned it since the list
+  // loaded. When the fresh status says so, show the ticket where it now lives instead of assigning it again.
+  const redirectIfAlreadyAssigned = (rowTicket, details) => {
+    const rowStatus = String(rowTicket?.status || '').toLowerCase().trim();
+    const freshStatus = String(details?.status || '').trim();
+    if (rowStatus !== 'open' || !freshStatus || freshStatus.toLowerCase() === 'open') return false;
+
+    const ticketId = rowTicket.ticket_ID || Number(String(rowTicket.id || '').replace(/\D/g, ''));
+    const toPending = freshStatus.toLowerCase() === 'pending assignment';
+    setModal(null);
+    setIncomingTab(toPending ? 'pending_assignment' : 'all');
+    setPage(1);
+    flashHighlight(ticketId);
+    setCloseNotice(
+      `Ticket ${rowTicket.ticket_number || rowTicket.id} was already assigned. ${toPending ? 'It is now in Pending Assignment.' : `Its status is now ${freshStatus}.`}`
+    );
+    setTimeout(() => setCloseNotice(''), 5000);
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    return true;
+  };
+
   const handleRowAction = async (t) => {
     const assigned = isTicketAssigned(t);
     if (!assigned) {
@@ -585,6 +606,7 @@ export default function CSIncoming() {
       try {
         const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
         const details = await getTicketDetails(ticketId, { forceRefresh: true });
+        if (redirectIfAlreadyAssigned(t, details)) return;
         setModal({
           mode: 'assign',
           ticket: {
@@ -674,6 +696,15 @@ export default function CSIncoming() {
       loadLiveData({ forceRefresh: true, source: 'poll' });
       return true;
     } catch (err) {
+      // The assignment may have failed because someone else assigned the ticket while the modal was open.
+      try {
+        const targetTicketId = updated.ticket_ID || Number(String(updated.id || '').replace(/\D/g, ''));
+        const rowTicket = tickets.find((t) => (t.ticket_ID || Number(String(t.id || '').replace(/\D/g, ''))) === targetTicketId) || updated;
+        const fresh = await getTicketDetails(targetTicketId, { forceRefresh: true });
+        if (redirectIfAlreadyAssigned(rowTicket, fresh)) return true;
+      } catch {
+        // Fall through to the original error.
+      }
       const errMsg = err?.response?.data?.message || 'Failed to assign ticket. Please try again.';
       setError(errMsg);
       console.error(err);

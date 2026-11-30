@@ -37,6 +37,17 @@ class EmployeeReassignmentService
             return ['status' => 403, 'data' => ['message' => 'You are not assigned to this ticket.']];
         }
 
+        // A team lead decides on reassignment requests; they do not ask to be reassigned themself.
+        $requester = DB::table('employees')->where('emp_id', $empId)->first(['role', 'position_level']);
+        $requesterRole = strtolower(trim((string) ($requester->role ?? '')));
+        if ($requester && !str_contains($requesterRole, 'admin')
+            && (strtolower(trim((string) ($requester->position_level ?? ''))) === 'manager' || str_contains($requesterRole, 'manager'))) {
+            return ['status' => 403, 'data' => [
+                'message' => 'Team leads cannot request reassignment. Reassign the ticket to someone in your department instead.',
+                'code' => 'TEAM_LEAD_CANNOT_REQUEST_REASSIGNMENT',
+            ]];
+        }
+
         // Spec 0048 (AC-5): no reassignment request while an On Hold request is pending.
         $gate = app(HoldRequestGate::class);
         $blocked = $gate->blockedResponse($gate->hasPendingRequest($ticketId));
@@ -147,6 +158,16 @@ class EmployeeReassignmentService
                     }
                 } else {
                     $this->notificationService->notifyCS($csTitle, $csMessage, $ticketId, $csData, null, 'reassignment', true);
+                }
+            }
+
+            // The team lead of the requesting employee's department supervises their work, so they hear
+            // about the request too (a team lead who delegated the ticket is not a CSR and was skipped above).
+            foreach ($this->teamLeadIdsFor($emp, $empId) as $leadId) {
+                try {
+                    $this->notificationService->notifyRecipient($leadId, 'employee', $csTitle, $csMessage, $ticketId, $csData, 'reassignment', true);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning("Failed to notify team lead {$leadId} of reassignment request on ticket #{$ticketId}: " . $e->getMessage());
                 }
             }
 
@@ -406,6 +427,10 @@ class EmployeeReassignmentService
             $ticketRef = 'TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT);
             $categoryName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
             $priorityName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID)->value('priority_name') ?? '';
+            // Who decided: a CSR or the requesting employee's team lead.
+            $decider = DB::table('employees')->where('emp_id', $csEmpId)->first(['first_name', 'last_name']);
+            $deciderName = $decider ? trim(($decider->first_name ?? '') . ' ' . ($decider->last_name ?? '')) : '';
+            $deciderName = $deciderName !== '' ? $deciderName : 'CSR';
 
             if ($validated['action'] === 'approve') {
                 $this->notificationService->notifyRecipient(
@@ -551,7 +576,7 @@ class EmployeeReassignmentService
 
                 $this->notificationService->notifyCS(
                     'Reassignment Rejected',
-                    "Reassignment request for Ticket {$ticketRef}: \"" . $title . "\" was rejected by CSR." . ($denyReason !== '' ? " Reason: \"" . $denyReason . "\"." : ""),
+                    "Reassignment request for Ticket {$ticketRef}: \"" . $title . "\" was rejected by {$deciderName}." . ($denyReason !== '' ? " Reason: \"" . $denyReason . "\"." : ""),
                     $ticketId,
                     null,
                     $csEmpId
@@ -667,5 +692,84 @@ class EmployeeReassignmentService
                 'ticket_title' => $row->ticket_title,
             ];
         })->all();
+    }
+
+    /**
+     * Whether this employee is a team lead of the department of the employee who has the ticket's
+     * pending reassignment request.
+     */
+    public function isTeamLeadForPendingRequest(int $ticketId, int $actorEmpId): bool
+    {
+        $requesterId = (int) DB::table('reassignment_requests')
+            ->where('ticket_id', $ticketId)
+            ->where('status', 'pending')
+            ->orderByDesc('request_id')
+            ->value('employee_id');
+        if ($requesterId <= 0 || $requesterId === $actorEmpId) {
+            return false;
+        }
+
+        $requester = DB::table('employees')->where('emp_id', $requesterId)->first();
+
+        return in_array($actorEmpId, $this->teamLeadIdsFor($requester, $requesterId), true);
+    }
+
+    /**
+     * Why a team lead's approval cannot go ahead, or null: they must pick at least one replacement,
+     * and every replacement must be in the team lead's own department.
+     *
+     * @return array{message: string, code: string}|null
+     */
+    public function teamLeadReplacementError(int $leadEmpId, array $validated): ?array
+    {
+        $ids = collect($validated['new_employee_ids'] ?? [])
+            ->push($validated['new_employee_id'] ?? null)
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+        if ($ids->isEmpty()) {
+            return ['message' => 'Select at least one employee to take over this ticket.', 'code' => 'REPLACEMENT_REQUIRED'];
+        }
+
+        $leadDept = strtolower(trim((string) DB::table('employees')->where('emp_id', $leadEmpId)->value('department')));
+        $outside = DB::table('employees')
+            ->whereIn('emp_id', $ids->all())
+            ->get(['emp_id', 'department'])
+            ->filter(fn ($e) => strtolower(trim((string) $e->department)) !== $leadDept);
+        if ($outside->isNotEmpty()) {
+            return ['message' => 'You can only reassign this ticket to employees in your own department.', 'code' => 'OUTSIDE_DEPARTMENT'];
+        }
+
+        return null;
+    }
+
+    /**
+     * Active team leads (managers, never admins) of the employee's department in the employee's
+     * branch, excluding the employee themself.
+     *
+     * @return int[]
+     */
+    protected function teamLeadIdsFor(?object $employee, int $empId): array
+    {
+        $department = strtolower(trim((string) ($employee->department ?? '')));
+        if ($department === '') {
+            return [];
+        }
+        $branchId = (int) ($employee->branch_id ?? 0);
+
+        return DB::table('employees')
+            ->where('is_active', 1)
+            ->where('emp_id', '!=', $empId)
+            ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$department])
+            ->when($branchId > 0, fn ($q) => $q->where('branch_id', $branchId))
+            ->whereNotIn(DB::raw('LOWER(TRIM(COALESCE(role, "")))'), ['admin', 'superadmin', 'super admin', 'it admin', 'administrator', 'system administrator'])
+            ->where(function ($q) {
+                $q->whereRaw('LOWER(TRIM(COALESCE(position_level, ""))) = ?', ['manager'])
+                    ->orWhereRaw('LOWER(COALESCE(role, "")) LIKE ?', ['%manager%']);
+            })
+            ->pluck('emp_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
     }
 }

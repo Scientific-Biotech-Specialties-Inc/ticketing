@@ -35,7 +35,11 @@ import {
   isUserAssignedToTicket,
   isUserRequestorOfTicket,
   StaffTimelineView,
+  resolveTicketSlaDueDate,
+  formatTicketResponseSla,
 } from '../ticket-modal';
+import { mergeLiveTicket } from '@/hooks/useLiveTicket';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 import InternalTicketMessageThread from '@/components/InternalTicketMessageThread';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -83,6 +87,7 @@ export default function TicketDetailModal({
   const [internalNotesList, setInternalNotesList] = useState(ticket?.internalNotes || []);
 
   useEffect(() => {
+    let isMounted = true;
     setLocalTicket(ticket);
     setActiveTab('details');
     setIsReassignDialogOpen(false);
@@ -90,15 +95,28 @@ export default function TicketDetailModal({
     setInternalNotesList(ticket?.internalNotes || []);
 
     const ticketId = ticket?.ticket_ID || ticket?.id;
+    const detailId = Number(String(ticketId || '').replace(/\D/g, ''));
     if (ticketId) {
-      getInternalNotes(ticketId)
+      Promise.resolve(getInternalNotes(ticketId))
         .then((notes) => {
-          if (Array.isArray(notes)) {
+          if (isMounted && Array.isArray(notes)) {
             setInternalNotesList(notes);
           }
         })
         .catch(() => {});
     }
+    if (detailId && !ticket?.isMock && !resolveTicketSlaDueDate(ticket)) {
+      Promise.resolve(getTicketDetails(detailId))
+        .then((full) => {
+          if (isMounted && full) {
+            setLocalTicket((prev) => mergeLiveTicket(prev, full));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      isMounted = false;
+    };
   }, [ticket]);
 
   if (!localTicket) return null;
@@ -129,10 +147,21 @@ export default function TicketDetailModal({
     '';
 
   // Subtitle pieces: <Equipment Name> · <Equipment ID> · <Issue summary>
-  const equipName = currentTicket.equipment || currentTicket.machine_name || currentTicket.equipment_name || 'Bedside Monitor';
-  const equipId = currentTicket.equipment_type || currentTicket.model_number || currentTicket.serial_number || currentTicket.asset_id || currentTicket.assetId || 'MON-500-A11';
-  const issueSummary = currentTicket.category || currentTicket.issue_summary || (currentTicket.title ? currentTicket.title.replace(/^\[.*?\]\s*/, '') : 'Calibration Required');
+  const isInternalTicket = Boolean(currentTicket.is_internal)
+    || String(currentTicket.ticket_type || currentTicket.type || '').toLowerCase() === 'internal';
+  const equipName = currentTicket.equipment || currentTicket.machine_name || currentTicket.equipment_name || '';
+  // Only a real machine's serial number is an asset ID; internal tickets have none, and nothing is made up.
+  const equipId = isInternalTicket
+    ? null
+    : (currentTicket.serial_number || currentTicket.asset_id || currentTicket.assetId || null);
+  const issueSummary = currentTicket.category || currentTicket.issue_summary || (currentTicket.title ? currentTicket.title.replace(/^\[.*?\]\s*/, '') : '');
   const subtitle = [equipName, equipId, issueSummary].filter(Boolean).join(' · ');
+
+  // The real filing time. A date-only value (no time part) would read as midnight UTC, which shows
+  // as 8:00 AM in Manila, so it is shown without a time.
+  const filedAt = currentTicket.created_at || currentTicket.date_created || currentTicket.date || null;
+  const filedAtHasTime = Boolean(filedAt) && /\d{1,2}:\d{2}/.test(String(filedAt));
+  const dateFiledText = filedAt ? formatPHT(filedAt, { includeTime: filedAtHasTime, showTimezone: filedAtHasTime }) : '—';
 
   // Auto-generated timeline events (never empty, most recent first)
   const timelineEvents = useMemo(() => {
@@ -329,7 +358,7 @@ export default function TicketDetailModal({
     setShowMessageDialog(true);
   }, []);
 
-  // "Message coordinator": open the Messages page on this ticket's conversation.
+  // "Open message": open the Messages page on this ticket's conversation.
   const handleGoToTicketMessages = useCallback(() => {
     const tId = currentTicket?.ticket_ID || numericId || currentTicket?.id;
     onClose?.();
@@ -374,13 +403,11 @@ export default function TicketDetailModal({
               <button
                 type="button"
                 onClick={handleGoToTicketMessages}
-                aria-label="Message coordinator"
+                aria-label="Open message"
                 className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] bg-white text-[#1B2033] hover:text-[#1E2A78] hover:border-[#1E2A78] hover:bg-[#F5F6FA] text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-2xs"
               >
                 <MessageSquare className="w-4 h-4 text-[#1E2A78]" />
-                <span>
-                  {coordinatorName ? `Message coordinator (${coordinatorName})` : 'Message coordinator'}
-                </span>
+                <span>Open message</span>
               </button>
             }
             primaryAction={
@@ -477,15 +504,22 @@ export default function TicketDetailModal({
           {/* TAB 1: DETAILS */}
           {activeTab === 'details' && (
             <div className="space-y-5">
+              <EscalationTimerPanel
+                ticketId={empTicketNumericId}
+                enabled={Boolean(empTicketNumericId && !currentTicket?.isMock)}
+                showSkeleton={currentTicket?.status === 'Escalated' || Boolean(currentTicket?.escalation_timer)}
+              />
+
               <FieldGrid
                 requestor={currentTicket.customer || currentTicket.requestor || '—'}
                 department={currentTicket.department || null}
-                dateFiled={currentTicket.date || currentTicket.created_at ? formatPHT(currentTicket.date || currentTicket.created_at) : '—'}
-                equipment={equipName}
+                dateFiled={dateFiledText}
+                equipment={equipName || null}
                 assetId={equipId}
                 priority={currentTicket.priority || 'Low'}
                 category={currentTicket.category || null}
-                slaDueDate={currentTicket.slaDueDate || currentTicket.expected_resolution ? formatPHT(currentTicket.slaDueDate || currentTicket.expected_resolution) : null}
+                slaDueDate={resolveTicketSlaDueDate(currentTicket) ? formatPHT(resolveTicketSlaDueDate(currentTicket)) : null}
+                responseSla={formatTicketResponseSla(currentTicket)}
                 extraFields={
                   currentTicket.description
                     ? [
