@@ -237,7 +237,7 @@ export default function CSDashboard() {
     setModalLoading(true);
     try {
       const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
-      const full = await getTicketDetails(ticketId);
+      const full = await getTicketDetails(ticketId, { forceRefresh: true });
       setAssignModalTicket({ ...t, ...full, description: full?.description || t.description || '' });
     } catch {
       setAssignModalTicket(t);
@@ -251,7 +251,7 @@ export default function CSDashboard() {
     setModalLoading(true);
     try {
       const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
-      const full = await getTicketDetails(ticketId);
+      const full = await getTicketDetails(ticketId, { forceRefresh: true });
       setSelectedTicket({ ...t, ...full, description: full?.description || t.description || '' });
     } catch {
       setSelectedTicket(t);

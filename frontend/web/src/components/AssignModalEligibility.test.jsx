@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render as rtlRender, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { AssignModal } from './CSModals';
+import { AssignModal, TicketSummary } from './CSModals';
 import * as ticketService from '@/services/ticketService';
 import { chooseMoreAction } from './assignModalTestUtils';
 
@@ -222,6 +222,13 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
 
   it('recalculates eligibility when ticket category changes', async () => {
     const fetchSpy = vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getTicketFormOptions').mockResolvedValue({
+      problem_categories: [
+        { problem_category_ID: 1, category_name: 'Software', branch_ids: [] },
+        { problem_category_ID: 2, category_name: 'Service', branch_ids: [] },
+      ],
+      ticket_priorities: [],
+    });
 
     render(
       <AssignModal
@@ -238,16 +245,50 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
+    await screen.findByRole('option', { name: 'Software' });
     const categorySelect = screen.getByDisplayValue('Biomedical Equipment');
-    fireEvent.change(categorySelect, { target: { value: 'IT' } });
+    fireEvent.change(categorySelect, { target: { value: 'Software' } });
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          category: 'IT',
+          category: 'Software',
         })
       );
     });
+    // One request per category change, not two.
+    expect(fetchSpy.mock.calls.filter(([arg]) => arg?.category === 'Software')).toHaveLength(1);
+  });
+
+  it('offers branch limited categories only on tickets of that branch', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getTicketFormOptions').mockResolvedValue({
+      problem_categories: [
+        { problem_category_ID: 1, category_name: 'Software', branch_ids: [] },
+        { problem_category_ID: 5, category_name: 'Network', branch_ids: ['sbsi-makati-branch'] },
+        { problem_category_ID: 6, category_name: 'Hardware', branch_ids: ['sbsi-isabela-branch'] },
+      ],
+      ticket_priorities: [],
+    });
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, branch_id: 'sbsi-makati-branch' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await screen.findByRole('option', { name: 'Network' });
+    const categorySelect = screen.getByDisplayValue('Biomedical Equipment');
+    const offered = Array.from(categorySelect.querySelectorAll('option')).map((o) => o.textContent);
+    expect(offered).toContain('Network');
+    expect(offered).toContain('Software');
+    expect(offered).not.toContain('Hardware');
+    expect(offered).not.toContain('IT');
   });
 
   it('excludes team leads and department managers from Eligible Staff when CS assigns in Members mode', async () => {
@@ -455,5 +496,45 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
       </MemoryRouter>
     );
     expect(screen.queryByTestId('assign-more-actions')).not.toBeInTheDocument();
+  });
+
+  it('reflects equipment category in TicketSummary and dynamic categories in AssignModal', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getTicketFormOptions').mockResolvedValue({
+      problem_categories: [
+        { problem_category_ID: 1, category_name: 'Service' },
+        { problem_category_ID: 2, category_name: 'IT' },
+        { problem_category_ID: 7, category_name: 'Hiloo' },
+      ],
+      ticket_priorities: [],
+    });
+    vi.spyOn(ticketService, 'getInternalNotes').mockResolvedValue([]);
+
+    render(
+      <TicketSummary
+        ticket={{ ...mockTicket, equipment: 'Analyzer - SN-1', equipment_category: 'Hiloo' }}
+        employees={[]}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Equipment Category')).toBeInTheDocument();
+    expect(screen.getByText('Hiloo')).toBeInTheDocument();
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, equipment_category: 'Hiloo' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Hiloo' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Hiloo', { selector: 'strong' })).toBeInTheDocument();
   });
 });

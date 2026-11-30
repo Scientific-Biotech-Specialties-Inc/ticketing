@@ -54,7 +54,7 @@ class SuperAdminConfigController extends Controller
 
         $equipment = DB::table('machine_categories')
             ->select('category_ID as id', 'category_name as name')
-            ->orderBy('category_name')
+            ->orderBy('category_ID')
             ->get();
 
         $hasPrioritySlaCols = Schema::hasColumn('ticket_priorities', 'response_time_limit')
@@ -1996,7 +1996,6 @@ class SuperAdminConfigController extends Controller
                 'regex:/^[A-Za-z0-9]{1,10}$/',
             ],
             'includeBranchCode' => 'sometimes|boolean',
-            'includeDeptCode' => 'sometimes|boolean',
             'dateSegment' => 'required|string|in:none,YYYY,YYYYMM,YYYYMMDD',
             'digitLength' => [
                 'required',
@@ -2035,7 +2034,6 @@ class SuperAdminConfigController extends Controller
         $sanitized = [
             'prefix' => strtoupper(trim($validated['prefix'])),
             'includeBranchCode' => (bool) ($validated['includeBranchCode'] ?? false),
-            'includeDeptCode' => (bool) ($validated['includeDeptCode'] ?? false),
             'dateSegment' => $validated['dateSegment'],
             'digitLength' => (int) $validated['digitLength'],
         ];
@@ -2054,12 +2052,11 @@ class SuperAdminConfigController extends Controller
         }
 
         $auditText = sprintf(
-            "Updated ticket number format: prefix '%s', digits %d, date segment '%s'%s%s. Applies only to newly created tickets.",
+            "Updated ticket number format: prefix '%s', digits %d, date segment '%s'%s. Applies only to newly created tickets.",
             $updated['prefix'],
             $updated['digitLength'],
             $updated['dateSegment'],
-            !empty($updated['includeBranchCode']) ? ', branch code segment on' : '',
-            $updated['includeDeptCode'] ? ', department code segment on' : ''
+            !empty($updated['includeBranchCode']) ? ', branch code segment on' : ''
         );
 
         // Audit Log entry in ticket-service

@@ -206,4 +206,33 @@ describe('CreateUserModal contract fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create User' }));
     expect(await screen.findByText('Enter the contract end date too.')).toBeInTheDocument();
   });
+
+  it('uses a single vertical scroll container so the modal never renders two scrollbars', () => {
+    render(<CreateUserModal isOpen onClose={() => {}} branches={BRANCHES} defaultBranchSlug="makati" />);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveClass('overflow-hidden', 'flex', 'flex-col');
+    expect(dialog).not.toHaveClass('overflow-y-auto');
+
+    const scrollableRegions = dialog.querySelectorAll('.overflow-y-auto');
+    expect(scrollableRegions).toHaveLength(1);
+    expect(scrollableRegions[0]).toHaveClass('min-h-0', 'flex-auto');
+  });
+
+  it('marks required fields with a destructive asterisk and toggles Brand requirement by type', () => {
+    render(<CreateUserModal isOpen onClose={() => {}} branches={BRANCHES} defaultBranchSlug="makati" />);
+    const dialog = screen.getByRole('dialog');
+
+    for (const labelText of ['Type', 'Equipment Name', 'Brand and Model', 'Serial Number', 'Customer Name', 'Customer Email', 'SBSI Branch']) {
+      const control = within(dialog).getByLabelText(labelText);
+      expect(control).toBeRequired();
+      const labelEl = dialog.querySelector(`label[for="${control.id}"]`);
+      expect(labelEl?.parentElement?.querySelector('span.text-destructive')).toHaveTextContent('*');
+    }
+
+    fireEvent.change(within(dialog).getByLabelText('Type'), { target: { value: 'software' } });
+    const softwareVendor = within(dialog).getByLabelText('Vendor / Version (optional)');
+    expect(softwareVendor).not.toBeRequired();
+    const vendorLabel = dialog.querySelector(`label[for="${softwareVendor.id}"]`);
+    expect(vendorLabel?.parentElement?.querySelector('span.text-destructive')).toBeNull();
+  });
 });

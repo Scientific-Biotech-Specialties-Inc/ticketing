@@ -379,6 +379,7 @@ class SuperAdminCustomerService
         return DB::table('machines as m')
             ->leftJoin('branches as b', 'b.slug', '=', 'm.branch_id')
             ->leftJoin('contracts as c', 'c.id', '=', 'm.contract_id')
+            ->whereRaw('NOT ' . CustomerAssetService::seededSoftwareSql('m'))
             ->select([
                 'm.machine_ID', 'm.machine_name', 'm.asset_type', 'm.source', 'm.serial_number', 'm.brand',
                 'm.branch_id', 'b.name as branch_name', 'm.client_ID', 'm.contract_id',

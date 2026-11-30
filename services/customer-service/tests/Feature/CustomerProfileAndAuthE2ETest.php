@@ -327,14 +327,27 @@ class CustomerProfileAndAuthE2ETest extends TestCase
         $client->credential()->update(['locked_until' => null, 'failed_login_count' => 0]);
         \App\Models\PasswordResetOtp::where('email', $client->email)->update(['attempts' => 0]);
 
+        // A known OTP stands in for the emailed one.
+        $otp = '482913';
+        \App\Models\PasswordResetOtp::where('email', $client->email)->update([
+            'otp_hash' => Hash::make($otp),
+            'expires_at' => now()->addMinutes(10),
+            'used_at' => null,
+        ]);
+
+        // First-login change without the OTP is refused.
+        $noOtp = $authService->changePassword($client, $defaultPassword, 'BrandNewP@ssword2026!');
+        $this->assertFalse($noOtp['success']);
+        $this->assertNull(ClientCredential::where('client_id', $client->id)->value('password_change_at'));
+
         // 3. Password change rejecting default password
-        $reuseFail = $authService->changePassword($client, $defaultPassword, $defaultPassword);
+        $reuseFail = $authService->changePassword($client, $defaultPassword, $defaultPassword, $otp);
         $this->assertFalse($reuseFail['success']);
         $this->assertStringContainsString('cannot be the same', $reuseFail['message']);
 
         // 4. Password change with valid new password
         $newPassword = 'BrandNewP@ssword2026!';
-        $changeSuccess = $authService->changePassword($client, $defaultPassword, $newPassword);
+        $changeSuccess = $authService->changePassword($client, $defaultPassword, $newPassword, $otp);
         $this->assertTrue($changeSuccess['success']);
 
         $refreshedCred = ClientCredential::where('client_id', $client->id)->first();

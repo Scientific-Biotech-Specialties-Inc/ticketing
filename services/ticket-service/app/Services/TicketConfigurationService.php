@@ -37,7 +37,6 @@ class TicketConfigurationService
     public const DEFAULT_NUMBER_FORMAT = [
         'prefix' => 'TKT',
         'includeBranchCode' => false,
-        'includeDeptCode' => false,
         'dateSegment' => 'none',
         'digitLength' => 4,
     ];
@@ -796,7 +795,6 @@ class TicketConfigurationService
                     return [
                         'prefix' => strtoupper(trim($val['prefix'] ?? 'TKT')),
                         'includeBranchCode' => (bool) ($val['includeBranchCode'] ?? false),
-                        'includeDeptCode' => (bool) ($val['includeDeptCode'] ?? false),
                         'dateSegment' => in_array($val['dateSegment'] ?? '', ['none', 'YYYY', 'YYYYMM', 'YYYYMMDD'], true)
                             ? $val['dateSegment']
                             : 'none',
@@ -835,7 +833,6 @@ class TicketConfigurationService
         $clean = [
             'prefix' => strtoupper(trim($val['prefix'] ?? $payload['prefix'] ?? 'TKT')),
             'includeBranchCode' => (bool) ($val['includeBranchCode'] ?? $payload['includeBranchCode'] ?? false),
-            'includeDeptCode' => (bool) ($val['includeDeptCode'] ?? $payload['includeDeptCode'] ?? false),
             'dateSegment' => in_array($val['dateSegment'] ?? $payload['dateSegment'] ?? '', ['none', 'YYYY', 'YYYYMM', 'YYYYMMDD'], true)
                 ? ($val['dateSegment'] ?? $payload['dateSegment'])
                 : 'none',
@@ -868,7 +865,6 @@ class TicketConfigurationService
         $clean = [
             'prefix' => strtoupper(trim($val['prefix'] ?? 'TKT')),
             'includeBranchCode' => (bool) ($val['includeBranchCode'] ?? false),
-            'includeDeptCode' => (bool) ($val['includeDeptCode'] ?? false),
             'dateSegment' => (string) ($val['dateSegment'] ?? 'none'),
             'digitLength' => (int) ($val['digitLength'] ?? 4),
         ];

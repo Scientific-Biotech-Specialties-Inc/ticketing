@@ -485,13 +485,62 @@ class TicketStateMachine
     /**
      * Retrieve the list of permitted next statuses from the current status.
      */
+    /**
+     * Targets that only make sense from certain states, whatever the Transition Matrix says. The
+     * matrix cannot enable any other source.
+     * - Open: initial state only; nothing moves a ticket back to it.
+     * - Reopened: needs a finished ticket.
+     * - Reassigned: needs an employee already on the ticket.
+     * - Resolved: needs someone to have worked the ticket.
+     * - On Hold/Pending: resume goes back to the held In Progress or assignment state, so holding
+     *   from anywhere else would resume into an employee owned state with no employee.
+     * - Escalated: only active work can be escalated, never a finished ticket.
+     * - Cancelled (discard): only while no employee has been delegated, i.e. still with CS.
+     */
+    public const TARGET_ALLOWED_SOURCES = [
+        self::STATE_OPEN => [],
+        self::STATE_REOPENED => [self::STATE_CLOSED, self::STATE_RESOLVED],
+        self::STATE_REASSIGNED => [self::STATE_ASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ESCALATED],
+        self::STATE_RESOLVED => [self::STATE_IN_PROGRESS_CS, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ESCALATED],
+        self::STATE_ON_HOLD => [self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
+        self::STATE_ESCALATED => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
+        self::STATE_CANCELLED => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS],
+    ];
+
+    /**
+     * Sources whose next state is fixed: a Closed ticket only moves on by reopening, which is the
+     * path that enforces the reopen window.
+     */
+    public const SOURCE_ALLOWED_TARGETS = [
+        self::STATE_CLOSED => [self::STATE_REOPENED],
+    ];
+
+    /** False when the target can never follow the source (see the two maps above). */
+    public static function isStructurallyPossible(string $fromState, string $toState): bool
+    {
+        if (isset(self::SOURCE_ALLOWED_TARGETS[$fromState])
+            && !in_array($toState, self::SOURCE_ALLOWED_TARGETS[$fromState], true)) {
+            return false;
+        }
+
+        if (!isset(self::TARGET_ALLOWED_SOURCES[$toState])) {
+            return true;
+        }
+
+        return in_array($fromState, self::TARGET_ALLOWED_SOURCES[$toState], true);
+    }
+
     public function getAllowedTransitions(string $currentState): array
     {
         $rules = TicketConfigurationService::getTransitionsConfig();
-        if (isset($rules[$currentState]['allowed'])) {
-            return (array) $rules[$currentState]['allowed'];
-        }
-        return TicketConfigurationService::DEFAULT_TRANSITIONS[$currentState]['allowed'] ?? [];
+        $allowed = isset($rules[$currentState]['allowed'])
+            ? (array) $rules[$currentState]['allowed']
+            : (TicketConfigurationService::DEFAULT_TRANSITIONS[$currentState]['allowed'] ?? []);
+
+        return array_values(array_filter(
+            $allowed,
+            fn ($target) => !is_string($target) || self::isStructurallyPossible($currentState, $target)
+        ));
     }
 
     /**
@@ -513,13 +562,20 @@ class TicketStateMachine
             return true;
         }
 
+        // Structurally impossible pairs (e.g. Open -> Resolved) stay refused even if the
+        // Transition Matrix configuration lists them.
+        if (!self::isStructurallyPossible($fromState, $toState)) {
+            return false;
+        }
+
         // Contextual resume from On Hold/Pending (non-editable in the matrix)
         if ($fromState === self::STATE_ON_HOLD) {
+            // Not Cancelled: a held ticket may already be delegated, and discard is only allowed
+            // before delegation (Open or In Progress (CS-owned)).
             return in_array($toState, [
                 self::STATE_ASSIGNED,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
-                self::STATE_CANCELLED,
             ], true);
         }
 
@@ -605,7 +661,6 @@ class TicketStateMachine
                 self::STATE_ASSIGNED,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
-                self::STATE_CANCELLED,
             ];
             if (!in_array($toState, $validResumes, true)) {
                 throw new InvalidTicketTransitionException(

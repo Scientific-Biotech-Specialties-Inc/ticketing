@@ -25,19 +25,16 @@ class CustomerAssetService
     }
 
     /**
-     * Every pickable item of the customer's hospital (machines registered by any of its accounts),
-     * seeding the caller's starter software first when they have none.
+     * Every pickable item of the customer's hospital (machines registered by any of its accounts).
      *
      * Items with an expired contract stay pickable and carry an "Expired contract" note. Starter
-     * software is seeded once per account, so the hospital shows each seed code once, keeping the
-     * primary account's copy.
+     * seeded software rows are excluded so customers only see items registered on their account or
+     * contract.
      *
      * @return array<int, array{machine_ID:int, name:string, asset_type:string, serial_number:?string, category_name:string, label:string, contract_status:string, contract_note:?string}>
      */
     public function listFor(int $clientId): array
     {
-        $this->ensureSeeded($clientId);
-
         $rows = $this->pickableQuery($clientId)
             ->orderByRaw("CASE WHEN m.asset_type = 'software' THEN 1 ELSE 0 END")
             ->orderBy('m.machine_name')
@@ -195,6 +192,7 @@ class CustomerAssetService
         return DB::table('machines as m')
             ->leftJoin('contracts as c', 'c.id', '=', 'm.contract_id')
             ->whereIn('m.client_ID', $this->hospital->memberIds($clientId))
+            ->whereRaw('NOT ' . self::seededSoftwareSql('m'))
             ->where(function ($q) use ($statuses) {
                 $q->whereNull('m.status')
                   ->orWhere('m.status', '')

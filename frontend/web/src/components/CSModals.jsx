@@ -53,6 +53,7 @@ import {
   resumeTicket,
   reclassifyTicket,
   getTicketFormOptions,
+  getCachedTicketFormOptions,
   addInternalNote,
   getInternalNotes,
   sendTicketReminder,
@@ -65,6 +66,7 @@ import {
   routeTicketToDepartment,
   departmentRoutingErrorMessage,
 } from '@/services/ticketService';
+import { isCategoryVisibleTo } from '@/utils/categoryVisibility';
 import { AssignModeToggle, DepartmentRoutePicker } from './DepartmentRoutePicker';
 import { getTicketMessages } from '@/services/messagingService';
 import ContractInfoCard, { ExpiredAtOpenBadge } from './ticket-modal/ContractInfoCard';
@@ -1140,7 +1142,9 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   // Load available form options
   useEffect(() => {
     let active = true;
-    getTicketFormOptions().then((opts) => {
+    // Always fetch fresh: categories added or edited in Ticket Configuration must show up in the
+    // reclassify dropdown immediately, not after the 5 minute in-memory cache expires.
+    getTicketFormOptions({ forceRefresh: true }).then((opts) => {
       if (active && opts) {
         setFormOptions({
           categories: (opts.problem_categories || []).map((c) => c.category_name || c.name || c),
@@ -2286,6 +2290,11 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
               onEditCategory={(!readOnly && currentStatus !== 'Closed' && currentStatus !== 'Resolved') ? () => setShowReclassifyEdit(true) : null}
               equipment={ticket.equipment || ticket.machine_name || (ticket.serial_number ? `Serial: ${ticket.serial_number}` : 'CT Scanner Somatom Force')}
               assetId={ticket.serial_number}
+              extraFields={
+                (ticket.equipment_category || ticket.equipment_type || ticket.equipmentType)
+                  ? [{ label: 'Equipment Category', value: ticket.equipment_category || ticket.equipment_type || ticket.equipmentType }]
+                  : []
+              }
               slaDueDate={currentSlaDueDate ? formatPHT(currentSlaDueDate) : (ticket.date ? `Filed ${formatPHT(ticket.date)}` : '—')}
               slaStatusBadge={renderTicketSlaBadge(currentSlaStatus, currentSlaDueDate)}
               dateFiled={ticket.date || ticket.date_created || ticket.created_at ? formatPHT(ticket.date || ticket.date_created || ticket.created_at) : null}
@@ -2669,7 +2678,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           onClose={() => setShowReclassifyEdit(false)}
           currentCategory={currentCategory}
           currentPriority={currentPriority}
-          categories={formOptions.categories}
+          categories={
+            // Branch limited categories are offered only on tickets of that branch (the server
+            // rejects the others on reclassify).
+            (formOptions.rawCategories || [])
+              .filter((c) => isCategoryVisibleTo(c, ticket?.branch_id ? String(ticket.branch_id) : null))
+              .map((c) => c.category_name || c.name || c)
+          }
           priorities={formOptions.priorities}
           onReviewChanges={handleReviewReclassify}
         />
@@ -2857,12 +2872,38 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
 
   useLockBodyScroll(!!ticket);
 
-  if (!ticket) return null;
+  // Raw category rows: the cached copy renders the dropdown immediately, then a fresh fetch replaces
+  // it so categories added in Ticket Configuration still show up without waiting for the cache.
+  const [rawCategories, setRawCategories] = useState(
+    () => getCachedTicketFormOptions()?.problem_categories || []
+  );
 
-  const CATEGORY_CHOICES = [
-    'Service',
-    'IT',
-  ];
+  useEffect(() => {
+    let active = true;
+    getTicketFormOptions({ forceRefresh: true })
+      .then((opts) => {
+        if (active && Array.isArray(opts?.problem_categories)) {
+          setRawCategories(opts.problem_categories);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // A category limited to some branches (branch_ids non empty) is offered only on tickets of those
+  // branches; an empty branch_ids list means every branch. The server applies the same rule.
+  const ticketBranchId = ticket?.branch_id ? String(ticket.branch_id) : '';
+  const categoryChoices = useMemo(() => {
+    const names = rawCategories
+      .filter((c) => !c || typeof c !== 'object' || isCategoryVisibleTo(c, ticketBranchId || null))
+      .map((c) => (typeof c === 'string' ? c : (c.category_name || c.name || c.label)))
+      .filter(Boolean);
+    return Array.from(new Set(names));
+  }, [rawCategories, ticketBranchId]);
+
+  if (!ticket) return null;
 
   const loadEligibility = async (targetCategory) => {
     const cat = targetCategory || category || ticket?.category || 'General';
@@ -2983,7 +3024,6 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     setSelectedEmployees([]);
     setEmployeeSearchQuery('');
     setValidationError('');
-    loadEligibility(newCat);
   };
 
   const handleAcceptClick = () => {
@@ -3154,10 +3194,16 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                     onChange={(e) => setTitle(e.target.value)}
                     className="w-full bg-transparent border-b border-white/30 text-sm font-semibold mt-0.5 outline-none focus:border-white transition-colors py-1 text-white"
                   />
-                  <div className="flex items-center gap-2 mt-1 text-xs text-white/80">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs text-white/80">
                     <span>Branch: <strong className="text-white">{ticketBranch}</strong></span>
                     <span>•</span>
                     <span>Track: <strong className="text-white">{eligibilityData?.track ? formatProperSentenceCase(eligibilityData.track) : 'General'}</strong></span>
+                    {(ticket.equipment_category || ticket.equipment_type || ticket.equipmentType) && (
+                      <>
+                        <span>•</span>
+                        <span>Equipment Category: <strong className="text-white">{ticket.equipment_category || ticket.equipment_type || ticket.equipmentType}</strong></span>
+                      </>
+                    )}
                   </div>
                 </div>
                 <Badge variant="outline" className="border-white/30 text-white bg-white/10 shrink-0">
@@ -3246,10 +3292,10 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                   onChange={(e) => handleCategoryChange(e.target.value)}
                   className="flex-1 px-3 py-2 text-sm bg-card border border-border rounded-xl text-slate-dark focus:ring-2 focus:ring-accent outline-none transition-all shadow-xs"
                 >
-                  {CATEGORY_CHOICES.map((cat) => (
+                  {categoryChoices.map((cat) => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
-                  {ticket.category && !CATEGORY_CHOICES.includes(ticket.category) && (
+                  {ticket.category && !categoryChoices.includes(ticket.category) && (
                     <option value={ticket.category}>{ticket.category}</option>
                   )}
                 </select>

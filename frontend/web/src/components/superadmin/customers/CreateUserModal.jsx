@@ -287,8 +287,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
         maxWidth="max-w-xl"
       >
         <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
-          <div>
-            <label htmlFor="create-type" className="font-semibold text-slate-700 block mb-2">Type</label>
+          <Field id="create-type" label="Type" required>
             <select
               id="create-type"
               value={form.assetType}
@@ -299,9 +298,9 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
               <option value="equipment">Service</option>
               <option value="software">Software</option>
             </select>
-          </div>
+          </Field>
 
-          <Field id="create-item-name" label={isSoftware ? 'Software Name' : 'Equipment Name'} error={fieldErrors.itemName}>
+          <Field id="create-item-name" label={isSoftware ? 'Software Name' : 'Equipment Name'} error={fieldErrors.itemName} required>
             <Input
               id="create-item-name"
               type="text"
@@ -316,7 +315,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
           </Field>
 
           <div className={isSoftware ? '' : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
-            <Field id="create-brand" label={isSoftware ? 'Vendor / Version (optional)' : 'Brand and Model'} error={fieldErrors.brand}>
+            <Field id="create-brand" label={isSoftware ? 'Vendor / Version (optional)' : 'Brand and Model'} error={fieldErrors.brand} required={!isSoftware}>
               <Input
                 id="create-brand"
                 type="text"
@@ -331,7 +330,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
             </Field>
 
             {!isSoftware && (
-              <Field id="create-serial-number" label="Serial Number" error={fieldErrors.serialNumber}>
+              <Field id="create-serial-number" label="Serial Number" error={fieldErrors.serialNumber} required>
                 <Input
                   id="create-serial-number"
                   type="text"
@@ -348,7 +347,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field id="create-customer-name" label="Customer Name" error={fieldErrors.hospital}>
+            <Field id="create-customer-name" label="Customer Name" error={fieldErrors.hospital} required={!lockedOrganization}>
               {lockedOrganization ? (
                 <Input
                   id="create-customer-name"
@@ -381,11 +380,12 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
                   className="text-xs"
                   error={!!fieldErrors.hospital}
                   aria-invalid={!!fieldErrors.hospital}
+                  required
                 />
               )}
             </Field>
 
-            <Field id="create-customer-email" label="Customer Email" error={fieldErrors.email}>
+            <Field id="create-customer-email" label="Customer Email" error={fieldErrors.email} required>
               <Input
                 id="create-customer-email"
                 type="email"
@@ -400,13 +400,15 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
             </Field>
           </div>
 
-          <Field id="create-sbsi-branch" label="SBSI Branch" error={fieldErrors.branchId}>
+          <Field id="create-sbsi-branch" label="SBSI Branch" error={fieldErrors.branchId} required>
             <select
               id="create-sbsi-branch"
               value={form.branchId}
               onChange={(e) => updateForm({ branchId: e.target.value })}
               aria-invalid={!!fieldErrors.branchId}
-              className="w-full h-10 rounded-lg border border-slate-200 bg-white px-4 text-xs text-dark-slate focus:outline-none focus:ring-1 focus:ring-accent"
+              className={`w-full h-10 rounded-lg border bg-white px-4 text-xs text-dark-slate focus:outline-none focus:ring-1 ${
+                fieldErrors.branchId ? 'border-destructive focus:ring-destructive/20' : 'border-slate-200 focus:ring-accent'
+              }`}
               required
             >
               <option value="" disabled>
@@ -474,12 +476,17 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
   );
 }
 
-function Field({ id, label, error, children }) {
+function Field({ id, label, error, required = false, children }) {
   return (
     <div>
-      <label htmlFor={id} className="font-semibold text-slate-700 block mb-2">
-        {label}
-      </label>
+      <div className="mb-2">
+        <label htmlFor={id} className="font-semibold text-slate-700">
+          {label}
+        </label>
+        {required && (
+          <span className="font-semibold text-destructive ml-1" aria-hidden="true">*</span>
+        )}
+      </div>
       {children}
       {error && (
         <p className="text-xs text-destructive mt-2" role="alert">

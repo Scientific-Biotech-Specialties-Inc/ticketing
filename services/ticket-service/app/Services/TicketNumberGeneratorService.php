@@ -64,14 +64,8 @@ class TicketNumberGeneratorService
         $includeBranch = (bool) ($config['includeBranchCode'] ?? false);
         $branch = $includeBranch ? $this->sanitizeSegment($branchCode) : null;
 
-        $includeDept = (bool) ($config['includeDeptCode'] ?? false);
+        // Department segment was removed because tickets belong exclusively to the CS department.
         $dept = null;
-        if ($includeDept) {
-            // Spec 0043 (AC-7): the segment is the ticket's own department code (departments.code).
-            // No department (an unclassified ticket) means the segment is left out.
-            $sanitized = strtoupper(preg_replace('/[^A-Za-z0-9_-]/', '', (string) $departmentCode) ?? '');
-            $dept = $sanitized !== '' ? substr($sanitized, 0, 16) : null;
-        }
 
         $dateSegment = $config['dateSegment'] ?? 'none';
         $digitLength = (int) ($config['digitLength'] ?? 4);

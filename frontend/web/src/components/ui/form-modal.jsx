@@ -26,9 +26,9 @@ export function FormModal({
   const isDestructive = tone === "destructive";
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && !loading && onClose?.()}>
-      <DialogContent className={cn("w-[95vw] sm:w-full p-4 sm:p-6 font-sans", maxWidth)}>
+      <DialogContent className={cn("w-[95vw] sm:w-full p-4 sm:p-6 font-sans flex flex-col overflow-hidden", maxWidth)}>
         {/* Left-aligned header */}
-        <div className="flex items-start gap-4 pb-4 border-b border-slate-100">
+        <div className="flex shrink-0 items-start gap-4 pb-4 border-b border-slate-100">
           {icon && (
             <div
               className={cn(
@@ -57,12 +57,12 @@ export function FormModal({
         </div>
 
         {/* Form Body */}
-        <div className="py-2 max-h-[70vh] overflow-y-auto pr-1">
+        <div className="min-h-0 flex-auto overflow-y-auto overflow-x-hidden py-2 px-1">
           {children}
         </div>
 
         {/* Right-aligned action footer */}
-        <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
+        <div className="shrink-0 pt-4 border-t border-slate-100 flex justify-end gap-3">
           <Button
             type="button"
             variant="outline"

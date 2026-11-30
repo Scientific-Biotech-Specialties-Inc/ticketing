@@ -212,19 +212,29 @@ function downloadBytes(filename, bytes, mime) {
   URL.revokeObjectURL(url);
 }
 
-const ensureXlsx = (filename) => filename.replace(/\.(xlsx|csv|pdf)$/i, '') + '.xlsx';
+const withExtension = (filename, ext) => filename.replace(/\.(xlsx|csv|pdf)$/i, '') + `.${ext}`;
 
 /**
- * Structured Excel export (spec 0029 AC-16): a genuine .xlsx workbook with a title, filter summary,
- * a frozen filterable header row and real numeric cells.
+ * A metric as a real number rounded to one decimal, or null when the server sent nothing.
+ * Units live in the column header, so cells never carry "h" or "%" text and stay numeric in Excel.
  */
-export function exportStructuredExcel(filename, reportTitle, headers, rows, filterSummary = {}) {
-  const generated = new Date().toISOString().replace('T', ' ').substring(0, 19);
-  const matrix = rows.map((r) => {
-    if (Array.isArray(r)) return r;
-    return headers.map((h) => (r[h] !== undefined ? r[h] : (r[h.toLowerCase().replace(/\s+/g, '_')] ?? '')));
-  });
+const metric = (...candidates) => {
+  for (const v of candidates) {
+    if (!isPresent(v)) continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return Math.round(n * 10) / 10;
+  }
+  return null;
+};
 
+/** Turn row objects keyed by header into arrays in header order; array rows pass through. */
+const toMatrix = (headers, rows) => rows.map((r) => {
+  if (Array.isArray(r)) return r;
+  return headers.map((h) => (r[h] !== undefined ? r[h] : (r[h.toLowerCase().replace(/\s+/g, '_')] ?? '')));
+});
+
+function buildMeta(filterSummary, recordCount) {
+  const generated = new Date().toISOString().replace('T', ' ').substring(0, 19);
   const meta = [
     ['Generated At:', generated],
     ['Branch Scope:', filterSummary.branch || 'All Branches'],
@@ -234,90 +244,190 @@ export function exportStructuredExcel(filename, reportTitle, headers, rows, filt
   if (filterSummary.priority && filterSummary.priority !== 'All') {
     meta.push(['Priority:', filterSummary.priority]);
   }
-  meta.push(['Total Records:', String(matrix.length)]);
+  meta.push(['Total Records:', String(recordCount)]);
+  return meta;
+}
 
+/**
+ * Structured Excel export: a genuine .xlsx workbook with a title, filter summary,
+ * a frozen filterable header row and real numeric cells.
+ */
+export function exportStructuredExcel(filename, reportTitle, headers, rows, filterSummary = {}) {
+  const matrix = toMatrix(headers, rows);
   const bytes = buildXlsx({
     sheetName: 'Report',
     title: reportTitle,
-    meta,
+    meta: buildMeta(filterSummary, matrix.length),
     headers,
     rows: matrix,
   });
-  downloadBytes(ensureXlsx(filename), bytes, XLSX_MIME);
+  downloadBytes(withExtension(filename, 'xlsx'), bytes, XLSX_MIME);
 }
 
-/** Excel for the operational dashboards (Branch and System) - Dynamic & Filter-Aware. */
-export function exportAnalyticsToExcel(data, periodOrOptions = 'Active Period', options = {}) {
-  const opts = typeof periodOrOptions === 'object' && periodOrOptions !== null
+export const CSV_MIME = 'text/csv;charset=utf-8';
+
+/**
+ * One CSV field. Text that a spreadsheet would run as a formula (leading = + - @, tab or CR) gets a
+ * leading apostrophe; real numbers, including negatives, are written as is.
+ */
+export function csvField(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  let text = String(value);
+  if (/^[=+\-@\t\r]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Plain CSV (header row plus data rows, CRLF line ends) with a UTF-8 BOM so Excel reads accents correctly. */
+export function buildCsv(headers, rows) {
+  const lines = [headers, ...toMatrix(headers, rows)].map((r) => headers.map((_, i) => csvField(r[i])).join(','));
+  return `﻿${lines.join('\r\n')}\r\n`;
+}
+
+/** Structured CSV export: plain delimited data with a header row. */
+export function exportStructuredCsv(filename, headers, rows) {
+  downloadBytes(withExtension(filename, 'csv'), buildCsv(headers, rows), CSV_MIME);
+}
+
+const normalizeDashboardOptions = (periodOrOptions, options) => (
+  typeof periodOrOptions === 'object' && periodOrOptions !== null
     ? periodOrOptions
-    : { period: periodOrOptions, ...options };
+    : { period: periodOrOptions, ...options }
+);
 
-  const activeTab = opts.activeTab || 'overview';
-  const periodText = formatPeriodString(opts.period, opts.dateFrom, opts.dateTo);
-  const branchName = opts.branchName || 'Main Branch';
+function departmentDataset(data, opts) {
+  // Prefer the rows the Departments tab loaded (same order and search as on screen), then the dashboard payload.
+  const fromView = opts.departmentData?.departments;
+  const depts = Array.isArray(fromView) && fromView.length
+    ? fromView
+    : (data?.departments?.departments || (Array.isArray(data?.departments) ? data.departments : null)
+      || opts.analyticsData?.departments?.departments || []);
 
-  if (activeTab === 'departments') {
-    const headers = ['Department', 'Staff Count', 'Total Tickets', 'Resolved Tickets', 'Open Tickets', 'Overdue Tickets', 'Avg Resolution (hrs)', 'SLA Compliance (%)'];
-    const depts = data?.departments?.departments || data?.departments || opts.analyticsData?.departments?.departments || [];
-    const matrix = depts.map((d) => [
-      d.department || d.name || 'Unassigned',
-      Number(d.staff_count ?? d.staffCount ?? 0),
-      Number(d.total_tickets ?? d.totalTickets ?? 0),
-      Number(d.resolved_tickets ?? d.resolvedTickets ?? 0),
-      Number(d.open_tickets_count ?? d.openCount ?? 0),
-      Number(d.overdue_tickets_count ?? d.overdueCount ?? 0),
-      isPresent(d.avg_resolution_hours) ? `${Number(d.avg_resolution_hours).toFixed(1)}h` : (d.avgResolutionTime ? `${d.avgResolutionTime}h` : '—'),
-      isPresent(d.sla_compliance_rate) ? `${Number(d.sla_compliance_rate).toFixed(1)}%` : (d.slaCompliance != null ? `${d.slaCompliance}%` : '—'),
-    ]);
-    exportStructuredExcel(`SBSI_Department_Performance_${todayStamp()}.xlsx`, 'Department Performance & Workload Report', headers, matrix, {
-      branch: branchName,
-      dateRange: periodText,
-      department: 'All Departments',
-    });
-    return;
-  }
-
-  if (activeTab === 'employees') {
-    const headers = ['Technician Name', 'Department', 'Role', 'Active Tickets', 'Resolved Tickets', 'Total Handled', 'SLA Compliance (%)', 'Avg Resolution (hrs)'];
-    const emps = data?.employee_performance?.employees || data?.employee_performance?.list || (Array.isArray(data?.employee_performance) ? data.employee_performance : []) || opts.analyticsData?.performance?.employees || [];
-    const matrix = emps.map((emp) => [
-      emp.name || `Employee #${emp.id || emp.emp_id}`,
-      emp.department || 'Service',
-      emp.role || emp.technical_role || 'Technician',
-      Number(emp.active_tickets ?? emp.activeTickets ?? emp.open_tickets ?? 0),
-      Number(emp.resolved_tickets ?? emp.resolvedTickets ?? 0),
-      Number(emp.active_tickets ?? emp.activeTickets ?? emp.open_tickets ?? 0) + Number(emp.resolved_tickets ?? emp.resolvedTickets ?? 0),
-      isPresent(emp.sla_compliance_rate) ? `${Number(emp.sla_compliance_rate).toFixed(1)}%` : (isPresent(emp.compliance_rate) ? `${Number(emp.compliance_rate).toFixed(1)}%` : '—'),
-      isPresent(emp.avg_resolution_hours) ? `${Number(emp.avg_resolution_hours).toFixed(1)}h` : (isPresent(emp.avg_resolution_time) ? `${emp.avg_resolution_time}h` : '—'),
-    ]);
-    exportStructuredExcel(`SBSI_Technician_Performance_${todayStamp()}.xlsx`, 'Technician Workload & Performance Report', headers, matrix, {
-      branch: branchName,
-      dateRange: periodText,
-      department: 'All Departments',
-    });
-    return;
-  }
-
-  // Default Overview
-  const rows = buildAnalyticsExportRows(data).map(([section, metric, value, unit, note]) => ({
-    Section: section, Metric: metric, Value: value, Unit: unit, Note: note,
-  }));
-  exportStructuredExcel(`SBSI_Operational_Analytics_${todayStamp()}.xlsx`, 'Operational Analytics Executive Report', EXPORT_HEADERS, rows, {
-    branch: branchName,
-    dateRange: periodText,
-    department: 'All Departments',
+  const headers = ['Department', 'Staff Count', 'Total Tickets', 'Resolved Tickets', 'Open Tickets', 'Overdue Tickets',
+    'Avg Resolution (hrs)', 'SLA Compliance (%)', 'CSAT (out of 5)', 'Tickets per Employee', 'Workload Balance'];
+  const rows = depts.filter((d) => d && (d.name || d.department)).map((d) => {
+    const hasData = d.hasData !== false && d.has_data !== false;
+    return [
+      d.name || d.department,
+      metric(d.employeeCount, d.staff_count, d.staffCount) ?? 0,
+      hasData ? (metric(d.totalTicketsHandled, d.total_tickets, d.totalTickets) ?? 0) : null,
+      hasData ? metric(d.resolvedCount, d.resolved_tickets, d.resolvedTickets) : null,
+      hasData ? (metric(d.openCount, d.open_tickets_count) ?? 0) : null,
+      hasData ? (metric(d.overdueCount, d.overdue_tickets_count) ?? 0) : null,
+      hasData ? metric(d.avgResolutionTime, d.avg_resolution_hours) : null,
+      hasData ? metric(d.slaCompliance, d.sla_compliance_rate) : null,
+      hasData ? metric(d.avgCsat, d.csat_score) : null,
+      hasData ? metric(d.workloadPerEmployee) : null,
+      hasData ? (d.imbalanceLevel || '') : 'No data for this period',
+    ];
   });
+
+  return {
+    filenameBase: 'SBSI_Department_Performance',
+    title: 'Department Performance & Workload Report',
+    headers,
+    rows,
+  };
+}
+
+function employeeDataset(data, opts) {
+  const fromView = opts.employeeRows;
+  const emps = Array.isArray(fromView) && fromView.length
+    ? fromView
+    : (data?.employee_performance?.employees || data?.employee_performance?.list
+      || (Array.isArray(data?.employee_performance) ? data.employee_performance : null)
+      || opts.analyticsData?.performance?.employees || []);
+
+  const headers = ['Employee', 'Department', 'Tickets Assigned', 'Resolution Rate (%)', 'Avg Resolution (hrs)',
+    'SLA Compliance (%)', 'Reassignment Rate (%)', 'CSAT (out of 5)'];
+  const rows = emps.map((e) => {
+    const active = e.has_data !== false;
+    return [
+      e.name || `Employee #${e.employee_id ?? e.id ?? e.emp_id ?? ''}`.trim(),
+      e.department || '',
+      metric(e.tickets_assigned, e.active_tickets, e.activeTickets, e.open_tickets) ?? 0,
+      active ? metric(e.resolution_rate) : null,
+      active ? metric(e.average_resolution_hours, e.avg_resolution_hours) : null,
+      active ? metric(e.sla_compliance_rate, e.sla_compliance, e.compliance_rate) : null,
+      active ? metric(e.reassignment_rate) : null,
+      active ? metric(e.csat_score) : null,
+    ];
+  });
+
+  return {
+    filenameBase: 'SBSI_Technician_Performance',
+    title: 'Technician Workload & Performance Report',
+    headers,
+    rows,
+  };
+}
+
+/**
+ * The table both dashboard exports (Excel and CSV) write for the active tab, so the two formats always
+ * hold the same rows. Accepts the legacy (data, periodString) call as well as (data, options).
+ */
+export function buildDashboardExportDataset(data, periodOrOptions = 'Active Period', options = {}) {
+  const opts = normalizeDashboardOptions(periodOrOptions, options);
+  const activeTab = opts.activeTab || 'overview';
+  const filterSummary = {
+    branch: opts.branchName || 'All Branches',
+    dateRange: formatPeriodString(opts.period, opts.dateFrom, opts.dateTo),
+    department: 'All Departments',
+  };
+
+  let dataset;
+  if (activeTab === 'departments') {
+    dataset = departmentDataset(data, opts);
+  } else if (activeTab === 'employees') {
+    dataset = employeeDataset(data, opts);
+  } else {
+    dataset = {
+      filenameBase: 'SBSI_Operational_Analytics',
+      title: 'Operational Analytics Executive Report',
+      headers: EXPORT_HEADERS,
+      rows: buildAnalyticsExportRows(data),
+    };
+  }
+  return { ...dataset, filterSummary };
+}
+
+/** The predictive forecast table shared by the Excel and CSV exports. */
+export function buildPredictiveExportDataset(data, periodOrOptions = '') {
+  const opts = typeof periodOrOptions === 'object' && periodOrOptions !== null ? periodOrOptions : { period: periodOrOptions };
+  return {
+    filenameBase: 'Predictive_Analytics',
+    title: 'Predictive Analytics Report',
+    headers: EXPORT_HEADERS,
+    rows: buildPredictiveExportRows(data),
+    filterSummary: {
+      branch: opts.branchName || 'All Branches',
+      dateRange: opts.period || 'Next 7 and 30 days',
+      department: 'Branch forecast',
+    },
+  };
+}
+
+const saveExcel = (d) => exportStructuredExcel(`${d.filenameBase}_${todayStamp()}.xlsx`, d.title, d.headers, d.rows, d.filterSummary);
+const saveCsv = (d) => exportStructuredCsv(`${d.filenameBase}_${todayStamp()}.csv`, d.headers, d.rows);
+
+/** Excel for the operational dashboards (Branch and System), following the active tab and filters. */
+export function exportAnalyticsToExcel(data, periodOrOptions = 'Active Period', options = {}) {
+  saveExcel(buildDashboardExportDataset(data, periodOrOptions, options));
+}
+
+/** CSV for the operational dashboards (Branch and System): the same rows as the Excel export. */
+export function exportAnalyticsToCsv(data, periodOrOptions = 'Active Period', options = {}) {
+  saveCsv(buildDashboardExportDataset(data, periodOrOptions, options));
 }
 
 /** Excel for the predictive forecast. */
-export function exportPredictiveToExcel(data, period = '') {
-  const rows = buildPredictiveExportRows(data).map(([section, metric, value, unit, note]) => ({
-    Section: section, Metric: metric, Value: value, Unit: unit, Note: note,
-  }));
-  exportStructuredExcel(`Predictive_Analytics_${todayStamp()}.xlsx`, 'Predictive Analytics Report', EXPORT_HEADERS, rows, {
-    dateRange: period || 'Next 7 and 30 days',
-    department: 'Branch forecast',
-  });
+export function exportPredictiveToExcel(data, periodOrOptions = '') {
+  saveExcel(buildPredictiveExportDataset(data, periodOrOptions));
+}
+
+/** CSV for the predictive forecast. */
+export function exportPredictiveToCsv(data, periodOrOptions = '') {
+  saveCsv(buildPredictiveExportDataset(data, periodOrOptions));
 }
 
 /**

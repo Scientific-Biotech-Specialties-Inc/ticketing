@@ -349,23 +349,23 @@ class CategoryVisibilityTest extends TestCase
     {
         $generator = app(TicketNumberGeneratorService::class);
 
-        $this->numberFormat = ['prefix' => 'TKT', 'includeBranchCode' => true, 'includeDeptCode' => true, 'dateSegment' => 'none', 'digitLength' => 4];
+        $this->numberFormat = ['prefix' => 'TKT', 'includeBranchCode' => true, 'dateSegment' => 'none', 'digitLength' => 4];
         Cache::forget('ticket:config:number_format');
-        $withBoth = $generator->generateNextTicketNumber('SVC', null, $generator->branchCodeFor($this->makati->slug));
-        $this->assertMatchesRegularExpression('/^TKT-' . preg_quote(strtoupper($this->makati->code), '/') . '-SVC-\d{4,}$/', $withBoth);
+        $withBranch = $generator->generateNextTicketNumber('SVC', null, $generator->branchCodeFor($this->makati->slug));
+        $this->assertMatchesRegularExpression('/^TKT-' . preg_quote(strtoupper($this->makati->code), '/') . '-\d{4,}$/', $withBranch);
 
         $noCode = $generator->generateNextTicketNumber('SVC', null, null);
-        $this->assertMatchesRegularExpression('/^TKT-SVC-\d{4,}$/', $noCode);
+        $this->assertMatchesRegularExpression('/^TKT-\d{4,}$/', $noCode);
 
         $this->numberFormat['includeBranchCode'] = false;
         Cache::forget('ticket:config:number_format');
         $off = $generator->generateNextTicketNumber('SVC', null, $generator->branchCodeFor($this->makati->slug));
-        $this->assertMatchesRegularExpression('/^TKT-SVC-\d{4,}$/', $off);
+        $this->assertMatchesRegularExpression('/^TKT-\d{4,}$/', $off);
     }
 
     public function test_internal_ticket_number_uses_the_requesters_resolved_branch(): void
     {
-        $this->numberFormat = ['prefix' => 'TKT', 'includeBranchCode' => true, 'includeDeptCode' => false, 'dateSegment' => 'none', 'digitLength' => 4];
+        $this->numberFormat = ['prefix' => 'TKT', 'includeBranchCode' => true, 'dateSegment' => 'none', 'digitLength' => 4];
         Cache::forget('ticket:config:number_format');
         $everyone = $this->category("Number Branch {$this->uid}");
 

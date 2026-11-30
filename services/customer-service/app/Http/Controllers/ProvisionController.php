@@ -92,7 +92,8 @@ class ProvisionController extends Controller
                 'failed_login_count' => 0,
                 'locked_until'       => null,
                 'last_login_at'      => null,
-                'password_change_at' => now(), // OTP first-login flow is disabled; stamp it immediately
+                // Left null so the first sign-in with the temporary password forces an OTP-verified password change.
+                'password_change_at' => null,
             ]);
 
             DB::commit();
@@ -119,18 +120,25 @@ class ProvisionController extends Controller
             ], 201);
         }
 
-        // Send Email notification
-        try {
-            // Spec 0040: configuration-service (Brevo API) first, Brevo SMTP relay as backup.
-            app(ConfigServiceMailer::class)->send(
-                $client->email,
-                new CustomerProvisionedMail($client, $temporaryPassword),
-                null,
-                ConfigServiceMailer::CATEGORY_SECURITY
-            );
-        } catch (\Throwable $e) {
-            Log::error('Failed to send provision email: ' . $e->getMessage());
-        }
+        // Send Email notification after the response is flushed. Delivery tries configuration-service
+        // (Brevo API) first and falls back to the SMTP relay, which can take several seconds; doing
+        // it inline made the caller wait on the mail provider and could push the caller past its
+        // own HTTP timeout after the account was already committed. Under php-fpm this runs after
+        // fastcgi_finish_request, in the same process, so no queue worker is needed.
+        $recipient = $client->email;
+        $mailable = new CustomerProvisionedMail($client, $temporaryPassword);
+        dispatch(function () use ($recipient, $mailable) {
+            try {
+                app(ConfigServiceMailer::class)->send(
+                    $recipient,
+                    $mailable,
+                    null,
+                    ConfigServiceMailer::CATEGORY_SECURITY
+                );
+            } catch (\Throwable $e) {
+                Log::error('Failed to send provision email: ' . $e->getMessage());
+            }
+        })->afterResponse();
 
         return response()->json([
             'id'      => $client->id,

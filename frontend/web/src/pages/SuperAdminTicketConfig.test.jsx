@@ -55,6 +55,9 @@ vi.mock('react-router-dom', () => ({
 // Mock ticketService
 vi.mock('@/services/ticketService', () => ({
   getSuperAdminConfig: vi.fn(() => Promise.resolve({ equipment: [], categories: [], priorities: [] })),
+  createSuperAdminEquipment: vi.fn(() => Promise.resolve({ id: 5 })),
+  updateSuperAdminEquipment: vi.fn(() => Promise.resolve({})),
+  deleteSuperAdminEquipment: vi.fn(() => Promise.resolve({})),
   createSuperAdminPriority: vi.fn(() => Promise.resolve({ id: 5 })),
   updateSuperAdminPriority: vi.fn(() => Promise.resolve({})),
   deleteSuperAdminPriority: vi.fn(() => Promise.resolve({})),
@@ -688,5 +691,56 @@ describe('SuperAdminTicketConfig - Priority Levels color picker', () => {
     fireEvent.click(editItem);
     expect(await screen.findByText('Edit Priority')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Critical')).toBeInTheDocument();
+  });
+});
+
+describe('SuperAdminTicketConfig - Equipment Categories ordering and highlight', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const router = await import('react-router-dom');
+    router.useParams.mockReturnValue({ subtab: 'equipment' });
+    router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/equipment' });
+    ticketService.getDepartments.mockResolvedValue({ departments: [] });
+    ticketService.getSuperAdminConfig
+      .mockResolvedValueOnce({
+        equipment: [
+          { id: 1, name: 'Imaging Equipment' },
+          { id: 2, name: 'Patient Monitoring' },
+        ],
+        ticket_categories: [],
+        priorities: [],
+      })
+      .mockResolvedValue({
+        equipment: [
+          { id: 1, name: 'Imaging Equipment' },
+          { id: 2, name: 'Patient Monitoring' },
+          { id: 5, name: 'Alpha Analyzer' },
+        ],
+        ticket_categories: [],
+        priorities: [],
+      });
+    ticketService.getSLARules.mockResolvedValue({ sla_rules: [] });
+    ticketService.createSuperAdminEquipment.mockResolvedValue({ id: 5, message: 'Equipment category created successfully.' });
+    configurationService.getMessagingConfiguration.mockResolvedValue({});
+  });
+
+  it('places newly created equipment category at the bottom and highlights it for a few seconds', async () => {
+    render(<SuperAdminTicketConfig />);
+
+    expect(await screen.findByText('Imaging Equipment')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Add Category/i }));
+
+    const input = screen.getByPlaceholderText(/Enter category name/i);
+    fireEvent.change(input, { target: { value: 'Alpha Analyzer' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(ticketService.createSuperAdminEquipment).toHaveBeenCalledWith({ name: 'Alpha Analyzer' });
+    });
+
+    const newRow = (await screen.findByText('Alpha Analyzer')).closest('tr');
+    const allRows = Array.from(document.querySelectorAll('tbody tr'));
+    expect(allRows[allRows.length - 1]).toBe(newRow);
+    expect(newRow).toHaveAttribute('aria-current', 'true');
   });
 });

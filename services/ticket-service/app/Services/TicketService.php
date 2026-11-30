@@ -108,6 +108,7 @@ class TicketService
             ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
             ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
+            ->leftJoin('machine_categories as mc', 'mc.category_ID', '=', 'm.category_ID')
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->leftJoin('employees as e', 'e.emp_id', '=', 't.assigned_to')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
@@ -128,6 +129,7 @@ class TicketService
                 'req.email as requester_employee_email',
                 'm.machine_name',
                 'm.serial_number',
+                'mc.category_name as equipment_type',
                 't.equipment_name',
                 'tt.type_name as ticket_type',
                 't.sla_rule_id',
@@ -186,6 +188,9 @@ class TicketService
                 ? $row->machine_name . ' - ' . $row->serial_number
                 : ($row->equipment_name ?: 'Not specified'),
             'equipment_name' => $row->equipment_name ?? null,
+            'equipment_type' => $row->equipment_type ?: ($row->category_name ? ($row->category_name . ' Equipment') : 'Medical Equipment'),
+            'equipmentType' => $row->equipment_type ?: ($row->category_name ? ($row->category_name . ' Equipment') : 'Medical Equipment'),
+            'equipment_category' => $row->equipment_type ?: ($row->category_name ? ($row->category_name . ' Equipment') : 'Medical Equipment'),
             'sla' => $this->slaLabel($createdAtObj),
             'date' => $createdAtObj ? $createdAtObj->format('m/d/Y') : now()->format('m/d/Y'),
             'assigned' => $assignedIds,
@@ -309,12 +314,8 @@ class TicketService
         );
         app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
 
-        // Spec 0043 (AC-7): the department segment is the department's own code.
-        $deptCodeParam = $departmentId
-            ? (DB::table('departments')->where('id', $departmentId)->value('code') ?: null)
-            : null;
         $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
-            $deptCodeParam,
+            null,
             null,
             $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
         );
@@ -586,12 +587,8 @@ class TicketService
         );
         app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
 
-        // Spec 0043 (AC-7): use the requester department's own code.
-        $deptCodeParam = !empty($user->department)
-            ? (DB::table('departments')->whereRaw('LOWER(name) = ?', [strtolower(trim((string) $user->department))])->value('code') ?: null)
-            : null;
         $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
-            $deptCodeParam,
+            null,
             null,
             $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
         );
@@ -824,12 +821,15 @@ class TicketService
             ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
             ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
+            ->leftJoin('branches as br', 'br.slug', '=', 't.branch_id')
             ->select(
                 't.ticket_ID',
                 't.ticket_number',
                 't.title',
                 't.description',
                 't.problem_category_ID',
+                't.branch_id',
+                'br.name as branch_name',
                 't.machine_ID',
                 DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                 'ts.status_name',
@@ -839,6 +839,7 @@ class TicketService
                 't.updated_at',
                 'm.machine_name',
                 'm.serial_number',
+                'mc.category_name as equipment_type',
                 't.equipment_name',
                 'm.model as machine_model',
                 'm.brand as machine_brand',
@@ -1484,6 +1485,9 @@ class TicketService
             'description' => $ticket->description,
             'category' => $ticket->category_name,
             'problem_category_ID' => $ticket->problem_category_ID,
+            // Branch slug and display name: staff screens limit branch scoped categories to this branch.
+            'branch_id' => $ticket->branch_id,
+            'branch_name' => $ticket->branch_name,
             'machine_ID' => $ticket->machine_ID,
             'machine_name' => $ticket->machine_name,
             'serial_number' => $ticket->serial_number,
@@ -2503,6 +2507,23 @@ class TicketService
             return ['status' => 403, 'data' => ['message' => 'You do not have permission to discard this ticket.']];
         }
 
+        // A customer may discard only a ticket that was never delegated to an employee. The state
+        // check above alone is not enough: a ticket returned to CS is In Progress (CS-owned) again
+        // but has already been worked on by an employee.
+        if ($user instanceof \App\Models\Client) {
+            $delegated = !empty($ticket->assigned_to)
+                || DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->exists();
+            if ($delegated) {
+                return [
+                    'status' => 422,
+                    'data' => [
+                        'message' => 'This ticket has already been delegated to an employee and can no longer be discarded. Please contact Customer Service.',
+                        'code' => 'TICKET_ALREADY_DELEGATED',
+                    ],
+                ];
+            }
+        }
+
         $context = $reason !== '' ? ['reason' => $reason] : [];
         return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, $context, $user);
     }
@@ -3323,6 +3344,12 @@ class TicketService
      */
     public function cancelTicket(int $ticketId, $user): array
     {
+        // Customers go through the discard path so the same-hospital and never-delegated
+        // checks apply on this endpoint too.
+        if ($user instanceof \App\Models\Client) {
+            return $this->destroyTicket($ticketId, $user);
+        }
+
         return $this->stateMachine->applyTransition($ticketId, 'cancel', [], $user);
     }
 

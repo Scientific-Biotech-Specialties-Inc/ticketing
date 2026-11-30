@@ -28,6 +28,7 @@ vi.mock('@/utils/reportExportUtils', async (importOriginal) => {
     ...actual,
     exportSuperAdminDashboardPdf: vi.fn(),
     exportAnalyticsToExcel: vi.fn(),
+    exportAnalyticsToCsv: vi.fn(),
   };
 });
 
@@ -60,12 +61,12 @@ describe('SuperAdminDashboard export menu', () => {
 
   const renderPage = () => render(<MemoryRouter initialEntries={['/superadmin/dashboard']}><SuperAdminDashboard /></MemoryRouter>);
 
-  it('offers only PDF and Excel', async () => {
+  it('offers PDF, Excel and CSV', async () => {
     renderPage();
     const pdf = await screen.findByText('Export as PDF');
     expect(pdf).toBeInTheDocument();
     expect(screen.getByText('Export as Excel (.xlsx)')).toBeInTheDocument();
-    expect(screen.queryByText(/Export as CSV/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Export as CSV (.csv)')).toBeInTheDocument();
     expect(screen.queryByText(/Print View/i)).not.toBeInTheDocument();
   });
 
@@ -91,6 +92,20 @@ describe('SuperAdminDashboard export menu', () => {
     renderPage();
     fireEvent.click(await screen.findByText('Export as Excel (.xlsx)'));
 
-    expect(exportUtils.exportAnalyticsToExcel).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('All Branches'));
+    expect(exportUtils.exportAnalyticsToExcel).toHaveBeenCalledWith(
+      expect.objectContaining({ totalTickets: 3 }),
+      expect.objectContaining({ branchName: 'All Branches', period: expect.any(String) })
+    );
+  });
+
+  it('exports CSV with the same data and scope as Excel', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByText('Export as CSV (.csv)'));
+
+    expect(exportUtils.exportAnalyticsToCsv).toHaveBeenCalledWith(
+      expect.objectContaining({ totalTickets: 3 }),
+      expect.objectContaining({ branchName: 'All Branches' })
+    );
+    expect(exportUtils.exportAnalyticsToExcel).not.toHaveBeenCalled();
   });
 });

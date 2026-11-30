@@ -330,7 +330,7 @@ export default function CSAssigned() {
         const numericId = Number(String(focusId).replace(/\D/g, ''));
         window.history.replaceState({}, document.title);
         if (numericId) {
-          getTicketDetails(numericId)
+          getTicketDetails(numericId, { forceRefresh: true })
             .then((details) => {
               if (details) handleRowAction({ ...details, ticket_ID: details.ticket_ID ?? numericId });
             })
@@ -438,7 +438,7 @@ export default function CSAssigned() {
       // Instantly open the modal with existing ticket data from list so user never experiences latency
       setModal({ mode: 'summary', ticket: t, isLoadingDetails: true });
       const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
-      getTicketDetails(ticketId)
+      getTicketDetails(ticketId, { forceRefresh: true })
         .then((details) => {
           setModal((prev) => {
             if (!prev || prev.mode !== 'summary') return prev;

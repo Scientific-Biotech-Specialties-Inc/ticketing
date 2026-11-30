@@ -600,6 +600,15 @@
                 ? $user->password_change_at === null
                 : optional($user->credential)->password_change_at === null;
 
+            // Customers replacing their temporary password must prove email ownership with the
+            // first-login OTP; staff passwords are owned by the SSO auth module, so no OTP is sent to them.
+            if ($isFirstLogin && !$user instanceof Employee && empty($otp)) {
+                return [
+                    'success' => false,
+                    'message' => 'Please verify the code sent to your email before setting a new password.',
+                ];
+            }
+
             // TS009: Verify OTP on first login if code is provided
             if ($isFirstLogin && !empty($otp)) {
                 $verifyResult = $this->verifyPasswordResetOtp($user->email, $otp);

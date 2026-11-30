@@ -325,21 +325,19 @@ export const SUBTAB_METADATA = {
 export const TS094_DEFAULT_FORMAT = {
   prefix: 'TKT',
   includeBranchCode: false,
-  includeDeptCode: false,
   dateSegment: 'none',
   digitLength: 4,
 };
 
 /**
- * The stored number format with only the saved settings. The branch and department segments are
- * toggles: their values come from each ticket (branches.code, departments.code), never typed here.
+ * The stored number format with only the saved settings. The branch segment is a
+ * toggle: its value comes from each ticket's branch (branches.code), never typed here.
  */
 export const normalizeNumberFormat = (val, fallback = TS094_DEFAULT_FORMAT) => {
   const src = val && typeof val === 'object' ? val : {};
   return {
     prefix: String(src.prefix || fallback.prefix || 'TKT').toUpperCase(),
     includeBranchCode: Boolean(src.includeBranchCode ?? fallback.includeBranchCode ?? false),
-    includeDeptCode: Boolean(src.includeDeptCode ?? fallback.includeDeptCode ?? false),
     dateSegment: String(src.dateSegment || fallback.dateSegment || 'none'),
     digitLength: Number(src.digitLength || fallback.digitLength || 4),
   };
@@ -533,6 +531,51 @@ export const STATE_MACHINE_TRANSITION_STATES = [
   { id: 'sm-reopened', name: 'Reopened', order: 10, bgColor: '#CCFBF1', textColor: '#0F766E', isSystem: true, description: 'Ticket reopened by the customer within the window; routes automatically to CS.' },
   { id: 'sm-cancelled', name: 'Cancelled', order: 11, bgColor: '#F3F4F6', textColor: '#4B5563', isSystem: true, description: 'Ticket discarded or cancelled before assignment.' },
 ];
+
+// Mirrors TicketStateMachine::TARGET_ALLOWED_SOURCES on the backend: these targets only make sense
+// from the listed states. Other sources show "—" in the matrix and cannot be enabled.
+export const TRANSITION_TARGET_ALLOWED_SOURCES = {
+  // Initial state only: nothing moves a ticket back to Open.
+  Open: [],
+  // Needs a finished ticket.
+  Reopened: ['Closed', 'Resolved'],
+  // Needs an employee already on the ticket.
+  Reassigned: ['Assigned', 'In Progress (Employee-owned)', 'Escalated'],
+  // Needs someone to have worked the ticket.
+  Resolved: ['In Progress (CS-owned)', 'In Progress (Employee-owned)', 'Escalated'],
+  // Resume returns to the held state, so holding from anywhere else would orphan the ticket.
+  'On Hold/Pending': ['In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
+  // Only active work can be escalated.
+  Escalated: ['Open', 'In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
+  // Discard only before any employee is delegated (still with CS).
+  Cancelled: ['Open', 'In Progress (CS-owned)'],
+};
+
+// Mirrors TicketStateMachine::SOURCE_ALLOWED_TARGETS: a Closed ticket only moves on by reopening,
+// which is the path that enforces the reopen window.
+export const TRANSITION_SOURCE_ALLOWED_TARGETS = {
+  Closed: ['Reopened'],
+};
+
+/** False when the target can never follow the source in the backend workflow. */
+export function isTransitionPossible(sourceStatus, targetStatus) {
+  const targets = TRANSITION_SOURCE_ALLOWED_TARGETS[sourceStatus];
+  if (targets && !targets.includes(targetStatus)) return false;
+  const sources = TRANSITION_TARGET_ALLOWED_SOURCES[targetStatus];
+  return !sources || sources.includes(sourceStatus);
+}
+
+/** Why a transition is impossible, for the matrix tooltip. */
+export function impossibleTransitionReason(sourceStatus, targetStatus) {
+  const targets = TRANSITION_SOURCE_ALLOWED_TARGETS[sourceStatus];
+  if (targets && !targets.includes(targetStatus)) {
+    return `${sourceStatus} can only move to ${targets.join(', ')}.`;
+  }
+  const sources = TRANSITION_TARGET_ALLOWED_SOURCES[targetStatus] || [];
+  return sources.length === 0
+    ? `${targetStatus} is the starting state; no status can move back to it.`
+    : `${targetStatus} is only reachable from ${sources.join(', ')}.`;
+}
 
 // Mirrors TicketStateMachine::DEFAULT_TRANSITIONS on the backend.
 export const DEFAULT_STATE_MACHINE_TRANSITION_RULES = {
@@ -1404,6 +1447,31 @@ export default function SuperAdminTicketConfig() {
   const [ticketCategoryError, setTicketCategoryError] = useState('');
   const [editColor, setEditColor] = useState(SOLID_PRIORITY_COLOR_OPTIONS[0].value);
   const [customHexInput, setCustomHexInput] = useState(SOLID_PRIORITY_COLOR_OPTIONS[0].value);
+  const [highlightedEquipmentId, setHighlightedEquipmentId] = useState(null);
+  const equipmentHighlightTimerRef = useRef(null);
+  const equipmentHighlightScrolledRef = useRef(false);
+
+  const flashEquipmentHighlight = useCallback((equipmentId) => {
+    const numericId = Number(equipmentId);
+    if (!numericId) return;
+    clearTimeout(equipmentHighlightTimerRef.current);
+    equipmentHighlightScrolledRef.current = false;
+    setHighlightedEquipmentId(numericId);
+    equipmentHighlightTimerRef.current = setTimeout(() => {
+      setHighlightedEquipmentId(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => () => clearTimeout(equipmentHighlightTimerRef.current), []);
+
+  useEffect(() => {
+    if (!highlightedEquipmentId || equipmentHighlightScrolledRef.current) return;
+    const row = document.querySelector(`[data-equipment-row="${highlightedEquipmentId}"]`);
+    if (row) {
+      equipmentHighlightScrolledRef.current = true;
+      row.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [highlightedEquipmentId, items.equipment]);
 
   // SLA Selected Department for detailed rule view (null = Department List view)
   const [selectedDeptId, setSelectedDeptId] = useState(null);
@@ -2027,9 +2095,10 @@ export default function SuperAdminTicketConfig() {
           { sla_ID: 2, sla_name: 'Critical SLA', response_time_minutes: 30, resolution_time_minutes: 240 },
         ];
 
+      const sortByIdAsc = (rows) => [...(rows || [])].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0));
       setItems({
         ticketCategories: configData.ticket_categories || [],
-        equipment: configData.equipment || [],
+        equipment: sortByIdAsc(configData.equipment),
         priorities: configData.priorities || [],
         slaRules: rules,
         departments: depts,
@@ -2370,31 +2439,50 @@ export default function SuperAdminTicketConfig() {
 
   const handleSaveItem = async () => {
     if (!editName.trim()) return;
+    const trimmedName = editName.trim();
     try {
+      let createdEquipmentId = null;
       if (tab === TAB_EQUIPMENT) {
         const isNew = editingItem.id === null;
         if (isNew) {
-          await createSuperAdminEquipment({ name: editName.trim() });
+          const res = await createSuperAdminEquipment({ name: trimmedName });
+          createdEquipmentId = res?.id ?? res?.category?.id ?? null;
         } else {
-          await updateSuperAdminEquipment(editingItem.id, { name: editName.trim() });
+          await updateSuperAdminEquipment(editingItem.id, { name: trimmedName });
         }
         showSuccess('Saved', 'Equipment category has been saved.');
       } else {
         if (editingItem.id === null) {
-          await createSuperAdminPriority({ name: editName.trim(), color: editColor });
+          await createSuperAdminPriority({ name: trimmedName, color: editColor });
         } else {
-          await updateSuperAdminPriority(editingItem.id, { name: editName.trim(), color: editColor });
+          await updateSuperAdminPriority(editingItem.id, { name: trimmedName, color: editColor });
         }
         showSuccess('Saved', 'Priority has been saved.');
       }
       setEditingItem(null);
+      if (createdEquipmentId != null) {
+        setItems((prev) => {
+          const existing = prev.equipment || [];
+          const alreadyListed = existing.some((item) => Number(item.id) === Number(createdEquipmentId));
+          const next = alreadyListed
+            ? existing
+            : [...existing, { id: createdEquipmentId, name: trimmedName }];
+          return {
+            ...prev,
+            equipment: [...next].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0)),
+          };
+        });
+        flashEquipmentHighlight(createdEquipmentId);
+      }
       try {
         const fresh = await getSuperAdminConfig();
         if (fresh) {
           setItems((prev) => ({
             ...prev,
             ticketCategories: fresh.ticket_categories || prev.ticketCategories,
-            equipment: fresh.equipment || prev.equipment,
+            equipment: fresh.equipment
+              ? [...fresh.equipment].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0))
+              : prev.equipment,
             priorities: fresh.priorities || prev.priorities,
           }));
         }
@@ -2631,6 +2719,7 @@ export default function SuperAdminTicketConfig() {
   // from the On Hold row (whose allowed list holds only custom keys). Custom rows are read only.
   const isTransitionCellEditable = (sourceStatus, rule, targetStatus) => {
     if (isCustomStatusKey(sourceStatus)) return false;
+    if (!isTransitionPossible(sourceStatus, targetStatus)) return false;
     if (!rule || rule.type === 'terminal' || rule.type === 'fixed') return false;
     if (rule.type === 'contextual') return isCustomStatusKey(targetStatus);
     return true;
@@ -3596,28 +3685,20 @@ export default function SuperAdminTicketConfig() {
     return String(1).padStart(padLen, '0');
   }, [numberFormatConfig.digitLength]);
 
-  // Preview only samples: never saved, they only render the preview segments.
+  // Preview only sample: never saved, it only renders the preview branch segment.
   const [sampleBranchCode, setSampleBranchCode] = useState('');
-  const [sampleDeptCode, setSampleDeptCode] = useState('');
   const sampleBranchOptions = useMemo(
     () => configBranches.filter((b) => b.code).map((b) => ({ value: String(b.code).toUpperCase(), label: `${b.name} (${String(b.code).toUpperCase()})` })),
     [configBranches]
   );
-  const sampleDeptOptions = useMemo(
-    () => (items.departments || []).filter((d) => d.code).map((d) => ({ value: String(d.code).toUpperCase(), label: `${d.name} (${String(d.code).toUpperCase()})` })),
-    [items.departments]
-  );
   const previewBranchCode = numberFormatConfig.includeBranchCode
     ? (sampleBranchCode || sampleBranchOptions[0]?.value || 'BRANCH')
-    : null;
-  const previewDeptCode = numberFormatConfig.includeDeptCode
-    ? (sampleDeptCode || sampleDeptOptions[0]?.value || 'DEPT')
     : null;
 
   const livePreviewTicketNumber = useMemo(() => {
     const p = (numberFormatConfig.prefix || '').trim().toUpperCase() || 'TKT';
-    return [p, previewBranchCode, previewDeptCode, livePreviewDatePart, livePreviewSeqPart].filter(Boolean).join('-');
-  }, [numberFormatConfig.prefix, previewBranchCode, previewDeptCode, livePreviewDatePart, livePreviewSeqPart]);
+    return [p, previewBranchCode, livePreviewDatePart, livePreviewSeqPart].filter(Boolean).join('-');
+  }, [numberFormatConfig.prefix, previewBranchCode, livePreviewDatePart, livePreviewSeqPart]);
 
   const validateNumberFormat = (config) => {
     const errors = {};
@@ -3654,12 +3735,6 @@ export default function SuperAdminTicketConfig() {
         return next;
       });
     }
-  };
-
-  const handleIncludeDeptCodeChange = (checked) => {
-    numberFormatDraftDirtyRef.current = true;
-    setNumberFormatDraftDirty(true);
-    setNumberFormatConfig((prev) => ({ ...prev, includeDeptCode: checked }));
   };
 
   const handleIncludeBranchCodeChange = (checked) => {
@@ -3706,7 +3781,6 @@ export default function SuperAdminTicketConfig() {
         const normalized = {
           prefix: (numberFormatConfig.prefix || 'TKT').trim().toUpperCase(),
           includeBranchCode: Boolean(numberFormatConfig.includeBranchCode),
-          includeDeptCode: Boolean(numberFormatConfig.includeDeptCode),
           dateSegment: numberFormatConfig.dateSegment,
           digitLength: parseInt(String(numberFormatConfig.digitLength).trim(), 10),
         };
@@ -5633,7 +5707,9 @@ export default function SuperAdminTicketConfig() {
                 }
 
                 // Dynamically list all other workflow statuses sorted by sequence order
-                const otherStatuses = transitionStatuses.filter((s) => s.name !== selectedTransitionStatus);
+                const otherStatuses = transitionStatuses.filter(
+                  (s) => s.name !== selectedTransitionStatus && isTransitionPossible(selectedTransitionStatus, s.name)
+                );
 
                 if (otherStatuses.length === 0) {
                   return (
@@ -5856,6 +5932,19 @@ export default function SuperAdminTicketConfig() {
                             return (
                               <td key={colStatus.name} className="p-2.5 text-center bg-gray-50/40">
                                 <span className="text-gray-300 font-bold select-none">—</span>
+                              </td>
+                            );
+                          }
+
+                          if (!isTransitionPossible(rowStatus.name, colStatus.name)) {
+                            return (
+                              <td
+                                key={colStatus.name}
+                                className="p-2.5 text-center bg-gray-50/40"
+                                title={`${rowStatus.label || rowStatus.name} → ${colStatus.label || colStatus.name}: not possible. ${impossibleTransitionReason(rowStatus.name, colStatus.name)}`}
+                                data-testid={`matrix-impossible-${rowStatus.name}-${colStatus.name}`}
+                              >
+                                <span className="text-gray-300 font-bold select-none" aria-label="Not possible">—</span>
                               </td>
                             );
                           }
@@ -8875,11 +8964,6 @@ export default function SuperAdminTicketConfig() {
                     <span className="text-slate-400 font-sans text-[10px]">Branch:</span> {previewBranchCode}
                   </span>
                 )}
-                {previewDeptCode && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-amber-300 font-mono">
-                    <span className="text-slate-400 font-sans text-[10px]">Dept:</span> {previewDeptCode}
-                  </span>
-                )}
                 {numberFormatConfig.dateSegment !== 'none' && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-sky-300 font-mono">
                     <span className="text-slate-400 font-sans text-[10px]">Date:</span> {livePreviewDatePart}
@@ -8894,13 +8978,13 @@ export default function SuperAdminTicketConfig() {
 
           {/* Format Builder Form Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-            {/* Card 1: Prefix & Department Code */}
+            {/* Card 1: Prefix & Branch Code */}
             <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-xs flex flex-col justify-between space-y-6">
               <div>
                 <div className="pb-3 border-b border-gray-100 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Tag size={16} className="text-[#252578]" />
-                    <h3 className="text-base font-bold text-gray-900">Prefix, Branch & Department</h3>
+                    <h3 className="text-base font-bold text-gray-900">Prefix & Branch</h3>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200">
                     Segment 1 & 2
@@ -8967,42 +9051,11 @@ export default function SuperAdminTicketConfig() {
                     </select>
                   </div>
 
-                  {/* Field 3: Department code segment (filled from the ticket's department) */}
-                  <div className="pt-4 border-t border-gray-100 flex flex-col gap-2">
-                    <div className="flex items-start gap-2">
-                      <input
-                        id="include-dept-checkbox"
-                        type="checkbox"
-                        checked={Boolean(numberFormatConfig.includeDeptCode)}
-                        onChange={(e) => handleIncludeDeptCodeChange(e.target.checked)}
-                        className="mt-1 h-4 w-4 rounded border-gray-300 text-[#252578] focus:ring-[#2E85D8] cursor-pointer"
-                      />
-                      <label htmlFor="include-dept-checkbox" className="text-xs font-bold text-gray-900 cursor-pointer select-none">
-                        Include department code
-                        <span className="block text-[11px] font-normal text-gray-500 mt-1">
-                          Filled in automatically from the ticket's department. Left out when the ticket has no department yet.
-                        </span>
-                      </label>
-                    </div>
-                    <label htmlFor="sample-dept-select" className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
-                      Sample department <span className="font-normal normal-case text-gray-400">(preview only, not saved)</span>
-                    </label>
-                    <select
-                      id="sample-dept-select"
-                      value={sampleDeptCode}
-                      onChange={(e) => setSampleDeptCode(e.target.value)}
-                      disabled={!numberFormatConfig.includeDeptCode}
-                      className="w-full rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-[#2E85D8] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {sampleDeptOptions.length === 0 && <option value="">No departments with a code</option>}
-                      {sampleDeptOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
-                  </div>
                 </div>
               </div>
 
               <div className="pt-3 border-t border-gray-100 text-xs text-gray-400">
-                Format: PREFIX, then the branch code and department code when turned on, then the date and the sequence.
+                Format: PREFIX, then the branch code when turned on, then the date and the sequence.
               </div>
             </div>
 
@@ -9103,12 +9156,12 @@ export default function SuperAdminTicketConfig() {
                 </span>
               </div>
               <div className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs">
-                <span className="text-xs text-gray-500 block">Code Segments</span>
+                <span className="text-xs text-gray-500 block">Branch Segment</span>
                 <span className="mt-1 inline-flex items-center gap-1.5 font-bold text-gray-900 font-mono">
-                  {numberFormatConfig.includeBranchCode || numberFormatConfig.includeDeptCode ? (
+                  {numberFormatConfig.includeBranchCode ? (
                     <>
                       <CheckCircle2 size={13} className="text-amber-600" />
-                      {[numberFormatConfig.includeBranchCode && 'Branch', numberFormatConfig.includeDeptCode && 'Department'].filter(Boolean).join(' + ')}
+                      Branch
                     </>
                   ) : (
                     <span className="text-gray-400 font-sans text-xs font-semibold">Excluded</span>
@@ -10604,8 +10657,22 @@ export default function SuperAdminTicketConfig() {
                     </td>
                   </tr>
                 )}
-                {filtered.map((item) => (
-                  <tr key={item.id} className="hover:bg-gray-50/60 transition-colors">
+                {filtered.map((item) => {
+                  const isEquipmentHighlighted =
+                    tab === TAB_EQUIPMENT &&
+                    highlightedEquipmentId != null &&
+                    Number(item.id) === Number(highlightedEquipmentId);
+                  return (
+                  <tr
+                    key={item.id}
+                    data-equipment-row={tab === TAB_EQUIPMENT ? item.id : undefined}
+                    aria-current={isEquipmentHighlighted ? 'true' : undefined}
+                    className={`transition-colors duration-700 ${
+                      isEquipmentHighlighted
+                        ? 'bg-accent/10 shadow-[inset_4px_0_0_0_#2E85D8]'
+                        : 'hover:bg-gray-50/60'
+                    }`}
+                  >
                     <td className="px-3 py-2.5 text-xs font-semibold text-[#252578]">{item.id}</td>
                     <td className="px-3 py-2.5 text-xs text-dark-slate font-medium">
                       {tab === TAB_PRIORITY && (
@@ -10680,7 +10747,8 @@ export default function SuperAdminTicketConfig() {
                       </DropdownMenu>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -480,6 +480,13 @@ class ManualCustomerItemsTest extends TestCase
         $counted = DB::table('machines as m')->whereIn('m.machine_ID', [$manual, $seed])
             ->whereRaw('NOT ' . CustomerAssetService::seededSoftwareSql('m'))->pluck('m.machine_ID')->all();
         $this->assertSame([$manual], array_map('intval', $counted));
+
+        $listed = collect($this->asSuper()->getJson('/api/superadmin/customers?per_page=100')->assertOk()->json('data'))
+            ->pluck('machine_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $this->assertContains($manual, $listed);
+        $this->assertNotContains($seed, $listed);
     }
 
     // ── access ───────────────────────────────────────────────────────────────

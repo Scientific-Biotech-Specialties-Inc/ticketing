@@ -25,7 +25,6 @@ class TicketConfigurationController extends Controller
         'number_format' => [
             'prefix' => 'TKT',
             'includeBranchCode' => false,
-            'includeDeptCode' => false,
             'dateSegment' => 'none',
             'digitLength' => 4,
         ],
@@ -951,7 +950,6 @@ class TicketConfigurationController extends Controller
                 $validator = Validator::make($payload, [
                     'prefix' => ['required', 'string', 'max:16', 'regex:/^[A-Za-z0-9_-]{1,16}$/'],
                     'includeBranchCode' => 'sometimes|boolean',
-                    'includeDeptCode' => 'sometimes|boolean',
                     'dateSegment' => 'required|string|in:none,YYYY,YYYYMM,YYYYMMDD',
                     'digitLength' => 'required|integer|min:3|max:8',
                 ], [
@@ -975,7 +973,6 @@ class TicketConfigurationController extends Controller
                 $value = [
                     'prefix' => strtoupper(trim($validated['prefix'])),
                     'includeBranchCode' => (bool) ($validated['includeBranchCode'] ?? false),
-                    'includeDeptCode' => (bool) ($validated['includeDeptCode'] ?? false),
                     'dateSegment' => $validated['dateSegment'],
                     'digitLength' => (int) $validated['digitLength'],
                 ];

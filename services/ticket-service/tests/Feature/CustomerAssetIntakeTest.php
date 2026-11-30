@@ -85,11 +85,20 @@ class CustomerAssetIntakeTest extends TestCase
         }
     }
 
-    private function seededSoftware(Client $client, string $code): int
+    private function software(Client $client, string $name = 'Laboratory Information System'): int
     {
-        app(CustomerAssetService::class)->seedMissing($client->id);
-
-        return (int) DB::table('machines')->where('serial_number', CustomerAssetService::seedSerial($client->id, $code))->value('machine_ID');
+        return DB::table('machines')->insertGetId([
+            'category_ID' => app(CustomerAssetService::class)->softwareMachineCategoryId(),
+            'client_ID' => $client->id,
+            'branch_id' => 'sbsi-makati-branch',
+            'asset_type' => 'software',
+            'source' => 'manual',
+            'machine_name' => $name,
+            'serial_number' => 'SW-' . $client->id . '-' . strtoupper(substr(uniqid(), -8)),
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
     }
 
     private function create(Client $client, array $payload)
@@ -100,34 +109,50 @@ class CustomerAssetIntakeTest extends TestCase
         ], $payload));
     }
 
-    public function test_form_options_list_only_the_customers_items_and_seed_software_once(): void
+    public function test_form_options_list_only_the_customers_items_and_exclude_hardcoded_seed_software(): void
     {
         $client = $this->client();
         $other = $this->client();
         $mine = $this->equipment($client);
         $theirs = $this->equipment($other);
+        $realSoftware = $this->software($client, 'Custom LIS');
+
+        // Any legacy seeded starter software on the customer must not appear in their picker.
+        DB::table('machines')->insert([
+            'category_ID' => app(CustomerAssetService::class)->softwareMachineCategoryId(),
+            'client_ID' => $client->id,
+            'branch_id' => 'sbsi-makati-branch',
+            'asset_type' => 'software',
+            'source' => 'seed',
+            'machine_name' => 'Hospital Information System (HIS)',
+            'serial_number' => CustomerAssetService::seedSerial($client->id, 'HIS'),
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         $first = $this->actingAs($client, 'api')->getJson('/api/ticket-form-options')->assertOk()->json('assets');
         $this->actingAs($client, 'api')->getJson('/api/ticket-form-options')->assertOk();
 
         $ids = array_column($first, 'machine_ID');
         $this->assertContains($mine, $ids);
+        $this->assertContains($realSoftware, $ids);
         $this->assertNotContains($theirs, $ids);
         $software = array_values(array_filter($first, fn ($a) => $a['asset_type'] === 'software'));
-        $this->assertCount(3, $software);
+        $this->assertCount(1, $software);
+        $this->assertSame('Custom LIS', $software[0]['name']);
         $this->assertNull($software[0]['serial_number'], 'Software never exposes its serial code');
-        $this->assertSame(3, DB::table('machines')->where('client_ID', $client->id)->where('asset_type', 'software')->count());
+        $this->assertSame(1, DB::table('machines')->where('client_ID', $client->id)->where('asset_type', 'software')->where('source', 'seed')->count());
     }
 
-    public function test_a_lost_software_category_is_recreated_so_the_customer_still_gets_software(): void
+    public function test_a_lost_software_category_is_recreated_when_explicitly_seeding(): void
     {
-        // A database reset once dropped this row; seeding then did nothing and the AI chat had no items to offer.
         DB::table('machine_categories')->where('category_name', 'Software')->update(['category_name' => 'Software (lost)']);
         $client = $this->client();
 
-        $assets = app(CustomerAssetService::class)->listFor($client->id);
+        $added = app(CustomerAssetService::class)->seedMissing($client->id);
 
-        $this->assertCount(3, array_filter($assets, fn ($a) => $a['asset_type'] === 'software'));
+        $this->assertCount(3, $added);
         $this->assertTrue(DB::table('machine_categories')->where('category_name', 'Software')->exists());
     }
 
@@ -137,7 +162,7 @@ class CustomerAssetIntakeTest extends TestCase
         config(['services.tickets.default_branch' => 'sbsi-makati-branch']);
         $client = $this->client();
 
-        app(CustomerAssetService::class)->listFor($client->id);
+        app(CustomerAssetService::class)->seedMissing($client->id);
 
         $branches = DB::table('machines')->where('client_ID', $client->id)->where('asset_type', 'software')->pluck('branch_id')->unique()->all();
         $this->assertSame(['sbsi-makati-branch'], array_values($branches));
@@ -158,7 +183,7 @@ class CustomerAssetIntakeTest extends TestCase
     public function test_software_ticket_keeps_its_software_item_and_gets_the_software_category(): void
     {
         $client = $this->client();
-        $lis = $this->seededSoftware($client, 'LIS');
+        $lis = $this->software($client);
 
         $this->create($client, ['machine_ID' => $lis])->assertSuccessful();
 
@@ -197,7 +222,7 @@ class CustomerAssetIntakeTest extends TestCase
     {
         $client = $this->client();
         $machine = $this->equipment($client);
-        $lis = $this->seededSoftware($client, 'LIS');
+        $lis = $this->software($client);
         $this->create($client, ['machine_ID' => $machine])->assertSuccessful();
         $ticketId = (int) DB::table('tickets')->where('created_by', $client->id)->latest('ticket_ID')->value('ticket_ID');
 

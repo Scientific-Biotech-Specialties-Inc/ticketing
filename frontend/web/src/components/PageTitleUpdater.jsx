@@ -106,11 +106,37 @@ export function resolveDocumentTitle(pathname) {
   return `${resolvePageTitle(pathname)} – SBSI`;
 }
 
+/**
+ * The route title and the unread notification count are set from different
+ * components (this one and the Header), so both are kept here and combined
+ * into the tab title whenever either changes.
+ */
+let baseDocumentTitle = typeof document !== 'undefined' ? document.title : '';
+let unreadBadgeCount = 0;
+
+/** Tab title with an unread prefix, e.g. "(3) My Tickets – SBSI". Counts above 99 show as "99+". */
+export function formatTitleWithBadge(title, count) {
+  const n = Number(count) || 0;
+  if (n <= 0) return title;
+  return `(${n > 99 ? '99+' : n}) ${title}`;
+}
+
+function applyDocumentTitle() {
+  document.title = formatTitleWithBadge(baseDocumentTitle, unreadBadgeCount);
+}
+
+/** Sets the unread notification count shown in the browser tab. Pass 0 to clear it. */
+export function setDocumentTitleBadge(count) {
+  unreadBadgeCount = Math.max(0, Number(count) || 0);
+  applyDocumentTitle();
+}
+
 export default function PageTitleUpdater() {
   const location = useLocation();
 
   useEffect(() => {
-    document.title = resolveDocumentTitle(location.pathname);
+    baseDocumentTitle = resolveDocumentTitle(location.pathname);
+    applyDocumentTitle();
   }, [location.pathname]);
 
   return null;

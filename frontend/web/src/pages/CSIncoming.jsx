@@ -463,7 +463,7 @@ export default function CSIncoming() {
       } else if (numericTarget) {
         // The list is paged on the server, so the ticket may be on another page.
         window.history.replaceState({}, document.title);
-        getTicketDetails(numericTarget)
+        getTicketDetails(numericTarget, { forceRefresh: true })
           .then((details) => {
             if (details) setModal({ mode: assignId ? 'assign' : 'summary', ticket: { ...details, ticket_ID: details.ticket_ID ?? numericTarget } });
           })
@@ -584,7 +584,7 @@ export default function CSIncoming() {
       setModalLoading(true);
       try {
         const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
-        const details = await getTicketDetails(ticketId);
+        const details = await getTicketDetails(ticketId, { forceRefresh: true });
         setModal({
           mode: 'assign',
           ticket: {
@@ -605,7 +605,7 @@ export default function CSIncoming() {
       setModalLoading(true);
       try {
         const ticketId = t.ticket_ID || Number(String(t.id).replace(/\D/g, ''));
-        const details = await getTicketDetails(ticketId);
+        const details = await getTicketDetails(ticketId, { forceRefresh: true });
         setModal({ mode: 'summary', ticket: details });
       } catch (err) {
         console.warn('Failed to load full ticket details, fallback to list item:', err);
@@ -702,7 +702,7 @@ export default function CSIncoming() {
       if (action === 'approve') {
         try {
           const numericId = Number(String(ticketId).replace(/\D/g, ''));
-          const details = await getTicketDetails(numericId);
+          const details = await getTicketDetails(numericId, { forceRefresh: true });
           if (details) {
             setModal({ mode: 'assign', ticket: { ...(ticket || {}), ...details, ticket_ID: details.ticket_ID ?? numericId } });
           }

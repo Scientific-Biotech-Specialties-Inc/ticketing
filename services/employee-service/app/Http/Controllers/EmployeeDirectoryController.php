@@ -211,10 +211,13 @@ class EmployeeDirectoryController extends Controller
                     $rules = $res->json('value') ?? $res->json();
                     if (is_array($rules)) {
                         $key = strtolower(trim($categoryName));
-                        return $rules[$key] ?? null;
+                        return $rules[$key] ?? '';
                     }
                 }
-                return null;
+                // Cache::remember never stores null, so "no rule" is cached as '' to avoid calling
+                // configuration-service on every eligibility request; '' falls through to the
+                // keyword rules below exactly like null did.
+                return '';
             });
             if ($configuredTrack && in_array(strtolower($configuredTrack), ['service', 'it', 'others'], true)) {
                 return strtolower($configuredTrack);
@@ -546,7 +549,10 @@ class EmployeeDirectoryController extends Controller
      */
     public function assignableEmployees(Request $request)
     {
-        self::autoSyncWithAuthModule();
+        // The roster sync calls the auth module over HTTP and upserts every staff row (about 2s);
+        // run it after the response so this request is not held up. This request uses the roster
+        // from the previous sync, which is refreshed at most every 60 seconds either way.
+        dispatch(fn () => self::autoSyncWithAuthModule())->afterResponse();
         $department = $request->query('department');
         $ticketId = $request->query('ticket_id');
         $track = $request->query('track');
@@ -614,7 +620,10 @@ class EmployeeDirectoryController extends Controller
      */
     public function eligibleEmployees(Request $request, int $ticketId)
     {
-        self::autoSyncWithAuthModule();
+        // The roster sync calls the auth module over HTTP and upserts every staff row (about 2s);
+        // run it after the response so this request is not held up. This request uses the roster
+        // from the previous sync, which is refreshed at most every 60 seconds either way.
+        dispatch(fn () => self::autoSyncWithAuthModule())->afterResponse();
         $ticket = null;
         if ($ticketId > 0) {
             $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();

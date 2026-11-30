@@ -56,13 +56,8 @@ class CreateTicketAction
         // A category scoped to other branches cannot be filed here (fails with a 422).
         app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
 
-        // Spec 0043 (AC-7): the department segment is the department's own code, read at creation.
-        // An unclassified ticket has no department, so the segment is left out.
-        $deptCodeParam = $departmentId
-            ? (DB::table('departments')->where('id', $departmentId)->value('code') ?: null)
-            : null;
         $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
-            $deptCodeParam,
+            null,
             null,
             $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
         );

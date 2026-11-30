@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import {
   exportAnalyticsToExcel,
+  exportAnalyticsToCsv,
   exportPredictiveToExcel,
+  exportPredictiveToCsv,
   exportAdminDashboardPdf,
   PDF_EXPORT_ERROR,
 } from '@/utils/reportExportUtils';
@@ -300,20 +302,28 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
     }
   };
 
-  const handleExportExcel = () => {
+  // Excel and CSV share one dataset builder, so both files hold the same rows for the active tab.
+  const runTabularExport = (format) => {
+    const branchName = selectedBranch?.name || (isSuperAdmin ? 'All Branches' : 'Main Branch');
     if (activeTab === 'predictive') {
-      exportPredictiveToExcel(analyticsData?.predictive, selectedPreset);
-    } else {
-      exportAnalyticsToExcel(dashboardData || analyticsData, {
-        activeTab,
-        period: selectedPreset,
-        dateFrom: globalDateFrom,
-        dateTo: globalDateTo,
-        branchName: selectedBranch?.name || 'Main Branch',
-        analyticsData,
-      });
+      const exportPredictive = format === 'csv' ? exportPredictiveToCsv : exportPredictiveToExcel;
+      exportPredictive(analyticsData?.predictive, { period: selectedPreset, branchName });
+      return;
     }
+    const exportAnalytics = format === 'csv' ? exportAnalyticsToCsv : exportAnalyticsToExcel;
+    exportAnalytics(dashboardData || analyticsData, {
+      activeTab,
+      period: selectedPreset,
+      dateFrom: globalDateFrom,
+      dateTo: globalDateTo,
+      branchName,
+      analyticsData,
+      departmentData: deptExportData,
+      employeeRows: empExportRows,
+    });
   };
+  const handleExportExcel = () => runTabularExport('xlsx');
+  const handleExportCsv = () => runTabularExport('csv');
 
 
   // KPI cards
@@ -407,6 +417,10 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
                 <DropdownMenuItem onClick={handleExportExcel} className="cursor-pointer gap-2 py-2">
                   <FileSpreadsheet className="w-4 h-4 text-muted-foreground shrink-0" />
                   <span className="text-xs text-foreground">Export as Excel (.xlsx)</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={handleExportCsv} className="cursor-pointer gap-2 py-2">
+                  <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
+                  <span className="text-xs text-foreground">Export as CSV (.csv)</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

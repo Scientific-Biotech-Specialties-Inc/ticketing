@@ -159,6 +159,6 @@ describe('CSDashboard operational workspace (AC-12, AC-20)', () => {
     // Row action buttons were removed (0a2dbd0); the whole row opens the ticket now.
     fireEvent.click(screen.getAllByText(/Radiology Workstation Setup/)[0]);
 
-    await waitFor(() => expect(ticketService.getTicketDetails).toHaveBeenCalledWith(301));
+    await waitFor(() => expect(ticketService.getTicketDetails).toHaveBeenCalledWith(301, { forceRefresh: true }));
   });
 });

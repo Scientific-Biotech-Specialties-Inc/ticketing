@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import axiosInstance from '@/api/axiosInstance';
-import { Lock, Eye, EyeOff, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { Lock, Mail, Eye, EyeOff, CheckCircle2, AlertCircle, LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,12 +13,15 @@ import useLockBodyScroll from '@/hooks/useLockBodyScroll';
  */
 export default function ForceChangePasswordModal() {
   useLockBodyScroll(true);
-  const { user, revalidateSession, logout } = useAuth();
+  const { user, logout } = useAuth();
 
   const isEmployee = Boolean(user && (user.emp_id || ['employee', 'customer service', 'admin', 'superadmin'].includes(user.role?.toLowerCase())));
   const isCustomer = !isEmployee;
   const [step, setStep] = useState(isCustomer ? 1 : 2); // 1: Verify OTP, 2: Change Password
-  const [otp, setOtp] = useState(isCustomer ? '' : '000000');
+  const [otpDigits, setOtpDigits] = useState(isCustomer ? ['', '', '', '', '', ''] : '000000'.split(''));
+  const otp = otpDigits.join('');
+  const otpRefs = useRef([...Array(6)].map(() => React.createRef()));
+  const leavingRef = useRef(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [resending, setResending] = useState(false);
   const [resendNotice, setResendNotice] = useState('');
@@ -28,7 +31,7 @@ export default function ForceChangePasswordModal() {
       const isEmp = Boolean(user.emp_id || ['employee', 'customer service', 'admin', 'superadmin'].includes(user.role?.toLowerCase()));
       if (!isEmp) {
         setStep(1);
-        setOtp((prev) => (prev === '000000' ? '' : prev));
+        setOtpDigits((prev) => (prev.join('') === '000000' ? ['', '', '', '', '', ''] : prev));
       }
     }
   }, [user]);
@@ -44,6 +47,7 @@ export default function ForceChangePasswordModal() {
 
   useEffect(() => {
     const handleBeforeUnload = (e) => {
+      if (leavingRef.current) return undefined;
       e.preventDefault();
       e.returnValue = 'Password change is mandatory. If you leave, you will remain locked to this screen.';
       return e.returnValue;
@@ -67,6 +71,44 @@ export default function ForceChangePasswordModal() {
   const isPasswordValid = hasMinLength && hasUppercase && hasNumber && hasSymbol;
   const isOtpValid = /^\d{6}$/.test(otp);
 
+  useEffect(() => {
+    if (step === 1) {
+      otpRefs.current[0]?.current?.focus();
+    }
+  }, [step]);
+
+  const handleOtpChange = (value, index) => {
+    const digit = value.replace(/\D/g, '').slice(-1);
+    const next = [...otpDigits];
+    next[index] = digit;
+    setOtpDigits(next);
+    if (digit && index < 5) {
+      otpRefs.current[index + 1]?.current?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (e, index) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.current?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    setOtpDigits([...Array(6)].map((_, i) => pasted[i] || ''));
+    otpRefs.current[Math.min(pasted.length, 5)]?.current?.focus();
+  };
+
+  // Ends the session without triggering the beforeunload prompt. Used by Log Out and after a
+  // successful password change, so the user must authenticate again with the new credential
+  // instead of continuing on the session that was opened with the old one.
+  const signOut = () => {
+    leavingRef.current = true;
+    logout();
+  };
+
   const handleResendOtp = async () => {
     if (resendCooldown > 0 || resending || busy) return;
     setResending(true);
@@ -76,6 +118,8 @@ export default function ForceChangePasswordModal() {
     try {
       const res = await axiosInstance.post('/first-login/resend-otp');
       setResendNotice(res.data?.message || 'A new verification code has been sent to your email.');
+      setOtpDigits(['', '', '', '', '', '']);
+      otpRefs.current[0]?.current?.focus();
       setResendCooldown(res.data?.cooldown_seconds || 60);
     } catch (err) {
       if (err.response?.status === 429) {
@@ -96,7 +140,7 @@ export default function ForceChangePasswordModal() {
     setResendNotice('');
 
     if (!isOtpValid) {
-      setError('Please enter a valid 6-digit OTP code.');
+      setError('Please enter the complete 6-digit code.');
       return;
     }
 
@@ -161,9 +205,7 @@ export default function ForceChangePasswordModal() {
       setSuccess(true);
       sessionStorage.removeItem('first_login_pending');
 
-      setTimeout(async () => {
-        await revalidateSession();
-      }, 1800);
+      setTimeout(signOut, 4000);
     } catch (err) {
       const msg =
         err.response?.data?.message ||
@@ -189,80 +231,90 @@ export default function ForceChangePasswordModal() {
 
         {!success ? (
           step === 1 ? (
-            <form onSubmit={handleVerifyOtp} className="space-y-4 pt-2">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-primary mx-auto">
-                <Lock className="h-6 w-6" />
-              </div>
-
-              <div className="text-center space-y-1">
-                <h2 className="text-xl font-bold text-dark-slate">
-                  First Login Verification
-                </h2>
-                <p className="text-xs text-muted-slate leading-relaxed">
-                  Enter the 6-digit OTP code sent to your registered email address.
-                  {user?.name ? ` Welcome, ${user.name}.` : ''}
-                </p>
+            <form onSubmit={handleVerifyOtp} className="space-y-6">
+              <div className="flex items-center gap-4">
+                <div className="h-12 w-12 rounded-xl bg-accent/10 flex items-center justify-center text-accent shrink-0">
+                  <Mail className="h-6 w-6" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-bold text-primary tracking-tight">Verify Your Identity</h2>
+                  <p className="text-xs text-muted-slate">
+                    {user?.name ? `Welcome, ${user.name}. ` : ''}Enter the 6-digit code sent to{' '}
+                    {user?.email ? <span className="font-semibold text-dark-slate">{user.email}</span> : 'your registered email'}.
+                  </p>
+                </div>
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-destructive font-medium flex items-center gap-2">
+                <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-destructive flex items-center gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0" />
                   <span>{error}</span>
                 </div>
               )}
 
               {resendNotice && !error && (
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700 font-medium flex items-center gap-2">
+                <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs text-accent flex items-center gap-2">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   <span>{resendNotice}</span>
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="fcp-otp">OTP Code</Label>
-                  <button
-                    type="button"
-                    onClick={handleResendOtp}
-                    disabled={resendCooldown > 0 || resending || busy}
-                    className="text-xs text-accent hover:underline disabled:text-muted-slate disabled:no-underline font-semibold"
-                  >
-                    {resendCooldown > 0
-                      ? `Resend in ${resendCooldown}s`
-                      : resending
-                      ? 'Sending...'
-                      : 'Resend Code'}
-                  </button>
-                </div>
-                <Input
-                  id="fcp-otp"
-                  type="text"
-                  className="font-mono tracking-widest text-center text-lg font-bold"
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  autoComplete="one-time-code"
-                  disabled={busy}
-                />
+              <div className="flex justify-between gap-2" role="group" aria-label="Verification code">
+                {otpDigits.map((digit, idx) => (
+                  <input
+                    key={idx}
+                    ref={otpRefs.current[idx]}
+                    id={`fcp-otp-${idx}`}
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                    maxLength={1}
+                    value={digit}
+                    aria-label={`Digit ${idx + 1}`}
+                    onChange={(e) => handleOtpChange(e.target.value, idx)}
+                    onKeyDown={(e) => handleOtpKeyDown(e, idx)}
+                    onPaste={handleOtpPaste}
+                    disabled={busy}
+                    className="w-12 h-12 text-center text-lg font-bold text-dark-slate rounded-xl border border-slate-300 bg-slate-50/50 focus:bg-white focus:border-accent focus:ring-2 focus:ring-accent/20 outline-none transition-all disabled:opacity-60"
+                  />
+                ))}
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <Button
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-slate">Didn&apos;t receive the code?</span>
+                <button
                   type="button"
-                  variant="outline"
-                  onClick={logout}
-                  disabled={busy}
+                  onClick={handleResendOtp}
+                  disabled={resendCooldown > 0 || resending || busy}
+                  className="text-accent hover:underline font-semibold cursor-pointer disabled:text-muted-slate disabled:no-underline disabled:cursor-not-allowed"
                 >
-                  Log Out
-                </Button>
+                  {resendCooldown > 0
+                    ? `Resend in ${resendCooldown}s`
+                    : resending
+                    ? 'Sending...'
+                    : 'Resend Code'}
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-2">
                 <Button
                   type="submit"
                   variant="default"
+                  className="w-full h-11 text-sm font-semibold"
                   disabled={busy || !isOtpValid}
                   loading={busy}
                 >
                   Verify Code
                 </Button>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  disabled={busy}
+                  className="w-full py-2 text-xs text-muted-slate hover:text-dark-slate flex items-center justify-center gap-2 font-medium transition-colors disabled:opacity-50"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Log Out
+                </button>
               </div>
             </form>
           ) : (
@@ -383,7 +435,7 @@ export default function ForceChangePasswordModal() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={logout}
+                  onClick={signOut}
                   disabled={busy}
                 >
                   Log Out
@@ -400,17 +452,25 @@ export default function ForceChangePasswordModal() {
             </form>
           )
         ) : (
-          <div className="text-center py-6 space-y-3">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 mx-auto">
+          <div className="text-center py-4 space-y-4">
+            <div className="h-14 w-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
               <CheckCircle2 className="h-8 w-8" />
             </div>
-            <h2 className="text-xl font-bold text-dark-slate">Password Changed!</h2>
-            <p className="text-xs text-muted-slate">
-              Your password was updated successfully. Redirecting to your dashboard…
-            </p>
-            <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-              <div className="h-full bg-emerald-500 animate-pulse w-full" />
+            <div>
+              <h2 className="text-xl font-bold text-primary tracking-tight">Password Changed</h2>
+              <p className="text-xs text-muted-slate mt-2 max-w-xs mx-auto leading-relaxed">
+                Your password was updated successfully. For your security, you are being signed out.
+                Please sign in again with your new password.
+              </p>
             </div>
+            <Button
+              type="button"
+              variant="default"
+              className="w-full h-11 text-sm font-semibold"
+              onClick={signOut}
+            >
+              Sign In Again
+            </Button>
           </div>
         )}
       </div>

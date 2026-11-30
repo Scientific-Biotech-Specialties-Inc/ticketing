@@ -57,6 +57,7 @@ vi.mock('@/services/ticketService', () => ({
   getDepartments: vi.fn(() => Promise.resolve([])),
   acceptTicket: vi.fn(() => Promise.resolve({})),
   getTicketFormOptions: vi.fn(() => Promise.resolve({})),
+  getCachedTicketFormOptions: vi.fn(() => null),
   prefetchTicketFormOptions: vi.fn(() => Promise.resolve({ ticket_priorities: [] })),
   respondReassignment: vi.fn(() => Promise.resolve({})),
   getTicketDetails: vi.fn(() => Promise.resolve({})),

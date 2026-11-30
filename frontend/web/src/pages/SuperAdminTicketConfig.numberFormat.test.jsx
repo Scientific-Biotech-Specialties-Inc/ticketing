@@ -63,7 +63,7 @@ vi.mock('@/services/ticketService', () => ({
   getWorkflowStatuses: vi.fn(() => Promise.resolve([])),
   getTicketFormOptions: vi.fn(() => Promise.resolve({ problem_categories: [], ticket_priorities: [] })),
   getTicketLimitConfig: vi.fn(() => Promise.resolve({})),
-  getTicketNumberFormatConfig: vi.fn(() => Promise.resolve({ value: { prefix: 'TKT', includeBranchCode: true, includeDeptCode: true, dateSegment: 'none', digitLength: 4 } })),
+  getTicketNumberFormatConfig: vi.fn(() => Promise.resolve({ value: { prefix: 'TKT', includeBranchCode: true, dateSegment: 'none', digitLength: 4 } })),
   updateTicketNumberFormatConfig: vi.fn((p) => Promise.resolve({ value: p })),
   getTicketDefaultsConfig: vi.fn(() => Promise.resolve({})),
   getBranchPriorities: vi.fn(() => Promise.resolve({ priorities: [] })),
@@ -100,27 +100,25 @@ describe('Ticket Number Format tab', () => {
     localStorage.clear();
   });
 
-  it('previews PREFIX-BRANCH-DEPT-SEQ from the preview only samples and has no department code input', async () => {
+  it('previews PREFIX-BRANCH-SEQ from the preview-only branch sample and omits any department segment controls', async () => {
     render(<SuperAdminTicketConfig />);
 
-    expect(await screen.findByText('TKT-MKT-SVC-0001')).toBeInTheDocument();
+    expect(await screen.findByText('TKT-MKT-0001')).toBeInTheDocument();
     expect(document.getElementById('dept-code-input')).toBeNull();
+    expect(screen.queryByLabelText(/Include department code/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Sample department/i)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/Sample branch/i), { target: { value: 'CEB' } });
-    expect(await screen.findByText('TKT-CEB-SVC-0001')).toBeInTheDocument();
-
-    // Departments without a code are not offered as samples.
-    const deptOptions = Array.from(screen.getByLabelText(/Sample department/i).querySelectorAll('option')).map((o) => o.value);
-    expect(deptOptions).toEqual(['SVC']);
+    expect(await screen.findByText('TKT-CEB-0001')).toBeInTheDocument();
   });
 
-  it('disables a sample dropdown when its segment is off and drops the segment from the preview', async () => {
+  it('disables the sample branch dropdown when the branch segment is off and drops it from the preview', async () => {
     render(<SuperAdminTicketConfig />);
-    await screen.findByText('TKT-MKT-SVC-0001');
+    await screen.findByText('TKT-MKT-0001');
 
     fireEvent.click(screen.getByLabelText(/Include branch code/i));
 
     expect(screen.getByLabelText(/Sample branch/i)).toBeDisabled();
-    expect(await screen.findByText('TKT-SVC-0001')).toBeInTheDocument();
+    expect(await screen.findByText('TKT-0001')).toBeInTheDocument();
   });
 });

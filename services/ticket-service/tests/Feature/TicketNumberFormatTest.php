@@ -116,7 +116,7 @@ class TicketNumberFormatTest extends TestCase
                 'key',
                 'value' => [
                     'prefix',
-                    'includeDeptCode',
+                    'includeBranchCode',
                     'dateSegment',
                     'digitLength',
                 ],
@@ -132,7 +132,6 @@ class TicketNumberFormatTest extends TestCase
         $res = $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'TKT',
-                'includeDeptCode' => false,
                 'dateSegment' => 'YYYY',
             ]);
         $res->assertStatus(422)
@@ -142,7 +141,6 @@ class TicketNumberFormatTest extends TestCase
         $res = $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'TKT',
-                'includeDeptCode' => false,
                 'dateSegment' => 'none',
                 'digitLength' => 'abc',
             ]);
@@ -153,7 +151,6 @@ class TicketNumberFormatTest extends TestCase
         $res = $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'TKT',
-                'includeDeptCode' => false,
                 'dateSegment' => 'none',
                 'digitLength' => 2,
             ]);
@@ -163,7 +160,6 @@ class TicketNumberFormatTest extends TestCase
         $res = $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'TKT',
-                'includeDeptCode' => false,
                 'dateSegment' => 'none',
                 'digitLength' => 12,
             ]);
@@ -172,37 +168,24 @@ class TicketNumberFormatTest extends TestCase
     }
 
     /**
-     * Validation rejects invalid prefixes and missing department codes.
+     * Validation rejects invalid prefixes and invalid date segments.
      */
-    public function test_format_validation_rejects_invalid_prefix_and_missing_dept_code(): void
+    public function test_format_validation_rejects_invalid_prefix_and_date_segment(): void
     {
         // Invalid prefix characters (spaces, special characters, XSS)
         $res = $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'TKT <script>',
-                'includeDeptCode' => false,
                 'dateSegment' => 'none',
                 'digitLength' => 4,
             ]);
         $res->assertStatus(422)
             ->assertJsonValidationErrors(['prefix']);
 
-        // Spec 0043 (AC-8): the department segment no longer takes a global code,
-        // so enabling it without a deptCode is valid.
-        $res = $this->actingAs($this->superAdmin)
-            ->putJson('/api/superadmin/number-format', [
-                'prefix' => 'TKT',
-                'includeDeptCode' => true,
-                'dateSegment' => 'none',
-                'digitLength' => 4,
-            ]);
-        $res->assertStatus(200);
-
         // Invalid date segment
         $res = $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'TKT',
-                'includeDeptCode' => false,
                 'dateSegment' => 'INVALID_SEGMENT',
                 'digitLength' => 4,
             ]);
@@ -219,7 +202,7 @@ class TicketNumberFormatTest extends TestCase
 
         $newFormat = [
             'prefix' => 'INC',
-            'includeDeptCode' => true,
+            'includeBranchCode' => true,
             'dateSegment' => 'YYYYMM',
             'digitLength' => 5,
         ];
@@ -230,11 +213,12 @@ class TicketNumberFormatTest extends TestCase
         $res->assertStatus(200);
 
         // Verify Event dispatched
-        Event::assertDispatched(TicketNumberFormatUpdated::class, function ($event) use ($newFormat) {
+        Event::assertDispatched(TicketNumberFormatUpdated::class, function ($event) {
             return $event->newFormat['prefix'] === 'INC'
                 && $event->newFormat['digitLength'] === 5
                 && $event->newFormat['dateSegment'] === 'YYYYMM'
-                && $event->newFormat['includeDeptCode'] === true
+                && $event->newFormat['includeBranchCode'] === true
+                && !array_key_exists('includeDeptCode', $event->newFormat)
                 && !array_key_exists('deptCode', $event->newFormat);
         });
 
@@ -303,7 +287,7 @@ class TicketNumberFormatTest extends TestCase
         $this->actingAs($this->superAdmin)
             ->putJson('/api/superadmin/number-format', [
                 'prefix' => 'NEWFMT',
-                'includeDeptCode' => false,
+                'includeBranchCode' => false,
                 'dateSegment' => 'YYYYMMDD',
                 'digitLength' => 6,
             ])
