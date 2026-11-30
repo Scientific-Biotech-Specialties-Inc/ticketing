@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Http\Controllers\EmployeeDirectoryController;
 use App\Models\EmployeeLeaveRequest;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -330,15 +331,14 @@ class EmployeeLeaveService
             return self::TIER_SUPERADMIN;
         }
 
-        if ($this->managers->isManager($employee)) {
+        if (EmployeeDirectoryController::isTeamLeadOrManager($employee)) {
             return $this->hasActiveBranchAdminFor($employee)
                 ? self::TIER_BRANCH_ADMIN
                 : self::TIER_SUPERADMIN;
         }
 
         $deptKey = $this->managers->normalize((string) ($employee->department ?? ''));
-        $managerCount = $deptKey !== '' ? ($this->managers->managerCounts([$deptKey])[$deptKey] ?? 0) : 0;
-        if ($managerCount > 0) {
+        if ($deptKey !== '' && $this->hasDepartmentApprover($deptKey)) {
             return self::TIER_DEPARTMENT_MANAGER;
         }
 
@@ -357,22 +357,24 @@ class EmployeeLeaveService
         }
         $employee = $this->resolveEmployee($user);
 
-        return $employee ? $this->managers->isManager($employee) : false;
+        return $employee ? EmployeeDirectoryController::isTeamLeadOrManager($employee) : false;
     }
 
     protected function canActorView($actorUser, ?object $actorEmp, EmployeeLeaveRequest $leave, object $requester): bool
     {
         if ($this->access->isSuperAdmin($actorUser)) {
-            return true;
+            return $leave->approver_tier === self::TIER_SUPERADMIN;
         }
 
         if ($this->access->isBranchAdmin($actorUser)) {
-            return $this->sameBranch($actorUser, $actorEmp, $requester);
+            return $leave->approver_tier === self::TIER_BRANCH_ADMIN
+                && $this->sameBranch($actorUser, $actorEmp, $requester);
         }
 
-        if ($actorEmp && $this->managers->isManager($actorEmp)) {
-            return $this->sameDepartment($actorEmp, $requester)
-                && !$this->managers->isManager($requester)
+        if ($actorEmp && EmployeeDirectoryController::isTeamLeadOrManager($actorEmp)) {
+            return $leave->approver_tier === self::TIER_DEPARTMENT_MANAGER
+                && $this->sameDepartment($actorEmp, $requester)
+                && !EmployeeDirectoryController::isTeamLeadOrManager($requester)
                 && !TicketingAccess::isAdmin($requester);
         }
 
@@ -381,25 +383,7 @@ class EmployeeLeaveService
 
     protected function canActorApprove($actorUser, ?object $actorEmp, EmployeeLeaveRequest $leave, object $requester): bool
     {
-        if ($this->access->isSuperAdmin($actorUser)) {
-            return true;
-        }
-
-        if ($this->access->isBranchAdmin($actorUser)) {
-            if (!$this->sameBranch($actorUser, $actorEmp, $requester)) {
-                return false;
-            }
-            return in_array($leave->approver_tier, [self::TIER_BRANCH_ADMIN, self::TIER_DEPARTMENT_MANAGER], true);
-        }
-
-        if ($actorEmp && $this->managers->isManager($actorEmp)) {
-            return $leave->approver_tier === self::TIER_DEPARTMENT_MANAGER
-                && $this->sameDepartment($actorEmp, $requester)
-                && !$this->managers->isManager($requester)
-                && !TicketingAccess::isAdmin($requester);
-        }
-
-        return false;
+        return $this->canActorView($actorUser, $actorEmp, $leave, $requester);
     }
 
     protected function sameDepartment(object $a, object $b): bool
@@ -422,6 +406,26 @@ class EmployeeLeaveService
         $reqBranch = strtolower(trim((string) ($requester->branch ?? '')));
 
         return $actorBranch !== '' && $actorBranch === $reqBranch;
+    }
+
+    protected function hasDepartmentApprover(string $normalizedDept): bool
+    {
+        if (($this->managers->managerCounts([$normalizedDept])[$normalizedDept] ?? 0) > 0) {
+            return true;
+        }
+
+        return DB::table('employees')
+            ->where('is_active', true)
+            ->whereRaw("LOWER(TRIM(COALESCE(department, ''))) = ?", [$normalizedDept])
+            ->whereRaw("LOWER(COALESCE(role, '')) NOT IN ('admin', 'superadmin', 'super admin')")
+            ->where(function ($q) {
+                $q->whereRaw("LOWER(COALESCE(position_level, '')) = 'lead'")
+                  ->orWhereRaw("LOWER(COALESCE(role, '')) LIKE '%team lead%'")
+                  ->orWhereRaw("LOWER(COALESCE(role, '')) LIKE '%team_lead%'")
+                  ->orWhereRaw("LOWER(COALESCE(technical_role, '')) LIKE '%team lead%'")
+                  ->orWhereRaw("LOWER(COALESCE(technical_role, '')) LIKE '%team_lead%'");
+            })
+            ->exists();
     }
 
     protected function hasActiveBranchAdminFor(object $employee): bool
