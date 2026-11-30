@@ -109,6 +109,7 @@ import {
   updateTransitionRulesConfig,
   getBusinessHoursConfig,
   updateBusinessHoursConfig,
+  DEFAULT_PH_HOLIDAYS,
   getFileLimitsConfig,
   updateFileLimitsConfig,
   resetFileLimitsConfig,
@@ -580,7 +581,7 @@ export function impossibleTransitionReason(sourceStatus, targetStatus) {
 // Mirrors TicketStateMachine::DEFAULT_TRANSITIONS on the backend.
 export const DEFAULT_STATE_MACHINE_TRANSITION_RULES = {
   'Open': { allowed: ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[0].description },
-  'In Progress (CS-owned)': { allowed: ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[1].description },
+  'In Progress (CS-owned)': { allowed: ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[1].description },
   'Assigned': { allowed: ['Reassigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[2].description },
   'Reassigned': { allowed: ['In Progress (Employee-owned)', 'Assigned', 'On Hold/Pending', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[3].description },
   'In Progress (Employee-owned)': { allowed: ['On Hold/Pending', 'Reassigned', 'Resolved', 'Assigned', 'Closed', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[4].description },
@@ -816,7 +817,24 @@ const BUSINESS_WEEKDAYS = [
   { value: 7, label: 'Sun' },
 ];
 
-const DEFAULT_BUSINESS_HOURS = { enabled: true, timezone: 'Asia/Manila', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5] };
+const DEFAULT_BUSINESS_HOURS = { enabled: true, timezone: 'Asia/Manila', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5], holidays: [] };
+
+const sortHolidaysList = (list) => [...list].sort((a, b) => {
+  const keyA = a.recurring ? `0-${String(a.date).slice(5, 10)}` : `1-${a.date}`;
+  const keyB = b.recurring ? `0-${String(b.date).slice(5, 10)}` : `1-${b.date}`;
+  return keyA.localeCompare(keyB);
+});
+
+const formatHolidayDateLabel = (holiday) => {
+  if (!holiday?.date) return '';
+  const [y, m, d] = String(holiday.date).split('-').map(Number);
+  if (!y || !m || !d) return holiday.date;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (holiday.recurring) {
+    return `Every ${dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`;
+  }
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+};
 
 const getBrowserTimezone = () => {
   try {
@@ -860,7 +878,9 @@ const formatTimeInZone = (hhmm, fromZone, toZone) => {
 const describeBusinessHours = (bh) => {
   if (!bh?.enabled) return 'around the clock (24/7)';
   const days = BUSINESS_WEEKDAYS.filter((d) => (bh.workingDays || []).includes(d.value)).map((d) => d.label).join(', ');
-  return `${bh.startTime} to ${bh.endTime} (${bh.timezone}) on ${days || 'no days'}`;
+  const activeHolidays = (bh.holidays || []).filter((h) => h.enabled !== false).length;
+  const holidaySuffix = activeHolidays > 0 ? `, excluding ${activeHolidays} holiday${activeHolidays === 1 ? '' : 's'}` : '';
+  return `${bh.startTime} to ${bh.endTime} (${bh.timezone}) on ${days || 'no days'}${holidaySuffix}`;
 };
 
 const pickDurationUnit = (minutes) => {
@@ -1410,6 +1430,9 @@ export default function SuperAdminTicketConfig() {
   const [businessHoursLoading, setBusinessHoursLoading] = useState(true);
   const [businessHoursSaving, setBusinessHoursSaving] = useState(false);
   const [businessHoursError, setBusinessHoursError] = useState('');
+  const [newHolidayDate, setNewHolidayDate] = useState('');
+  const [newHolidayName, setNewHolidayName] = useState('');
+  const [newHolidayRecurring, setNewHolidayRecurring] = useState(true);
 
   useEffect(() => {
     let isMounted = true;
@@ -1417,12 +1440,21 @@ export default function SuperAdminTicketConfig() {
       .then(() => getBusinessHoursConfig())
       .then((cfg) => {
         if (!isMounted || !cfg || typeof cfg !== 'object') return;
+        const normalizedHolidays = Array.isArray(cfg.holidays)
+          ? sortHolidaysList(cfg.holidays.map((h) => ({
+              date: String(h.date || ''),
+              name: String(h.name || ''),
+              recurring: Boolean(h.recurring ?? false),
+              enabled: h.enabled !== false,
+            })).filter((h) => h.date && h.name))
+          : [];
         const next = {
           enabled: Boolean(cfg.enabled ?? true),
           timezone: cfg.timezone || DEFAULT_BUSINESS_HOURS.timezone,
           startTime: cfg.startTime || '08:00',
           endTime: cfg.endTime || '17:00',
           workingDays: Array.isArray(cfg.workingDays) ? cfg.workingDays.map(Number) : [1, 2, 3, 4, 5],
+          holidays: normalizedHolidays,
         };
         setBusinessHours(next);
         setSavedBusinessHours(next);
@@ -1431,6 +1463,59 @@ export default function SuperAdminTicketConfig() {
       .finally(() => { if (isMounted) setBusinessHoursLoading(false); });
     return () => { isMounted = false; };
   }, []);
+
+  const handleAddHoliday = () => {
+    setBusinessHoursError('');
+    const date = newHolidayDate.trim();
+    const name = newHolidayName.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !name) {
+      setBusinessHoursError('Enter both a valid holiday date and name.');
+      return;
+    }
+    const dedupeKey = newHolidayRecurring ? `m-${date.slice(5, 10)}` : `d-${date}`;
+    setBusinessHours((prev) => {
+      const filtered = (prev.holidays || []).filter((h) => {
+        const key = h.recurring ? `m-${String(h.date).slice(5, 10)}` : `d-${h.date}`;
+        return key !== dedupeKey;
+      });
+      return {
+        ...prev,
+        holidays: sortHolidaysList([...filtered, { date, name, recurring: newHolidayRecurring, enabled: true }]),
+      };
+    });
+    setNewHolidayDate('');
+    setNewHolidayName('');
+  };
+
+  const handleLoadDefaultHolidays = () => {
+    setBusinessHoursError('');
+    setBusinessHours((prev) => {
+      const existing = Array.isArray(prev.holidays) ? prev.holidays : [];
+      const existingKeys = new Set(existing.map((h) => (h.recurring ? `m-${String(h.date).slice(5, 10)}` : `d-${h.date}`)));
+      const merged = [...existing];
+      DEFAULT_PH_HOLIDAYS.forEach((def) => {
+        const key = def.recurring ? `m-${def.date.slice(5, 10)}` : `d-${def.date}`;
+        if (!existingKeys.has(key)) {
+          merged.push({ ...def });
+        }
+      });
+      return { ...prev, holidays: sortHolidaysList(merged) };
+    });
+  };
+
+  const handleToggleHoliday = (index) => {
+    setBusinessHours((prev) => ({
+      ...prev,
+      holidays: (prev.holidays || []).map((h, i) => (i === index ? { ...h, enabled: h.enabled === false } : h)),
+    }));
+  };
+
+  const handleRemoveHoliday = (index) => {
+    setBusinessHours((prev) => ({
+      ...prev,
+      holidays: (prev.holidays || []).filter((_, i) => i !== index),
+    }));
+  };
 
   const businessHoursDirty = JSON.stringify(businessHours) !== JSON.stringify(savedBusinessHours);
   const [loading, setLoading] = useState(true);
@@ -8554,8 +8639,8 @@ export default function SuperAdminTicketConfig() {
                   {
                     value: 'cs_requester',
                     label: 'CS & Requester Only',
-                    flow: 'Customer ↔ CS',
-                    description: 'Only Customer Support and the customer can view and reply in the ticket chat. Assigned employees cannot access the thread.',
+                    flow: 'Customer ↔ CS (Employee Read-Only)',
+                    description: 'Only Customer Support and the customer can reply in the ticket chat. Assigned employees have read-only access to the thread.',
                   },
                   {
                     value: 'cs_employee_requester',
@@ -8586,8 +8671,8 @@ export default function SuperAdminTicketConfig() {
                   {
                     value: 'requestor_cs_only',
                     label: 'CS & Requester Only',
-                    flow: 'Requester ↔ CS',
-                    description: 'Only Customer Support and the requesting employee can view and reply in the ticket chat. Assigned staff cannot access the thread.',
+                    flow: 'Requester ↔ CS (Employee Read-Only)',
+                    description: 'Only Customer Support and the requesting employee can reply in the ticket chat. Assigned staff have read-only access to the thread.',
                   },
                   {
                     value: 'requestor_cs_delegated',
@@ -10383,6 +10468,117 @@ export default function SuperAdminTicketConfig() {
                           );
                         })}
                       </div>
+                    </div>
+
+                    {/* Holiday Calendar (SLA Exclusions) */}
+                    <div className="lg:col-span-3 rounded-xl border border-gray-200 bg-gray-50/60 p-4 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#252578]">
+                            <Calendar size={14} />
+                            Holiday Calendar (SLA Exclusions)
+                          </span>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                            Enabled holidays are skipped by SLA response, resolution, and step-up clocks just like weekends.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleLoadDefaultHolidays}
+                          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#252578] hover:border-[#252578]/40 transition-colors"
+                        >
+                          <RotateCcw size={13} />
+                          Load Default Holidays (PH)
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-3">
+                          <label htmlFor="holiday-date" className="mb-1 block text-xs font-semibold text-gray-700">Date</label>
+                          <input
+                            id="holiday-date"
+                            type="date"
+                            value={newHolidayDate}
+                            onChange={(e) => setNewHolidayDate(e.target.value)}
+                            className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-[#252578]"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label htmlFor="holiday-name" className="mb-1 block text-xs font-semibold text-gray-700">Holiday Name</label>
+                          <input
+                            id="holiday-name"
+                            type="text"
+                            maxLength={120}
+                            placeholder="e.g., Company Foundation Day"
+                            value={newHolidayName}
+                            onChange={(e) => setNewHolidayName(e.target.value)}
+                            className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-[#252578]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex items-center h-[34px]">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={newHolidayRecurring}
+                              onChange={(e) => setNewHolidayRecurring(e.target.checked)}
+                              className="h-3.5 w-3.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
+                            />
+                            Repeats yearly
+                          </label>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={handleAddHoliday}
+                            className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[#252578] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1e1e63] transition-colors"
+                          >
+                            <Plus size={14} />
+                            Add Holiday
+                          </button>
+                        </div>
+                      </div>
+
+                      {(businessHours.holidays || []).length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2.5 text-xs text-gray-500">
+                          No holidays configured yet. Click &ldquo;Load Default Holidays (PH)&rdquo; or add a custom date above.
+                        </p>
+                      ) : (
+                        <div className="max-h-56 overflow-y-auto divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
+                          {(businessHours.holidays || []).map((holiday, idx) => {
+                            const isEnabled = holiday.enabled !== false;
+                            return (
+                              <div key={`${holiday.date}-${idx}`} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Toggle ${holiday.name}`}
+                                    checked={isEnabled}
+                                    onChange={() => handleToggleHoliday(idx)}
+                                    className="h-3.5 w-3.5 rounded border-gray-300 text-[#252578] focus:ring-[#252578]"
+                                  />
+                                  <span className={`font-semibold truncate ${isEnabled ? 'text-gray-800' : 'text-gray-400 line-through'}`}>
+                                    {holiday.name}
+                                  </span>
+                                  <span className="shrink-0 rounded bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                                    {formatHolidayDateLabel(holiday)}
+                                  </span>
+                                  <span className="shrink-0 text-[11px] text-gray-400">
+                                    {holiday.recurring ? 'Yearly' : 'One-time'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${holiday.name}`}
+                                  onClick={() => handleRemoveHoliday(idx)}
+                                  className="shrink-0 rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (

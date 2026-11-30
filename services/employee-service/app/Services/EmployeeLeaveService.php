@@ -1,0 +1,629 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\EmployeeLeaveRequest;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Ticketing\Auth\Access\TicketingAccess;
+
+/**
+ * Employee leave requests, approval routing, and active-leave availability lookup.
+ *
+ * Approval hierarchy:
+ *  - Regular employees / engineers / CS -> their department manager (fallback: branch admin)
+ *  - Department managers (IT / Service / CS) -> their branch admin (fallback: superadmin)
+ *  - Branch admins -> superadmin
+ */
+class EmployeeLeaveService
+{
+    public const STATUS_PENDING = 'pending';
+    public const STATUS_APPROVED = 'approved';
+    public const STATUS_REJECTED = 'rejected';
+    public const STATUS_CANCELLED = 'cancelled';
+
+    public const LEAVE_TYPES = ['vacation', 'sick', 'emergency', 'other'];
+
+    public const TIER_DEPARTMENT_MANAGER = 'department_manager';
+    public const TIER_BRANCH_ADMIN = 'branch_admin';
+    public const TIER_SUPERADMIN = 'superadmin';
+
+    public function __construct(
+        protected DepartmentManagerResolver $managers,
+        protected TicketingAccessService $access,
+        protected TicketNotificationService $notifications,
+    ) {}
+
+    /**
+     * List the authenticated employee's own leave requests (newest first).
+     */
+    public function myRequests($user): array
+    {
+        $employee = $this->resolveEmployee($user);
+        if (!$employee) {
+            return ['status' => 404, 'data' => ['message' => 'Employee profile not found.']];
+        }
+
+        $rows = EmployeeLeaveRequest::where('emp_id', (int) $employee->emp_id)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get();
+
+        return [
+            'status' => 200,
+            'data' => [
+                'requests' => $rows->map(fn ($r) => $this->formatLeave($r, $employee, $user))->values()->all(),
+                'approver_label' => $this->approverTierLabel($this->determineApproverTier($employee, $user)),
+            ],
+        ];
+    }
+
+    /**
+     * Submit a new leave request for the authenticated employee.
+     */
+    public function submit($user, array $validated): array
+    {
+        $employee = $this->resolveEmployee($user);
+        if (!$employee) {
+            return ['status' => 404, 'data' => ['message' => 'Employee profile not found.']];
+        }
+
+        if ($this->access->isSuperAdmin($user) || TicketingAccess::normalizeRole($employee->role ?? '') === 'superadmin') {
+            return [
+                'status' => 422,
+                'data' => ['message' => 'Superadmin accounts do not submit leave requests for approval.'],
+            ];
+        }
+
+        $empId = (int) $employee->emp_id;
+        $startDate = (string) $validated['start_date'];
+        $endDate = (string) $validated['end_date'];
+
+        $overlap = EmployeeLeaveRequest::where('emp_id', $empId)
+            ->whereIn('status', [self::STATUS_PENDING, self::STATUS_APPROVED])
+            ->where('start_date', '<=', $endDate)
+            ->where('end_date', '>=', $startDate)
+            ->exists();
+
+        if ($overlap) {
+            return [
+                'status' => 422,
+                'data' => ['message' => 'You already have a pending or approved leave request overlapping these dates.'],
+            ];
+        }
+
+        $tier = $this->determineApproverTier($employee, $user);
+
+        $leave = EmployeeLeaveRequest::create([
+            'emp_id' => $empId,
+            'leave_type' => (string) $validated['leave_type'],
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+            'reason' => trim((string) $validated['reason']),
+            'status' => self::STATUS_PENDING,
+            'approver_tier' => $tier,
+        ]);
+
+        $this->notifyApproversOnSubmit($employee, $leave);
+
+        return [
+            'status' => 201,
+            'data' => [
+                'message' => 'Leave request submitted for ' . $this->approverTierLabel($tier) . ' approval.',
+                'request' => $this->formatLeave($leave, $employee, $user),
+            ],
+        ];
+    }
+
+    /**
+     * Cancel the employee's own pending or upcoming approved leave request.
+     */
+    public function cancel($user, int $id): array
+    {
+        $employee = $this->resolveEmployee($user);
+        if (!$employee) {
+            return ['status' => 404, 'data' => ['message' => 'Employee profile not found.']];
+        }
+
+        $leave = EmployeeLeaveRequest::find($id);
+        if (!$leave) {
+            return ['status' => 404, 'data' => ['message' => 'Leave request not found.']];
+        }
+
+        if ((int) $leave->emp_id !== (int) $employee->emp_id) {
+            return ['status' => 403, 'data' => ['message' => 'You can only cancel your own leave requests.']];
+        }
+
+        if (!in_array($leave->status, [self::STATUS_PENDING, self::STATUS_APPROVED], true)) {
+            return ['status' => 409, 'data' => ['message' => 'Only pending or approved leave requests can be cancelled.']];
+        }
+
+        $today = $this->todayInBusinessTz();
+        if ($leave->status === self::STATUS_APPROVED && $leave->end_date->format('Y-m-d') < $today) {
+            return ['status' => 409, 'data' => ['message' => 'Past leave requests cannot be cancelled.']];
+        }
+
+        $leave->update(['status' => self::STATUS_CANCELLED]);
+
+        return [
+            'status' => 200,
+            'data' => [
+                'message' => 'Leave request cancelled.',
+                'request' => $this->formatLeave($leave->fresh(), $employee, $user),
+            ],
+        ];
+    }
+
+    /**
+     * List leave requests visible to an authorized approver (Department Manager, Branch Admin, SuperAdmin).
+     */
+    public function listForApprover($user, ?string $status = null): array
+    {
+        if (!$this->isApproverRole($user)) {
+            return ['status' => 403, 'data' => ['message' => 'Only managers, branch admins, or superadmins can review leave requests.']];
+        }
+
+        $actorEmp = $this->resolveEmployee($user);
+        $actorEmpId = (int) ($actorEmp->emp_id ?? $user->emp_id ?? $user->id ?? 0);
+
+        $query = EmployeeLeaveRequest::query()
+            ->where('emp_id', '!=', $actorEmpId)
+            ->orderByRaw("CASE WHEN status = 'pending' THEN 0 ELSE 1 END")
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
+
+        if ($status && in_array($status, [self::STATUS_PENDING, self::STATUS_APPROVED, self::STATUS_REJECTED, self::STATUS_CANCELLED], true)) {
+            $query->where('status', $status);
+        }
+
+        $rows = $query->get();
+        if ($rows->isEmpty()) {
+            return ['status' => 200, 'data' => ['requests' => [], 'pending_count' => 0]];
+        }
+
+        $empMap = DB::table('employees')
+            ->whereIn('emp_id', $rows->pluck('emp_id')->unique()->all())
+            ->get()
+            ->keyBy('emp_id');
+
+        $openTicketCounts = $this->openTicketCountsByEmployee($rows->pluck('emp_id')->unique()->all());
+
+        $visible = [];
+        $pendingCount = 0;
+
+        foreach ($rows as $row) {
+            $requester = $empMap->get($row->emp_id);
+            if (!$requester) {
+                continue;
+            }
+            if (!$this->canActorView($user, $actorEmp, $row, $requester)) {
+                continue;
+            }
+            $canAct = $row->status === self::STATUS_PENDING && $this->canActorApprove($user, $actorEmp, $row, $requester);
+            if ($row->status === self::STATUS_PENDING && $canAct) {
+                $pendingCount++;
+            }
+            $visible[] = $this->formatLeave(
+                $row,
+                $requester,
+                null,
+                $canAct,
+                (int) ($openTicketCounts[$row->emp_id] ?? 0)
+            );
+        }
+
+        return [
+            'status' => 200,
+            'data' => [
+                'requests' => $visible,
+                'pending_count' => $pendingCount,
+            ],
+        ];
+    }
+
+    /**
+     * Approve or reject a pending leave request.
+     */
+    public function respond($user, int $id, string $action, ?string $decisionNote = null): array
+    {
+        if (!$this->isApproverRole($user)) {
+            return ['status' => 403, 'data' => ['message' => 'Only managers, branch admins, or superadmins can decide leave requests.']];
+        }
+
+        $actorEmp = $this->resolveEmployee($user);
+        $actorEmpId = (int) ($actorEmp->emp_id ?? $user->emp_id ?? $user->id ?? 0);
+
+        $leave = EmployeeLeaveRequest::find($id);
+        if (!$leave) {
+            return ['status' => 404, 'data' => ['message' => 'Leave request not found.']];
+        }
+
+        if ((int) $leave->emp_id === $actorEmpId) {
+            return ['status' => 403, 'data' => ['message' => 'Self-approval is not permitted.']];
+        }
+
+        $requester = DB::table('employees')->where('emp_id', (int) $leave->emp_id)->first();
+        if (!$requester || !$this->canActorApprove($user, $actorEmp, $leave, $requester)) {
+            return ['status' => 403, 'data' => ['message' => 'You are not authorized to approve or reject this leave request.']];
+        }
+
+        if ($leave->status !== self::STATUS_PENDING) {
+            return ['status' => 409, 'data' => ['message' => 'This leave request has already been processed.']];
+        }
+
+        $newStatus = $action === 'approve' ? self::STATUS_APPROVED : self::STATUS_REJECTED;
+        $actorName = $actorEmp
+            ? trim(($actorEmp->first_name ?? '') . ' ' . ($actorEmp->last_name ?? ''))
+            : trim((string) ($user->name ?? $user->email ?? 'Approver'));
+
+        $leave->update([
+            'status' => $newStatus,
+            'approver_emp_id' => $actorEmpId,
+            'approver_name' => $actorName !== '' ? $actorName : 'Approver',
+            'decision_note' => $decisionNote !== null ? trim($decisionNote) : null,
+            'decided_at' => now(),
+        ]);
+
+        $openCount = $this->openTicketCountsByEmployee([(int) $leave->emp_id])[(int) $leave->emp_id] ?? 0;
+
+        $this->notifyRequesterOnDecision($requester, $leave->fresh(), $actorName, $openCount);
+
+        return [
+            'status' => 200,
+            'data' => [
+                'message' => $newStatus === self::STATUS_APPROVED
+                    ? ($openCount > 0
+                        ? "Leave request approved. Reminder: employee currently has {$openCount} active ticket(s) that may need reassignment."
+                        : 'Leave request approved.')
+                    : 'Leave request rejected.',
+                'request' => $this->formatLeave($leave->fresh(), $requester, null, false, $openCount),
+                'active_open_tickets_count' => $openCount,
+            ],
+        ];
+    }
+
+    /**
+     * Map active approved leave records keyed by emp_id for directory & assignment pickers.
+     * Safe when the table does not exist yet in isolated test databases.
+     */
+    public function activeLeavesByEmpIds(array $empIds = [], ?string $onDate = null): array
+    {
+        try {
+            if (!Schema::hasTable('employee_leave_requests')) {
+                return [];
+            }
+            $today = $onDate ?: $this->todayInBusinessTz();
+            $query = EmployeeLeaveRequest::query()
+                ->where('status', self::STATUS_APPROVED)
+                ->where('start_date', '<=', $today)
+                ->where('end_date', '>=', $today);
+
+            if (!empty($empIds)) {
+                $query->whereIn('emp_id', array_map('intval', $empIds));
+            }
+
+            $map = [];
+            foreach ($query->get() as $leave) {
+                $map[(int) $leave->emp_id] = [
+                    'id' => (int) $leave->id,
+                    'leave_type' => $leave->leave_type,
+                    'start_date' => $leave->start_date->format('Y-m-d'),
+                    'end_date' => $leave->end_date->format('Y-m-d'),
+                    'reason' => $leave->reason,
+                ];
+            }
+
+            return $map;
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * Determine which approver tier owns a requester's leave approval.
+     */
+    public function determineApproverTier(object $employee, $user = null): string
+    {
+        $role = TicketingAccess::normalizeRole($user->role ?? $employee->role ?? '');
+        if ($role === 'admin' || TicketingAccess::isAdmin($employee)) {
+            return self::TIER_SUPERADMIN;
+        }
+
+        if ($this->managers->isManager($employee)) {
+            return $this->hasActiveBranchAdminFor($employee)
+                ? self::TIER_BRANCH_ADMIN
+                : self::TIER_SUPERADMIN;
+        }
+
+        $deptKey = $this->managers->normalize((string) ($employee->department ?? ''));
+        $managerCount = $deptKey !== '' ? ($this->managers->managerCounts([$deptKey])[$deptKey] ?? 0) : 0;
+        if ($managerCount > 0) {
+            return self::TIER_DEPARTMENT_MANAGER;
+        }
+
+        return $this->hasActiveBranchAdminFor($employee)
+            ? self::TIER_BRANCH_ADMIN
+            : self::TIER_SUPERADMIN;
+    }
+
+    protected function isApproverRole($user): bool
+    {
+        if (!$user || $user instanceof \App\Models\Client) {
+            return false;
+        }
+        if ($this->access->isSuperAdmin($user) || $this->access->isBranchAdmin($user)) {
+            return true;
+        }
+        $employee = $this->resolveEmployee($user);
+
+        return $employee ? $this->managers->isManager($employee) : false;
+    }
+
+    protected function canActorView($actorUser, ?object $actorEmp, EmployeeLeaveRequest $leave, object $requester): bool
+    {
+        if ($this->access->isSuperAdmin($actorUser)) {
+            return true;
+        }
+
+        if ($this->access->isBranchAdmin($actorUser)) {
+            return $this->sameBranch($actorUser, $actorEmp, $requester);
+        }
+
+        if ($actorEmp && $this->managers->isManager($actorEmp)) {
+            return $this->sameDepartment($actorEmp, $requester)
+                && !$this->managers->isManager($requester)
+                && !TicketingAccess::isAdmin($requester);
+        }
+
+        return false;
+    }
+
+    protected function canActorApprove($actorUser, ?object $actorEmp, EmployeeLeaveRequest $leave, object $requester): bool
+    {
+        if ($this->access->isSuperAdmin($actorUser)) {
+            return true;
+        }
+
+        if ($this->access->isBranchAdmin($actorUser)) {
+            if (!$this->sameBranch($actorUser, $actorEmp, $requester)) {
+                return false;
+            }
+            return in_array($leave->approver_tier, [self::TIER_BRANCH_ADMIN, self::TIER_DEPARTMENT_MANAGER], true);
+        }
+
+        if ($actorEmp && $this->managers->isManager($actorEmp)) {
+            return $leave->approver_tier === self::TIER_DEPARTMENT_MANAGER
+                && $this->sameDepartment($actorEmp, $requester)
+                && !$this->managers->isManager($requester)
+                && !TicketingAccess::isAdmin($requester);
+        }
+
+        return false;
+    }
+
+    protected function sameDepartment(object $a, object $b): bool
+    {
+        $deptA = $this->managers->normalize((string) ($a->department ?? ''));
+        $deptB = $this->managers->normalize((string) ($b->department ?? ''));
+
+        return $deptA !== '' && $deptA === $deptB;
+    }
+
+    protected function sameBranch($actorUser, ?object $actorEmp, object $requester): bool
+    {
+        $adminBranchId = $this->access->adminBranchId($actorUser);
+        $reqBranchId = !empty($requester->branch_id) ? (int) $requester->branch_id : null;
+        if ($adminBranchId && $reqBranchId) {
+            return $adminBranchId === $reqBranchId;
+        }
+
+        $actorBranch = strtolower(trim((string) ($actorUser->branch ?? $actorEmp->branch ?? '')));
+        $reqBranch = strtolower(trim((string) ($requester->branch ?? '')));
+
+        return $actorBranch !== '' && $actorBranch === $reqBranch;
+    }
+
+    protected function hasActiveBranchAdminFor(object $employee): bool
+    {
+        $query = DB::table('employees')
+            ->where('is_active', true)
+            ->where(function ($q) {
+                $q->whereRaw("LOWER(COALESCE(role, '')) IN ('admin', 'branch admin', 'administrator')")
+                  ->orWhereRaw("LOWER(COALESCE(position_level, '')) = 'admin'");
+            });
+
+        if (!empty($employee->branch_id)) {
+            $query->where('branch_id', (int) $employee->branch_id);
+        } elseif (!empty($employee->branch)) {
+            $query->whereRaw('LOWER(TRIM(COALESCE(branch, ""))) = ?', [strtolower(trim((string) $employee->branch))]);
+        }
+
+        return $query->exists();
+    }
+
+    protected function resolveEmployee($user): ?object
+    {
+        if (!$user || $user instanceof \App\Models\Client) {
+            return null;
+        }
+
+        $columns = ['emp_id', 'first_name', 'last_name', 'email', 'department', 'role', 'position_level', 'technical_role', 'branch', 'branch_id', 'is_active'];
+
+        $empId = $user->emp_id ?? $user->id ?? null;
+        if ($empId) {
+            $row = DB::table('employees')->where('emp_id', (int) $empId)->first($columns);
+            if ($row) {
+                return $row;
+            }
+        }
+
+        $email = strtolower(trim((string) ($user->email ?? '')));
+        return $email === ''
+            ? null
+            : DB::table('employees')->whereRaw('LOWER(email) = ?', [$email])->first($columns);
+    }
+
+    protected function openTicketCountsByEmployee(array $empIds): array
+    {
+        if (empty($empIds)) {
+            return [];
+        }
+
+        try {
+            if (!Schema::hasTable('ticket_assignments') || !Schema::hasTable('tickets') || !Schema::hasTable('ticket_statuses')) {
+                return [];
+            }
+
+            return DB::table('ticket_assignments as ta')
+                ->join('tickets as t', 'ta.ticket_ID', '=', 't.ticket_ID')
+                ->join('ticket_statuses as ts', 't.ticket_status_ID', '=', 'ts.status_ID')
+                ->whereIn('ta.employee_ID', array_map('intval', $empIds))
+                ->whereNotIn('ta.assignment_status', [DepartmentRoutingService::CLOSED_STATUS, 'reassigned', 'declined', 'rejected'])
+                ->whereNotIn(DB::raw('LOWER(TRIM(ts.status_name))'), ['closed', 'resolved', 'cancelled'])
+                ->selectRaw('ta.employee_ID as emp_id, COUNT(DISTINCT ta.ticket_ID) as total')
+                ->groupBy('ta.employee_ID')
+                ->pluck('total', 'emp_id')
+                ->map(fn ($n) => (int) $n)
+                ->all();
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    protected function notifyApproversOnSubmit(object $requester, EmployeeLeaveRequest $leave): void
+    {
+        $requesterName = trim(($requester->first_name ?? '') . ' ' . ($requester->last_name ?? '')) ?: ($requester->email ?? 'Employee');
+        $range = $leave->start_date->format('M d, Y') . ' to ' . $leave->end_date->format('M d, Y');
+        $title = "Leave Request: {$requesterName}";
+        $message = "{$requesterName} ({$requester->department}) requested {$leave->leave_type} leave from {$range}.";
+
+        $approvers = $this->findApproverRecipients($requester, $leave->approver_tier);
+        foreach ($approvers as $approver) {
+            if ((int) $approver->emp_id === (int) $requester->emp_id) {
+                continue;
+            }
+            $this->notifications->notifyRecipient(
+                (int) $approver->emp_id,
+                'employee',
+                $title,
+                $message,
+                null,
+                ['type' => 'leave_request', 'leave_request_id' => $leave->id, 'emp_id' => (int) $requester->emp_id],
+                'status_update',
+                true
+            );
+        }
+    }
+
+    protected function notifyRequesterOnDecision(object $requester, EmployeeLeaveRequest $leave, string $actorName, int $openCount): void
+    {
+        $range = $leave->start_date->format('M d, Y') . ' to ' . $leave->end_date->format('M d, Y');
+        $statusWord = $leave->status === self::STATUS_APPROVED ? 'Approved' : 'Rejected';
+        $title = "Leave Request {$statusWord}";
+        $message = "Your {$leave->leave_type} leave request ({$range}) was " . strtolower($statusWord) . " by {$actorName}.";
+        if ($leave->status === self::STATUS_APPROVED && $openCount > 0) {
+            $message .= " You currently have {$openCount} active ticket(s) that may be reassigned while you are away.";
+        }
+
+        $this->notifications->notifyRecipient(
+            (int) $requester->emp_id,
+            'employee',
+            $title,
+            $message,
+            null,
+            ['type' => 'leave_decision', 'leave_request_id' => $leave->id, 'status' => $leave->status],
+            'status_update',
+            true
+        );
+    }
+
+    protected function findApproverRecipients(object $requester, string $tier)
+    {
+        if ($tier === self::TIER_DEPARTMENT_MANAGER) {
+            $deptName = trim((string) ($requester->department ?? ''));
+            if ($deptName !== '') {
+                $managers = $this->managers->managersFor((object) ['name' => $deptName]);
+                if ($managers->isNotEmpty()) {
+                    return $managers;
+                }
+            }
+        }
+
+        if ($tier === self::TIER_BRANCH_ADMIN || $tier === self::TIER_DEPARTMENT_MANAGER) {
+            $admins = DB::table('employees')
+                ->where('is_active', true)
+                ->where(function ($q) {
+                    $q->whereRaw("LOWER(COALESCE(role, '')) IN ('admin', 'branch admin', 'administrator')")
+                      ->orWhereRaw("LOWER(COALESCE(position_level, '')) = 'admin'");
+                })
+                ->when(!empty($requester->branch_id), fn ($q) => $q->where('branch_id', (int) $requester->branch_id))
+                ->get(['emp_id', 'email', 'first_name', 'last_name']);
+            if ($admins->isNotEmpty()) {
+                return $admins;
+            }
+        }
+
+        return DB::table('employees')
+            ->where('is_active', true)
+            ->whereRaw("LOWER(COALESCE(role, '')) IN ('superadmin', 'super admin', 'system administrator')")
+            ->get(['emp_id', 'email', 'first_name', 'last_name']);
+    }
+
+    protected function formatLeave(
+        EmployeeLeaveRequest $leave,
+        ?object $requester = null,
+        $requesterUser = null,
+        bool $canAct = false,
+        int $activeOpenTicketsCount = 0
+    ): array {
+        $reqName = $requester
+            ? trim(($requester->first_name ?? '') . ' ' . ($requester->last_name ?? ''))
+            : trim((string) ($requesterUser->name ?? ''));
+
+        return [
+            'id' => (int) $leave->id,
+            'emp_id' => (int) $leave->emp_id,
+            'employee_name' => $reqName !== '' ? $reqName : ($requester->email ?? 'Employee'),
+            'employee_email' => $requester->email ?? $requesterUser->email ?? null,
+            'department' => $requester->department ?? $requesterUser->department ?? null,
+            'branch' => $requester->branch ?? $requesterUser->branch ?? null,
+            'employee_role' => $requester->role ?? $requesterUser->role ?? null,
+            'leave_type' => $leave->leave_type,
+            'start_date' => $leave->start_date->format('Y-m-d'),
+            'end_date' => $leave->end_date->format('Y-m-d'),
+            'days_count' => $leave->start_date->diffInDays($leave->end_date) + 1,
+            'reason' => $leave->reason,
+            'status' => $leave->status,
+            'approver_tier' => $leave->approver_tier,
+            'approver_tier_label' => $this->approverTierLabel($leave->approver_tier),
+            'approver_emp_id' => $leave->approver_emp_id,
+            'approver_name' => $leave->approver_name,
+            'decision_note' => $leave->decision_note,
+            'decided_at' => $leave->decided_at ? $leave->decided_at->toISOString() : null,
+            'created_at' => $leave->created_at ? $leave->created_at->toISOString() : null,
+            'can_act' => $canAct,
+            'active_open_tickets_count' => $activeOpenTicketsCount,
+        ];
+    }
+
+    protected function approverTierLabel(string $tier): string
+    {
+        return match ($tier) {
+            self::TIER_SUPERADMIN => 'Superadmin',
+            self::TIER_BRANCH_ADMIN => 'Branch Admin',
+            default => 'Department Manager',
+        };
+    }
+
+    protected function todayInBusinessTz(): string
+    {
+        try {
+            $config = app(BusinessHoursCalculator::class)->config();
+            $tz = (string) ($config['timezone'] ?? 'Asia/Manila');
+            return Carbon::now($tz)->toDateString();
+        } catch (\Throwable $e) {
+            return Carbon::now('Asia/Manila')->toDateString();
+        }
+    }
+}

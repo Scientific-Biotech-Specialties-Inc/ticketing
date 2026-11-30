@@ -66,6 +66,20 @@ export default function EmployeeTicketUpdate() {
     return val ? Number(String(val).replace(/\D/g, '')) : null;
   }, [location.search]);
 
+  const managerRouteBase = useMemo(() => {
+    const p = location.pathname.toLowerCase();
+    if (p.startsWith('/service-manager')) return '/service-manager';
+    if (p.startsWith('/it-manager')) return '/it-manager';
+    const role = String(user?.role || '').toLowerCase().trim();
+    if (role === 'service_manager' || role === 'service manager' || role === 'service department manager') {
+      return '/service-manager';
+    }
+    if (role === 'it_manager' || role === 'it manager' || role === 'it department manager') {
+      return '/it-manager';
+    }
+    return null;
+  }, [location.pathname, user?.role]);
+
   const [ticket, setTicket] = useState(state?.ticket ?? null);
   const [statusDraft, setStatusDraft] = useState(state?.ticket?.status ?? '');
   const [remarks, setRemarks] = useState('');
@@ -206,11 +220,11 @@ export default function EmployeeTicketUpdate() {
 
   useEffect(() => {
     if (!numericId) {
-      navigate('/employee/machine', { replace: true });
+      navigate(managerRouteBase ? `${managerRouteBase}/tickets` : '/employee/machine', { replace: true });
     } else {
       loadTicketData();
     }
-  }, [numericId]);
+  }, [numericId, managerRouteBase]);
 
   useEffect(() => {
     if (ticket) {
@@ -555,6 +569,12 @@ export default function EmployeeTicketUpdate() {
   if (!ticket) return null;
 
   const backDestination = () => {
+    if (state?.returnTo) {
+      return state.returnTo;
+    }
+    if (managerRouteBase) {
+      return `${managerRouteBase}/tickets`;
+    }
     const activeStatuses = ['In Progress', 'Pending', 'Pending Evaluation', 'On Hold'];
     const historyStatuses = ['Closed', 'Resolved'];
     if (ticket && activeStatuses.includes(ticket.status)) {
@@ -566,6 +586,9 @@ export default function EmployeeTicketUpdate() {
   };
 
   const backLabel = () => {
+    if (managerRouteBase) {
+      return 'Back to My Tickets';
+    }
     if (ticket && ['In Progress', 'Pending', 'Pending Evaluation', 'On Hold'].includes(ticket.status)) {
       return 'Back to Assigned Tickets';
     } else if (ticket && ['Closed', 'Resolved'].includes(ticket.status)) {
@@ -581,7 +604,7 @@ export default function EmployeeTicketUpdate() {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => navigate(backDestination())}
+          onClick={() => navigate(backDestination(), managerRouteBase ? { state: { view: 'mine' } } : undefined)}
           className="text-primary hover:text-primary gap-2 -ml-2 font-medium"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -733,7 +756,7 @@ export default function EmployeeTicketUpdate() {
               ticketId={numericId}
               ticket={ticket}
               user={user}
-              onViewRelatedTicket={(machineId) => {
+              onViewRelatedTicket={managerRouteBase ? undefined : (machineId) => {
                 navigate('/employee/progress', { state: { machineFilter: machineId } });
               }}
             />
@@ -1315,7 +1338,7 @@ export default function EmployeeTicketUpdate() {
                 type="button"
                 variant="default"
                 size="sm"
-                onClick={() => navigate('/employee/messages', { state: { selectedTicketId: numericId, autoSelectTicketId: numericId } })}
+                onClick={() => navigate(managerRouteBase ? `${managerRouteBase}/messages` : '/employee/messages', { state: { selectedTicketId: numericId, autoSelectTicketId: numericId } })}
                 className="text-xs font-semibold gap-2 bg-[#252578] hover:bg-[#1d1d60] text-white shrink-0 cursor-pointer h-9 px-4"
               >
                 <MessageSquare className="w-4 h-4" />

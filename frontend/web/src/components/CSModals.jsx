@@ -201,7 +201,7 @@ const performTicketEscalation = async ({ ticket, managers = [], departments = []
    CONFIRMATION DIALOG
 ───────────────────────────────────────────── */
 /**
- * Confirmation before CS resolves a ticket from the Incoming modal. Remarks are required.
+ * Confirmation before CS resolves or closes a ticket (Incoming and Assigned modals). Remarks are required.
  */
 export function ResolveRemarksDialog({ onConfirm, onCancel, isSaving = false, error = '' }) {
   useLockBodyScroll(true);
@@ -285,7 +285,7 @@ export function ResolveRemarksDialog({ onConfirm, onCancel, isSaving = false, er
 export const CANCEL_TICKET_REASONS = ['Duplicate ticket', 'Spam or test ticket', 'Raised in error', 'Other'];
 
 /**
- * Confirmation before CS cancels a ticket from the Incoming modal. A reason is required:
+ * Confirmation before CS cancels a ticket (Incoming and Assigned modals). A reason is required:
  * a cancelled ticket is not counted as resolved, and the reason shows on the timeline.
  */
 export function CancelTicketDialog({ onConfirm, onCancel, isSaving = false, error = '' }) {
@@ -990,7 +990,7 @@ const getMessagesPath = () => {
   return '/cs/messages';
 };
 
-export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, readOnly = false, isLoadingDetails = false, onManagerReassignmentSeen }) {
+export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, onCloseTicket, onCancelTicket, readOnly = false, isLoadingDetails = false, onManagerReassignmentSeen }) {
   // Follow the backend while the summary is open so assignee/status changes made elsewhere
   // (another CS agent, the employee accepting) show up without closing and reopening it.
   const { ticket: liveTicket, refresh: refreshLiveTicket } = useLiveTicket(ticketProp);
@@ -1024,6 +1024,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [showResumeConfirm, setShowResumeConfirm] = useState(false);
+  // Every action that ends the ticket asks first. resolveConfirm holds where Resolve was clicked
+  // ('footer' | 'proof') so the proof approval keeps its own timeline entry.
+  const [resolveConfirm, setResolveConfirm] = useState(null);
+  const [resolveError, setResolveError] = useState('');
+  const [showCancelTicketDialog, setShowCancelTicketDialog] = useState(false);
+  const [isCancellingTicket, setIsCancellingTicket] = useState(false);
+  const [cancelTicketError, setCancelTicketError] = useState('');
   const [previewFile, setPreviewFile] = useState(null);
 
   // Active Tab state: 'details' | 'timeline' | 'notes' | 'files'
@@ -1821,6 +1828,87 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const viewedProofCount = proofFiles.filter((f, i) => viewedProofKeys.has(proofKeyOf(f, i))).length;
   const allProofViewed = hasProof && viewedProofCount === proofFiles.length;
 
+  // Close and Cancel follow the superadmin Transition Matrix (the backend sends allowed_transitions
+  // for the ticket's current state). A Pending Evaluation ticket still needs every proof viewed.
+  const allowedTransitions = Array.isArray(ticket?.allowed_transitions) ? ticket.allowed_transitions : [];
+  const canCloseTicket = !readOnly && typeof onCloseTicket === 'function' && allowedTransitions.includes('Closed');
+  const closeBlockedByProof = currentStatus === 'Pending Evaluation' && isExternal && hasProof && !allProofViewed;
+  const canCancelTicket = !readOnly && typeof onCancelTicket === 'function' && allowedTransitions.includes('Cancelled');
+  const isResolveFlowStatus = currentStatus === 'In Progress' || currentStatus === 'Pending Evaluation';
+  const showResolvePrimary = isResolveFlowStatus
+    && typeof onStatusUpdate === 'function'
+    && !ticket.reassignmentRequested
+    && !(isBreached && !ticket.updated_by_technician);
+  // The footer's Resolve button already closes the ticket, so the menu only offers Close otherwise.
+  const showCloseInMenu = canCloseTicket && !showResolvePrimary;
+  const showEscalateInMenu = !readOnly && !isAlreadyEscalated && (canEscalateFromStatus || Boolean(ticket.reassignmentRequested));
+
+  const openResolveConfirm = (source) => {
+    if (isExternal && hasProof && !allProofViewed) {
+      if (source === 'proof') {
+        openNextUnviewedProof();
+      } else {
+        setActionErrorNotice('Please view every proof of completion document before resolving this ticket.');
+      }
+      return;
+    }
+    setResolveError('');
+    setResolveConfirm(source);
+  };
+
+  // Runs after the CS agent confirms. With onCloseTicket the dedicated close endpoint is used, so the
+  // Transition Matrix and proof review gate are checked server side and the remarks are recorded.
+  const performResolve = async (remarks) => {
+    const source = resolveConfirm;
+    setIsProcessing(true);
+    setResolveError('');
+    try {
+      if (typeof onCloseTicket === 'function') {
+        await onCloseTicket(ticket, remarks);
+      } else {
+        const timestamp = new Date().toISOString();
+        await onStatusUpdate({
+          id: ticket.id,
+          status: 'Closed',
+          ...(source === 'proof' ? { proofRejected: false } : {}),
+          timeline: [
+            source === 'proof'
+              ? { id: `proof-approve-${Date.now()}`, type: 'proof', text: 'Proof approved by CS. Ticket closed.', timestamp }
+              : { id: `status-closed-${Date.now()}`, type: 'status', text: 'Ticket resolved and closed by CS Representative.', timestamp },
+          ],
+        });
+      }
+      setResolveConfirm(null);
+      onClose();
+    } catch (err) {
+      console.error(err);
+      const message = err?.response?.data?.message || 'Failed to resolve the ticket. Please try again.';
+      if (typeof onCloseTicket === 'function') {
+        // The remarks dialog stays open and shows why the close was refused.
+        setResolveError(message);
+      } else {
+        setResolveConfirm(null);
+        setActionErrorNotice(message);
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const performCancel = async (reason) => {
+    setIsCancellingTicket(true);
+    setCancelTicketError('');
+    try {
+      await onCancelTicket(ticket, reason);
+      setShowCancelTicketDialog(false);
+      onClose();
+    } catch (err) {
+      setCancelTicketError(err?.response?.data?.message || 'Failed to cancel the ticket. Please try again.');
+    } finally {
+      setIsCancellingTicket(false);
+    }
+  };
+
   const markProofViewed = (key) =>
     setViewedProofKeys((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
 
@@ -1951,35 +2039,64 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                       </span>
                     </span>
                   )}
-                  {canEscalateFromStatus && !ticket.reassignmentRequested && !isAlreadyEscalated && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEscalateError('');
-                        setShowEscalateModal(true);
-                      }}
-                      title="Escalate this ticket to a manager"
-                      className="h-9 px-4 border border-[#B42318] text-[#B42318] hover:bg-red-50 text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                      <span>Escalate</span>
-                    </button>
+                  {/* Less frequent actions share one menu, as in the Incoming modal. Escalate comes
+                      first; the actions that end the ticket sit below a divider. */}
+                  {(showEscalateInMenu || showCloseInMenu || canCancelTicket) && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={isProcessing || isEscalating || isCancellingTicket}
+                          data-testid="summary-more-actions"
+                          className="h-9 px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>More actions</span>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" side="top" className="min-w-[200px]">
+                        {showEscalateInMenu && (
+                          <DropdownMenuItem
+                            onSelect={() => { setEscalateError(''); setShowEscalateModal(true); }}
+                            title="Escalate this ticket to a manager"
+                            data-testid="summary-escalate"
+                          >
+                            <ArrowUpRight className="w-4 h-4 mr-2" />
+                            Escalate
+                          </DropdownMenuItem>
+                        )}
+                        {showEscalateInMenu && (showCloseInMenu || canCancelTicket) && <DropdownMenuSeparator />}
+                        {showCloseInMenu && (
+                          <DropdownMenuItem
+                            destructive
+                            disabled={closeBlockedByProof}
+                            onSelect={() => openResolveConfirm('footer')}
+                            title={closeBlockedByProof ? 'View every proof of completion document before closing.' : undefined}
+                            data-testid="summary-close-ticket"
+                          >
+                            <CheckCircle2 className="w-4 h-4 mr-2" />
+                            Close Ticket
+                          </DropdownMenuItem>
+                        )}
+                        {canCancelTicket && (
+                          <DropdownMenuItem
+                            destructive
+                            onSelect={() => { setCancelTicketError(''); setShowCancelTicketDialog(true); }}
+                            title="Cancel this ticket. A reason is required."
+                            data-testid="summary-cancel-ticket"
+                          >
+                            <Ban className="w-4 h-4 mr-2" />
+                            Cancel Ticket
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   )}
-                  {/* If pending reassignment: No Reassign here since DecisionCard handles it; offer Escalate */}
-                  {ticket.reassignmentRequested ? (isAlreadyEscalated ? null : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEscalateError('');
-                        setShowEscalateModal(true);
-                      }}
-                      className="h-9 px-4 border border-[#B42318] text-[#B42318] hover:bg-red-50 text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                      <span>Escalate</span>
-                    </button>
-                  )) : isBreached && !ticket.updated_by_technician ? (
-                    /* Breached with no technician update: already auto-escalated (badge above), no other primary */
+                  {ticket.reassignmentRequested ? (
+                    /* Pending reassignment: the DecisionCard handles Reassign, Escalate is in More actions */
+                    null
+                  ) : isBreached && !ticket.updated_by_technician ? (
+                    /* Breached with no technician update: already auto-escalated (badge above). Close stays in More actions. */
                     null
                   ) : currentStatus === 'On Hold' && typeof onStatusUpdate === 'function' ? (
                     /* On Hold -> Resume is primary */
@@ -1992,40 +2109,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                       {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                       <span>Resume</span>
                     </button>
-                  ) : (currentStatus === 'In Progress' || currentStatus === 'Pending Evaluation') && typeof onStatusUpdate === 'function' ? (
-                    /* In Progress -> Resolve ticket is primary */
+                  ) : showResolvePrimary ? (
+                    /* In Progress -> Resolve ticket is primary (asks for confirmation first) */
                     <button
                       type="button"
                       disabled={isProcessing || (isExternal && hasProof && !allProofViewed)}
                       title={isExternal && hasProof && !allProofViewed ? 'View every proof of completion document before resolving.' : undefined}
-                      onClick={async () => {
-                        if (isExternal && hasProof && !allProofViewed) {
-                          window.alert('Please view every proof of completion document before resolving this ticket.');
-                          return;
-                        }
-                        setIsProcessing(true);
-                        try {
-                          const timestamp = new Date().toISOString();
-                          await onStatusUpdate({
-                            id: ticket.id,
-                            status: 'Closed',
-                            timeline: [
-                              {
-                                id: `status-closed-${Date.now()}`,
-                                type: 'status',
-                                text: 'Ticket resolved and closed by CS Representative.',
-                                timestamp,
-                              }
-                            ]
-                          });
-                          onClose();
-                        } catch (err) {
-                          console.error(err);
-                          window.alert(err.response?.data?.message || 'Failed to resolve the ticket. Please try again.');
-                        } finally {
-                          setIsProcessing(false);
-                        }
-                      }}
+                      onClick={() => openResolveConfirm('footer')}
                       className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
                     >
                       {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : null}
@@ -2393,29 +2483,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                       type="button"
                       disabled={isProcessing || isLoadingDetails || !hasProof}
                       title={isLoadingDetails ? 'Loading proof of completion files...' : !hasProof ? 'No proof of completion was uploaded, so the ticket cannot be resolved here.' : undefined}
-                      onClick={async () => {
-                        // CS must see every proof document before the ticket can be resolved.
-                        if (!allProofViewed) {
-                          openNextUnviewedProof();
-                          return;
-                        }
-                        setIsProcessing(true);
-                        try {
-                          const timestamp = new Date().toISOString();
-                          await onStatusUpdate({
-                            id: ticket.id,
-                            status: 'Closed',
-                            proofRejected: false,
-                            timeline: [{ id: `proof-approve-${Date.now()}`, type: 'proof', text: 'Proof approved by CS. Ticket closed.', timestamp }],
-                          });
-                          onClose();
-                        } catch (err) {
-                          console.error(err);
-                          setActionErrorNotice(err?.response?.data?.message || 'Failed to resolve the ticket. Please try again.');
-                        } finally {
-                          setIsProcessing(false);
-                        }
-                      }}
+                      // CS must see every proof document before the ticket can be resolved.
+                      onClick={() => openResolveConfirm('proof')}
                       className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : allProofViewed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -2648,6 +2717,35 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         technicianName={requestingEmployee.name}
         isSubmitting={isProcessing}
       />
+
+      {/* Resolve / Close confirmation */}
+      {resolveConfirm && (typeof onCloseTicket === 'function' ? (
+        <ResolveRemarksDialog
+          isSaving={isProcessing}
+          error={resolveError}
+          onCancel={() => { setResolveConfirm(null); setResolveError(''); }}
+          onConfirm={performResolve}
+        />
+      ) : (
+        <ConfirmDialog
+          title="Resolve this ticket?"
+          message="The ticket will be marked resolved and closed."
+          confirmText="Yes, Resolve"
+          isSaving={isProcessing}
+          onCancel={() => setResolveConfirm(null)}
+          onConfirm={() => performResolve('')}
+        />
+      ))}
+
+      {/* Cancel confirmation (reason required) */}
+      {showCancelTicketDialog && (
+        <CancelTicketDialog
+          isSaving={isCancellingTicket}
+          error={cancelTicketError}
+          onCancel={() => { setShowCancelTicketDialog(false); setCancelTicketError(''); }}
+          onConfirm={performCancel}
+        />
+      )}
 
       {/* Escalate Modal */}
       <EscalateTicketModal

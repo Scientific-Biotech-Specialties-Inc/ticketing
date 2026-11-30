@@ -503,6 +503,34 @@ class TicketNotificationService
         return null;
     }
 
+
+    /**
+     * Fills ticket_status / previous_status for status templates when the caller did not pass them,
+     * so the email never shows a guessed status. The new status comes from the change message
+     * ("from \"X\" to \"Y\"" or "updated to \"Y\"") or the ticket's current row.
+     */
+    protected function withStatusData(int $ticketId, string $message, array $data): array
+    {
+        if (preg_match('/from\s+"([^"]+)"\s+to\s+"([^"]+)"/i', $message, $m)) {
+            $data['previous_status'] = $data['previous_status'] ?? $m[1];
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[2];
+        } elseif (preg_match('/updated to\s+"([^"]+)"/i', $message, $m)) {
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[1];
+        }
+
+        if (empty($data['ticket_status'])) {
+            $current = DB::table('tickets')
+                ->join('ticket_statuses', 'ticket_statuses.ticket_status_ID', '=', 'tickets.ticket_status_ID')
+                ->where('tickets.ticket_ID', $ticketId)
+                ->value('ticket_statuses.status_name');
+            if ($current) {
+                $data['ticket_status'] = $current;
+            }
+        }
+
+        return $data;
+    }
+
     /**
      * Dispatches a template-driven email via configuration-service.
      */
@@ -598,7 +626,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -612,7 +640,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                trim(($employee->first_name ?? '') . ' ' . ($employee->last_name ?? ''))
             );
             $this->dispatchEmail($employee->email, $mailable, $alertKey);
         } catch (\Exception $e) {
@@ -702,7 +731,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -716,7 +745,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                (string) ($client->client_name ?? '')
             );
             $this->dispatchEmail($client->email, $mailable, $alertKey);
         } catch (\Exception $e) {

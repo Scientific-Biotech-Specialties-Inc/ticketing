@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { LayoutDashboard, BarChart3, UserCheck, ArrowUpCircle } from 'lucide-react';
+import { LayoutDashboard, BarChart3, UserCheck, ArrowUpCircle, CalendarOff } from 'lucide-react';
 import SidebarBase from './SidebarBase';
 import { getAdminEscalations, ADMIN_ESCALATIONS_CHANGED } from '@/services/ticketService';
+import usePendingLeaveCount from '@/hooks/usePendingLeaveCount';
 
 const REFRESH_MS = 60000;
 
@@ -31,6 +32,7 @@ function useOpenEscalationCount() {
 
 export default function SidebarAdmin({ collapsed, onHoverChange }) {
   const openEscalations = useOpenEscalationCount();
+  const pendingLeaves = usePendingLeaveCount();
 
   const navItems = [
     { name: 'Dashboard', path: '/admin/dashboard', icon: <LayoutDashboard size={20} /> },
@@ -38,6 +40,7 @@ export default function SidebarAdmin({ collapsed, onHoverChange }) {
     { name: 'Escalations', path: '/admin/escalations', icon: <ArrowUpCircle size={20} />, badge: openEscalations },
     // Spec 0045 (AC-10): designate ticketing employees in the admin's own branch.
     { name: 'Ticketing Employees', path: '/admin/ticketing-employees', icon: <UserCheck size={20} /> },
+    { name: 'Leave Approvals', path: '/admin/leave-requests', icon: <CalendarOff size={20} />, badge: pendingLeaves },
     { name: 'Reports', path: '/admin/reports', icon: <BarChart3 size={20} /> },
   ];
 

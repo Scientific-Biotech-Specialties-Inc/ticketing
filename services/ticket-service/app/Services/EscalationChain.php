@@ -260,7 +260,7 @@ class EscalationChain
      */
     public function canEscalateToBranchAdmin(object $ticket, int $empId): bool
     {
-        if ($empId <= 0 || !$this->isEscalated($ticket)) {
+        if ($empId <= 0) {
             return false;
         }
 
@@ -269,11 +269,126 @@ class EscalationChain
             return false;
         }
 
+        // A team lead working the ticket themself has no one between them and the branch admin.
+        if (!$this->isEscalated($ticket)) {
+            return $this->worksTicketAsTeamLead($ticket, $empId);
+        }
+
         if (in_array($empId, $this->participants->teamLeadIdsFor($ticketId), true)) {
             return true;
         }
 
         return $this->managesWorkingDepartment($ticket, $empId);
+    }
+
+    /**
+     * Whether this team lead supervises the ticket and may close, hold or resume it: a team lead
+     * of the department working it (or one it was escalated to), on a ticket that is escalated or
+     * has an open SLA breach, while the branch admin does not hold it. A ticket the team lead works
+     * themself is not supervised: it ends with proof that Customer Service evaluates.
+     */
+    public function supervisesAsTeamLead(object $ticket, int $empId): bool
+    {
+        if ($empId <= 0) {
+            return false;
+        }
+        $ticket = $this->withStatusName($ticket);
+        if (in_array(strtolower(trim((string) ($ticket->status_name ?? ''))), ['resolved', 'closed', 'cancelled', 'discarded'], true)) {
+            return false;
+        }
+        if ($this->holdsAssignment($ticket, $empId)) {
+            return false;
+        }
+
+        $ticketId = (int) $ticket->ticket_ID;
+        $inScope = in_array($empId, $this->participants->teamLeadIdsFor($ticketId), true)
+            || $this->managesWorkingDepartment($ticket, $empId);
+        if (!$inScope) {
+            return false;
+        }
+        if (in_array($ticketId, $this->participants->ticketIdsWithBranchAdmin([$ticketId]), true)) {
+            return false;
+        }
+
+        return $this->isEscalated($ticket)
+            || app(\Ticketing\Reporting\SlaOutcomeService::class)->isOpenBreach($ticket);
+    }
+
+    /**
+     * Whether this team lead put the ticket on hold (its latest hold) and still manages the
+     * department working it, so they may resume it. A held ticket is neither escalated nor
+     * breaching (its SLA is paused), so supervision alone would leave it stuck.
+     */
+    public function heldByTeamLead(object $ticket, int $empId): bool
+    {
+        if ($empId <= 0 || (int) ($ticket->ticket_status_ID ?? 0) !== TicketStateMachine::STATUS_ID_ON_HOLD) {
+            return false;
+        }
+
+        $lastHoldBy = DB::table('ticket_audit_logs')
+            ->where('ticket_ID', (int) $ticket->ticket_ID)
+            ->where('action_type', 'hold')
+            ->orderByDesc('created_at')
+            ->orderByDesc('log_ID')
+            ->value('action_by_ID');
+
+        return (int) $lastHoldBy === $empId && $this->managesWorkingDepartment($ticket, $empId);
+    }
+
+    /** Whether the employee is on the ticket: its assigned_to, or an open assignment row. */
+    private function holdsAssignment(object $ticket, int $empId): bool
+    {
+        if ((int) ($ticket->assigned_to ?? 0) === $empId) {
+            return true;
+        }
+
+        return DB::table('ticket_assignments')
+            ->where('ticket_ID', (int) $ticket->ticket_ID)
+            ->where('employee_ID', $empId)
+            ->whereIn('assignment_status', ['assigned', 'accepted'])
+            ->exists();
+    }
+
+    /** The ticket with status_name, loading it when the caller passed a bare tickets row. */
+    private function withStatusName(object $ticket): object
+    {
+        if (isset($ticket->status_name)) {
+            return $ticket;
+        }
+
+        return DB::table('tickets as t')
+            ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
+            ->where('t.ticket_ID', (int) $ticket->ticket_ID)
+            ->select('t.*', 'ts.status_name')
+            ->first() ?? $ticket;
+    }
+
+    /**
+     * Whether this team lead accepted the ticket and is working it themself: In Progress, owned by an
+     * employee (not CS), with the team lead as the assignee or an accepted assignment.
+     */
+    public function worksTicketAsTeamLead(object $ticket, int $empId): bool
+    {
+        if ($empId <= 0
+            || (int) ($ticket->ticket_status_ID ?? 0) !== TicketStateMachine::STATUS_ID_IN_PROGRESS
+            || ($ticket->in_progress_owner ?? null) === TicketStateMachine::OWNER_CS) {
+            return false;
+        }
+
+        $employee = DB::table('employees')->where('emp_id', $empId)->first(['emp_id', 'department', 'branch_id', 'position_level', 'role', 'is_active']);
+        if (!$this->isTeamLeadEmployee($employee)) {
+            return false;
+        }
+
+        if ((int) ($ticket->assigned_to ?? 0) === $empId) {
+            return true;
+        }
+
+        return DB::table('ticket_assignments')
+            ->where('ticket_ID', (int) $ticket->ticket_ID)
+            ->where('employee_ID', $empId)
+            ->where('assignment_status', 'accepted')
+            ->exists();
     }
 
     /**
@@ -380,9 +495,34 @@ class EscalationChain
         $actorId = (int) ($actor->emp_id ?? 0);
         if (!$this->canEscalateToBranchAdmin($ticket, $actorId)) {
             return ['status' => 403, 'data' => [
-                'message' => 'Only the team lead this ticket was escalated to can escalate it to the branch admin, while the branch admin does not already hold it.',
+                'message' => 'Only the team lead this ticket was escalated to, or a team lead working it themself, can escalate it to the branch admin, while the branch admin does not already hold it.',
                 'code' => 'CANNOT_ESCALATE_TO_BRANCH_ADMIN',
             ]];
+        }
+
+        // A ticket the team lead works themself is In Progress: it becomes Escalated first (checked
+        // against the Transition Matrix), because the branch admin only holds Escalated tickets.
+        if (!$this->isEscalated($ticket)) {
+            if (empty($this->branchAdminIds($ticket))) {
+                return ['status' => 422, 'data' => [
+                    'message' => 'This branch has no branch admin, so the escalation stays with the team lead.',
+                    'code' => 'NO_BRANCH_ADMIN',
+                ]];
+            }
+            try {
+                $result = app(TicketStateMachine::class)->applyTransition($ticketId, TicketStateMachine::STATE_ESCALATED, ['reason' => $reason], $actor);
+            } catch (\App\Exceptions\InvalidTicketTransitionException $e) {
+                return ['status' => 422, 'data' => ['message' => $e->getMessage(), 'code' => 'INVALID_TICKET_TRANSITION']];
+            }
+            if ((int) ($result['status'] ?? 500) >= 300) {
+                return $result;
+            }
+            DB::table('tickets')->where('ticket_ID', $ticketId)->update(['escalation_reason' => $reason]);
+            $ticket = DB::table('tickets as t')
+                ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
+                ->where('t.ticket_ID', $ticketId)
+                ->select('t.*', 'ts.status_name')
+                ->first();
         }
 
         $leadName = trim(($actor->first_name ?? '') . ' ' . ($actor->last_name ?? '')) ?: 'The team lead';

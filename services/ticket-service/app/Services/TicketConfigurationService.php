@@ -54,7 +54,7 @@ class TicketConfigurationService
             'description' => 'Initial ticket state upon customer or internal creation.',
         ],
         'In Progress (CS-owned)' => [
-            'allowed' => ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Escalated'],
+            'allowed' => ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Cancelled', 'Escalated'],
             'type' => 'editable',
             'description' => 'Ticket being triaged or actively handled directly by Customer Service.',
         ],
@@ -133,6 +133,7 @@ class TicketConfigurationService
         'startTime' => '08:00',
         'endTime' => '17:00',
         'workingDays' => [1, 2, 3, 4, 5],
+        'holidays' => [],
     ];
 
     /**
@@ -266,6 +267,7 @@ class TicketConfigurationService
                     'startTime' => (string) ($val['startTime'] ?? '08:00'),
                     'endTime' => (string) ($val['endTime'] ?? '17:00'),
                     'workingDays' => $days ?: [1, 2, 3, 4, 5],
+                    'holidays' => is_array($val['holidays'] ?? null) ? $val['holidays'] : [],
                 ];
             });
         } catch (\Throwable $e) {

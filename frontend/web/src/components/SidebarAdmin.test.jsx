@@ -14,6 +14,8 @@ vi.mock('@/context/AuthContext', () => ({
 vi.mock('@/services/ticketService', () => ({
   getAdminEscalations: vi.fn(() => Promise.resolve({ open_count: 3, tickets: [] })),
   ADMIN_ESCALATIONS_CHANGED: 'admin-escalations:changed',
+  getLeaveRequestsForApproval: vi.fn(() => Promise.resolve({ pending_count: 2, requests: [] })),
+  LEAVE_REQUESTS_CHANGED: 'leave-requests:changed',
 }));
 
 vi.mock('@/hooks/useLockBodyScroll', () => ({

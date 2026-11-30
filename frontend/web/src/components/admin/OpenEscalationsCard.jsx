@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
-import { ArrowUpCircle } from 'lucide-react';
-import { MetricCard } from '@/components/ui/metric-card';
+import { ArrowRight, ArrowUpCircle } from 'lucide-react';
+import { PersistentBanner } from '@/components/ui/alert-banner';
+import { Button } from '@/components/ui/button';
 import { getAdminEscalations, ADMIN_ESCALATIONS_CHANGED } from '@/services/ticketService';
 
 function Card({ onOpen }) {
@@ -22,16 +23,25 @@ function Card({ onOpen }) {
     };
   }, []);
 
+  if (!count) return null;
+
   return (
-    <MetricCard
-      title="Open Escalations"
-      value={count ?? 0}
-      loading={count === null}
-      subtitle={count ? 'Waiting on you' : 'Nothing waiting on you'}
-      showTooltip={false}
-      icon={<ArrowUpCircle className="w-5 h-5" />}
-      iconBg="bg-primary/10 text-primary"
-      onClick={onOpen}
+    <PersistentBanner
+      variant="warning"
+      className="items-start sm:items-center print:hidden"
+      icon={<ArrowUpCircle className="h-5 w-5" />}
+      title={`${count} open ${count === 1 ? 'escalation' : 'escalations'} waiting on you`}
+      message="Team leads escalated these tickets to the branch admin. Reassign, send back, or resolve them."
+      action={
+        <Button
+          size="sm"
+          onClick={onOpen}
+          className="text-xs gap-1.5 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium cursor-pointer shrink-0"
+        >
+          <span>View Escalations</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Button>
+      }
     />
   );
 }
@@ -41,7 +51,7 @@ function RoutedCard() {
   return <Card onOpen={() => navigate('/admin/escalations')} />;
 }
 
-/** The branch admin's open escalations on their dashboard; opens the Escalations page. */
+/** Conditional banner for the branch admin's open escalations; opens the Escalations page. */
 export default function OpenEscalationsCard() {
   return useInRouterContext() ? <RoutedCard /> : <Card />;
 }

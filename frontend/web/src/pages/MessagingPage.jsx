@@ -83,6 +83,12 @@ const checkIsEmployee = (user) => {
   return role === 'employee' || role.includes('service') || role.includes('engineer');
 };
 
+const checkIsAdminRole = (user) => {
+  if (!user) return false;
+  const role = (user.role || user.profile?.role?.name || '').toLowerCase().replace(/[\s_-]/g, '');
+  return ['superadmin', 'admin', 'itadmin'].includes(role);
+};
+
 // ─── Avatar Component ─────────────────────────────────────────────────────
 
 function Avatar({ name, size = 'md' }) {
@@ -106,6 +112,7 @@ export default function MessagingPage() {
 
   const isCS = checkIsCS(user);
   const isEmployee = checkIsEmployee(user);
+  const isAdmin = checkIsAdminRole(user);
   const isCustomer = !isCS && !isEmployee;
   // Service and IT managers also get the tickets escalated to them (they join to post).
   const isDeptManager = !isCS && (checkIsServiceManager(user) || checkIsItManager(user));
@@ -196,6 +203,8 @@ export default function MessagingPage() {
 
   const [messages, setMessages] = useState([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagingPolicy, setMessagingPolicy] = useState(null);
+  const [threadAccess, setThreadAccess] = useState({ canReply: true, readOnlyReason: null });
   const [messageInput, setMessageInput] = useState('');
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [uploadError, setUploadError] = useState(null);
@@ -267,11 +276,11 @@ export default function MessagingPage() {
           let assignedList = [];
           try {
             const msgConfig = await getMessagingConfiguration().catch(() => null);
-            const allowDelegated = Boolean(msgConfig?.allow_delegated_employee ?? true);
-            if (allowDelegated) {
-              const assigned = await getEmployeeAssignedTickets({ employeeEmail: user?.email, forceRefresh: true }).catch(() => []);
-              assignedList = Array.isArray(assigned) ? assigned : (assigned?.tickets || []);
+            if (active && msgConfig) {
+              setMessagingPolicy(msgConfig);
             }
+            const assigned = await getEmployeeAssignedTickets({ employeeEmail: user?.email, forceRefresh: true }).catch(() => []);
+            assignedList = Array.isArray(assigned) ? assigned : (assigned?.tickets || []);
           } catch (e) {
             console.warn('Failed loading assigned tickets for employee messaging', e);
           }
@@ -496,6 +505,26 @@ export default function MessagingPage() {
     isDeptManager && selectedContact?.escalatedToMe && !messagesLoading && !hasJoinedConversation
   );
 
+  const isPolicyReadOnly = useMemo(() => {
+    if (!selectedContact) return false;
+    if (threadAccess.canReply === false) return true;
+    if (!isEmployee || isCS || isAdmin) return false;
+    const isRequester = selectedContact.requested_by != null && Number(selectedContact.requested_by) === Number(userId);
+    if (isRequester || selectedContact.escalatedToMe) return false;
+    if (selectedContact.is_internal || selectedContact.type === 'internal') {
+      return messagingPolicy?.internal?.mode === 'requestor_cs_only';
+    }
+    return messagingPolicy?.allow_delegated_employee === false;
+  }, [selectedContact, threadAccess.canReply, isEmployee, isCS, isAdmin, userId, messagingPolicy]);
+
+  const policyReadOnlyReason = useMemo(() => {
+    if (threadAccess.readOnlyReason) return threadAccess.readOnlyReason;
+    if (selectedContact?.is_internal || selectedContact?.type === 'internal') {
+      return 'Read-only access: Only Customer Support and the requesting employee can reply in this thread. Use Internal Notes to communicate with CS.';
+    }
+    return 'Read-only access: Only Customer Support and the customer can reply in this thread. Use Internal Notes to communicate with CS.';
+  }, [threadAccess.readOnlyReason, selectedContact]);
+
   useEffect(() => { setJoinError(''); }, [selectedContactId]);
 
   const handleJoinConversation = useCallback(async () => {
@@ -528,12 +557,17 @@ export default function MessagingPage() {
     setMessagesLoading(true);
     setMessages([]);
     setLastMessageIdOnLoad(null);
+    setThreadAccess({ canReply: true, readOnlyReason: null });
 
     const numericTargetId = Number(String(selectedContactId).replace(/\D/g, ''));
 
     getTicketMessages(selectedContactId)
       .then(msgs => {
         if (active) {
+          setThreadAccess({
+            canReply: msgs?.canReply !== false,
+            readOnlyReason: msgs?.readOnlyReason || null,
+          });
           const filtered = (msgs || []).filter(m => !m.ticket_id || Number(m.ticket_id) === numericTargetId);
           setMessages(filtered);
           setMessagesLoading(false);
@@ -1606,7 +1640,7 @@ export default function MessagingPage() {
                                 {activeMenuMsgId === msgId && (
                                   <div className={`absolute bottom-6 bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-10 w-32 text-left text-xs ${isMine ? 'right-0' : 'left-0'}`}>
                                     {/* Spec 0037 (AC-17): a message that carries files stays exactly as sent. */}
-                                    {isAuthor && isWithinEditWindow(msg) && !(msg.attachments?.length > 0) && (
+                                    {!isPolicyReadOnly && isAuthor && isWithinEditWindow(msg) && !(msg.attachments?.length > 0) && (
                                       <button
                                         onClick={() => handleStartEdit(msg)}
                                         className="w-full px-3 py-1.5 hover:bg-gray-50 flex items-center gap-1.5 text-gray-700 cursor-pointer font-medium whitespace-nowrap"
@@ -1689,6 +1723,16 @@ export default function MessagingPage() {
                   <AlertCircle className="text-amber-800 shrink-0" size={18} />
                   <p className="text-xs text-amber-950 font-semibold">
                     You cannot send messages on an external ticket you created.
+                  </p>
+                </div>
+              ) : isPolicyReadOnly ? (
+                <div
+                  data-testid="messaging-readonly-banner"
+                  className="flex items-center justify-center gap-2 px-6 py-4 border-t border-amber-300 bg-amber-50 flex-shrink-0"
+                >
+                  <AlertCircle className="text-amber-800 shrink-0" size={18} />
+                  <p className="text-xs text-amber-950 font-semibold">
+                    {policyReadOnlyReason}
                   </p>
                 </div>
               ) : (

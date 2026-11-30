@@ -87,6 +87,7 @@ const AdminEmployees = React.lazy(() => import('./pages/AdminEmployees.jsx'));
 const AdminReports = React.lazy(() => import('./pages/AdminReports.jsx'));
 const AdminTicketingEmployees = React.lazy(() => import('./pages/AdminTicketingEmployees.jsx'));
 const AdminEscalations = React.lazy(() => import('./pages/AdminEscalations.jsx'));
+const LeaveApprovals = React.lazy(() => import('./pages/LeaveApprovals.jsx'));
 const ExternalFeedbackPage = React.lazy(() => import('./pages/ExternalFeedbackPage.jsx'));
 
 // ─── Employee Portal Gate ─────────────────────────────────────────────────────
@@ -361,10 +362,12 @@ function App() {
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<ITManagerDashboard />} />
                 <Route path="tickets" element={<ITManagerTickets />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="breached" element={<Navigate to="/it-manager/dashboard" replace />} />
                 <Route path="history" element={<CSHistory roleContext="it_manager" />} />
                 <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
                 <Route path="my-tickets" element={<EmployeeMyTickets roleContext="it_manager" />} />
+                <Route path="ticket-update" element={<EmployeeTicketUpdate />} />
                 <Route path="messages" element={<MessagingPage />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
@@ -382,10 +385,12 @@ function App() {
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<ServiceManagerDashboard />} />
                 <Route path="tickets" element={<ServiceManagerTickets />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="breached" element={<Navigate to="/service-manager/dashboard" replace />} />
                 <Route path="history" element={<CSHistory roleContext="service_manager" />} />
                 <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
                 <Route path="my-tickets" element={<EmployeeMyTickets roleContext="service_manager" />} />
+                <Route path="ticket-update" element={<EmployeeTicketUpdate />} />
                 <Route path="messages" element={<MessagingPage />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
@@ -403,6 +408,7 @@ function App() {
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<CSManagerDashboard />} />
                 <Route path="tickets" element={<CSManagerTickets />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="breached" element={<Navigate to="/cs-manager/dashboard" replace />} />
                 <Route path="history" element={<CSHistory roleContext="cs_manager" />} />
                 <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
@@ -461,6 +467,7 @@ function App() {
                 <Route path="log-retention" element={<SuperAdminAuditLogs defaultTab="retention" />} />
                 <Route path="history" element={<SuperAdminHistory />} />
                 <Route path="knowledge-base" element={<AIKnowledgeBase />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="settings" element={<SuperAdminSettings />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
@@ -483,6 +490,7 @@ function App() {
                 <Route path="reports" element={<AdminReports />} />
                 <Route path="ticketing-employees" element={<AdminTicketingEmployees />} />
                 <Route path="escalations" element={<AdminEscalations />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
               </Route>

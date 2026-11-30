@@ -9,6 +9,7 @@ import ProfileHero from '@/components/profile/ProfileHero';
 import PersonalInfoCard from '@/components/profile/PersonalInfoCard';
 import PreferencesCard from '@/components/profile/PreferencesCard';
 import SecurityCard from '@/components/profile/SecurityCard';
+import LeaveRequestsCard from '@/components/profile/LeaveRequestsCard';
 import SkeletonLoader from '@/components/SkeletonLoader';
 import { formatDisplayDate } from '@/utils/dateUtils';
 
@@ -205,6 +206,10 @@ export default function Profile() {
         <PersonalInfoCard profile={profile} onProfileUpdated={handleProfileUpdated} />
         <PreferencesCard role={profile.role} />
       </div>
+
+      {import.meta.env.VITE_APP_MODE !== 'customer' && String(profile.role || '').toLowerCase() !== 'customer' && (
+        <LeaveRequestsCard role={profile.role} />
+      )}
 
       <SecurityCard />
     </div>

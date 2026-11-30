@@ -531,11 +531,7 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
       {activeTab === 'overview' ? (
         <div className="space-y-6">
           {/* The branch admin's open escalations (the last escalation level); superadmins are not in the chain. */}
-          {!isSuperAdmin && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-              <OpenEscalationsCard />
-            </div>
-          )}
+          {!isSuperAdmin && <OpenEscalationsCard />}
 
           {/* KPI Cards Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">

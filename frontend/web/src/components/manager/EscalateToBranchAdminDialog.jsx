@@ -10,6 +10,7 @@ const MAX_REASON = 1000;
 /**
  * Team lead step of the escalation chain (CS -> team lead -> branch admin): the team lead an
  * escalated ticket went to passes it on to the branch admin of the ticket's branch (again after a return).
+ * A team lead working a ticket themself escalates it here too; it becomes Escalated with the branch admin.
  */
 export default function EscalateToBranchAdminDialog({ ticket, onClose, onEscalated }) {
   const [reason, setReason] = useState('');

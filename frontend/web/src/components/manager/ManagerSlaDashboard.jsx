@@ -606,6 +606,12 @@ export default function ManagerSlaDashboard({
           ticket={detailModalTicket}
           isOpen={Boolean(detailModalTicket)}
           onClose={() => setDetailModalTicket(null)}
+          assignLabel="Edit & reassign"
+          onAssign={() => {
+            // The breached-queue row shape is what AssignModal reads, not the live ticket the modal holds.
+            setAssignModalTicket(detailModalTicket);
+            setDetailModalTicket(null);
+          }}
         />
       )}
     </div>

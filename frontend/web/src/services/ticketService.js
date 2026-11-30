@@ -2094,6 +2094,19 @@ export const acknowledgeEscalation = async (ticketId) => {
   return response.data;
 };
 
+/**
+ * The team lead an escalated ticket went to takes it over: their department's assignees are
+ * released and the ticket moves to In Progress under the team lead.
+ */
+export const takeOverTicket = async (ticketId) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/take-over`);
+  clearIncomingTicketsCache();
+  clearCSDashboardCache();
+  clearEmployeeTicketsCache();
+  notifyCsTicketRefresh();
+  return response.data;
+};
+
 /** Window event fired after a branch admin acts on an escalation, so the sidebar count refreshes. */
 export const ADMIN_ESCALATIONS_CHANGED = 'admin-escalations:changed';
 
@@ -2187,5 +2200,43 @@ export const suggestProblemCategory = async (title, description, categories) => 
     console.warn('AI category suggestion unavailable; category left for manual selection:', err);
     return none;
   }
+};
+
+// ---------------------------------------------------------------------------
+// Employee Leave Requests & Approvals
+// ---------------------------------------------------------------------------
+
+export const LEAVE_REQUESTS_CHANGED = 'leave-requests:changed';
+
+export const getMyLeaveRequests = async () => {
+  const response = await employeeClient.get('/employee/leave-requests');
+  return response.data;
+};
+
+export const submitLeaveRequest = async (payload) => {
+  const response = await employeeClient.post('/employee/leave-requests', payload);
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  return response.data;
+};
+
+export const cancelLeaveRequest = async (id) => {
+  const response = await employeeClient.post(`/employee/leave-requests/${id}/cancel`);
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  return response.data;
+};
+
+export const getLeaveRequestsForApproval = async (status = '') => {
+  const params = status ? { status } : {};
+  const response = await employeeClient.get('/leave-requests', { params });
+  return response.data;
+};
+
+export const respondToLeaveRequest = async (id, action, decisionNote = '') => {
+  const response = await employeeClient.post(`/leave-requests/${id}/respond`, {
+    action,
+    decision_note: decisionNote || null,
+  });
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  return response.data;
 };
 

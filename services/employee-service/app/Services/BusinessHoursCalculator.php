@@ -22,6 +22,7 @@ class BusinessHoursCalculator
         'startTime' => '08:00',
         'endTime' => '17:00',
         'workingDays' => [1, 2, 3, 4, 5],
+        'holidays' => [],
     ];
 
     /**
@@ -93,6 +94,7 @@ class BusinessHoursCalculator
                     'startTime' => (string) ($val['startTime'] ?? '08:00'),
                     'endTime' => (string) ($val['endTime'] ?? '17:00'),
                     'workingDays' => $days ?: [1, 2, 3, 4, 5],
+                    'holidays' => is_array($val['holidays'] ?? null) ? $val['holidays'] : [],
                 ];
             });
         } catch (\Throwable $e) {
@@ -105,12 +107,16 @@ class BusinessHoursCalculator
     {
         $current = $time->copy();
 
-        // Bounded loop: skipping at most two weeks guarantees termination.
-        for ($i = 0; $i < 15; $i++) {
+        // Bounded loop: skips weekends, holidays, and after-hours safely.
+        for ($i = 0; $i < 60; $i++) {
             $startOfDay = $current->copy()->setTime($hours['startHour'], $hours['startMinute'], 0);
             $endOfDay = $current->copy()->setTime($hours['endHour'], $hours['endMinute'], 0);
 
-            if (!in_array($current->dayOfWeekIso, $hours['workingDays'], true) || $current->gte($endOfDay)) {
+            if (
+                !in_array($current->dayOfWeekIso, $hours['workingDays'], true)
+                || $this->isHoliday($current, $hours)
+                || $current->gte($endOfDay)
+            ) {
                 $current = $current->addDay()->setTime($hours['startHour'], $hours['startMinute'], 0);
                 continue;
             }
@@ -119,6 +125,16 @@ class BusinessHoursCalculator
         }
 
         return $current;
+    }
+
+    protected function isHoliday(Carbon $time, array $hours): bool
+    {
+        if (empty($hours['exactHolidays']) && empty($hours['recurringHolidays'])) {
+            return false;
+        }
+
+        return isset($hours['exactHolidays'][$time->format('Y-m-d')])
+            || isset($hours['recurringHolidays'][$time->format('m-d')]);
     }
 
     protected function normalize(array $config): array
@@ -144,6 +160,30 @@ class BusinessHoursCalculator
             fn ($d) => $d >= 1 && $d <= 7
         ));
 
+        $exactHolidays = [];
+        $recurringHolidays = [];
+        foreach ((array) ($config['holidays'] ?? $defaults['holidays'] ?? []) as $holiday) {
+            if (is_string($holiday) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $holiday)) {
+                $exactHolidays[$holiday] = true;
+                continue;
+            }
+            if (!is_array($holiday)) {
+                continue;
+            }
+            if (array_key_exists('enabled', $holiday) && !$holiday['enabled']) {
+                continue;
+            }
+            $date = trim((string) ($holiday['date'] ?? ''));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+                continue;
+            }
+            if (!empty($holiday['recurring'])) {
+                $recurringHolidays[substr($date, 5, 5)] = true;
+            } else {
+                $exactHolidays[$date] = true;
+            }
+        }
+
         return [
             'enabled' => $enabled,
             'timezone' => $timezone,
@@ -152,6 +192,8 @@ class BusinessHoursCalculator
             'endHour' => $endHour,
             'endMinute' => $endMinute,
             'workingDays' => $days ?: [1, 2, 3, 4, 5],
+            'exactHolidays' => $exactHolidays,
+            'recurringHolidays' => $recurringHolidays,
         ];
     }
 }

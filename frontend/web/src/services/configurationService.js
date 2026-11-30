@@ -629,7 +629,26 @@ export async function resetLogLevel() {
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch SLA business hours: { enabled, timezone, startTime, endTime, workingDays }.
+ * Default Philippine regular and special non-working holidays for SLA business hours.
+ */
+export const DEFAULT_PH_HOLIDAYS = [
+  { date: '2026-01-01', name: "New Year's Day", recurring: true, enabled: true },
+  { date: '2026-04-09', name: 'Araw ng Kagitingan (Day of Valor)', recurring: true, enabled: true },
+  { date: '2026-05-01', name: 'Labor Day', recurring: true, enabled: true },
+  { date: '2026-06-12', name: 'Independence Day', recurring: true, enabled: true },
+  { date: '2026-08-21', name: 'Ninoy Aquino Day', recurring: true, enabled: true },
+  { date: '2026-08-31', name: 'National Heroes Day', recurring: false, enabled: true },
+  { date: '2026-11-01', name: "All Saints' Day", recurring: true, enabled: true },
+  { date: '2026-11-30', name: 'Bonifacio Day', recurring: true, enabled: true },
+  { date: '2026-12-08', name: 'Feast of the Immaculate Conception', recurring: true, enabled: true },
+  { date: '2026-12-24', name: 'Christmas Eve', recurring: true, enabled: true },
+  { date: '2026-12-25', name: 'Christmas Day', recurring: true, enabled: true },
+  { date: '2026-12-30', name: 'Rizal Day', recurring: true, enabled: true },
+  { date: '2026-12-31', name: 'Last Day of the Year', recurring: true, enabled: true },
+];
+
+/**
+ * Fetch SLA business hours: { enabled, timezone, startTime, endTime, workingDays, holidays }.
  * workingDays uses ISO numbering (1 = Monday ... 7 = Sunday).
  */
 export async function getBusinessHoursConfig() {

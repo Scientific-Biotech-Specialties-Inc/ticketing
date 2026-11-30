@@ -16,6 +16,8 @@ import {
   getTicketDetails,
   updateTicket,
   respondReassignment,
+  closeTicket,
+  cancelTicket,
 } from '@/services/ticketService';
 import { TicketSummary, AssignModal } from '@/components/CSModals';
 import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
@@ -114,6 +116,7 @@ export default function CSAssigned() {
   const location = useLocation();
   const navigate = useNavigate();
   const [tickets, setTickets] = useState([]);
+  const [closeNotice, setCloseNotice] = useState('');
   const [employees, setEmployees] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [priorityOptions, setPriorityOptions] = useState(['Low','Medium','High','Critical']);
@@ -506,8 +509,41 @@ export default function CSAssigned() {
     }
   };
 
+  // Close or cancel from the summary/assign modal. Errors (e.g. the Transition Matrix refuses the
+  // move, or proof review is incomplete) are re-thrown so the confirmation dialog can show them.
+  const removeTicketRow = (ticket) =>
+    setTickets((prev) => prev.filter((t) => (t.ticket_ID || t.id) !== (ticket.ticket_ID || ticket.id)));
+
+  const showCloseNotice = (text) => {
+    setCloseNotice(text);
+    setTimeout(() => setCloseNotice(''), 5000);
+  };
+
+  const handleCloseTicket = async (ticket, remarks) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+    await closeTicket(ticketId, remarks);
+    removeTicketRow(ticket);
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    setModal(null);
+    showCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was resolved.`);
+  };
+
+  const handleCancelTicket = async (ticket, reason) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+    await cancelTicket(ticketId, reason);
+    removeTicketRow(ticket);
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    setModal(null);
+    showCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was cancelled.`);
+  };
+
   return (
     <div className="space-y-6 w-full min-w-0 max-w-full">
+      {closeNotice && (
+        <div role="status" className="rounded-xl border border-success-border bg-success-bg px-4 py-3 text-sm font-medium text-success">
+          {closeNotice}
+        </div>
+      )}
       <PageHeader
         title="Assigned Tickets"
         subtitle="Manage and track ongoing assigned support tickets"
@@ -958,6 +994,8 @@ export default function CSAssigned() {
           isLoadingDetails={Boolean(modal.isLoadingDetails)}
           employees={employees}
           onManagerReassignmentSeen={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
+          onCloseTicket={handleCloseTicket}
+          onCancelTicket={handleCancelTicket}
           onClose={() => setModal(null)}
           onEdit={() => setModal({ mode: 'assign', ticket: modal.ticket })}
           onStatusUpdate={async (updatedFields) => {
@@ -1041,6 +1079,8 @@ export default function CSAssigned() {
           priorityOptions={priorityOptions}
           onClose={() => setModal(null)}
           onSave={handleSave}
+          onCloseTicket={handleCloseTicket}
+          onCancelTicket={handleCancelTicket}
           onRouted={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
           onEscalated={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
         />

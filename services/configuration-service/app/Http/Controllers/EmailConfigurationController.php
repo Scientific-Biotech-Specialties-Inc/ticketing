@@ -450,11 +450,20 @@ class EmailConfigurationController extends Controller
             $template = EmailTemplate::where('event_key', self::TEMPLATE_FALLBACKS[$eventKey])->first();
         }
 
-        // If template doesn't exist or is disabled by SuperAdmin, cleanly skip dispatch
-        if (!$template || !$template->is_enabled) {
+        // No template for this event: tell the caller so it sends its own branded fallback email
+        // instead of the notification being silently dropped.
+        if (!$template) {
+            return response()->json([
+                'status'  => 'no_template',
+                'message' => "No email template exists for event \"{$eventKey}\".",
+            ]);
+        }
+
+        // Disabled by the Super Admin: the email is intentionally not sent.
+        if (!$template->is_enabled) {
             return response()->json([
                 'status'  => 'skipped',
-                'message' => "Email notification for event \"{$eventKey}\" is disabled or template not found.",
+                'message' => "Email notification for event \"{$eventKey}\" is disabled.",
             ]);
         }
 
@@ -472,8 +481,9 @@ class EmailConfigurationController extends Controller
             '{ticket_number}'    => $data['ticket_number'] ?? 'TKT-0000',
             '{ticket_subject}'   => $data['ticket_subject'] ?? 'Ticket Notification',
             '{ticket_priority}'  => $data['ticket_priority'] ?? 'Medium',
-            '{ticket_status}'    => $data['ticket_status'] ?? 'Open',
-            '{previous_status}'  => $data['previous_status'] ?? 'Open',
+            // Never guess a status: a wrong "Open" is worse than an explicit unknown.
+            '{ticket_status}'    => $data['ticket_status'] ?? '—',
+            '{previous_status}'  => $data['previous_status'] ?? '—',
             '{agent_name}'       => $data['agent_name'] ?? 'Support Specialist',
             '{sender_name}'      => $data['sender_name'] ?? 'Support Team',
             '{message_preview}'  => $data['message_preview'] ?? '',

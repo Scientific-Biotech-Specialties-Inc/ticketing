@@ -306,4 +306,68 @@ class EscalationChainTest extends TestCase
         $this->assertFalse($queueRow['can_escalate_to_branch_admin']);
         $this->assertTrue($queueRow['no_branch_admin']);
     }
+
+    /** The team lead accepted the ticket and works it themself (In Progress, employee owned). */
+    private function teamLeadWorksTheTicket(): void
+    {
+        DB::table('ticket_statuses')->updateOrInsert(['ticket_status_ID' => 2], ['status_name' => 'In Progress', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('tickets')->where('ticket_ID', $this->ticketId)->update([
+            'ticket_status_ID' => 2,
+            'in_progress_owner' => 'employee',
+            'assigned_to' => $this->teamLead->emp_id,
+        ]);
+        DB::table('ticket_assignments')->insert([
+            'ticket_ID' => $this->ticketId, 'employee_ID' => $this->teamLead->emp_id, 'assigned_by' => 1,
+            'assignment_status' => 'accepted', 'assigned_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+    }
+
+    public function test_team_lead_working_the_ticket_can_escalate_it_to_the_branch_admin(): void
+    {
+        $this->teamLeadWorksTheTicket();
+
+        $row = fn () => collect(
+            app(ManagerDashboardService::class)->ticketsForManager(DB::table('employees')->where('emp_id', $this->teamLead->emp_id)->first())['tickets']
+        )->firstWhere('ticket_ID', $this->ticketId);
+        $this->assertTrue($row()['can_escalate_to_branch_admin']);
+
+        $this->actingAs($this->teamLead, 'api')
+            ->postJson("/api/tickets/{$this->ticketId}/escalate-to-branch-admin", ['reason' => 'Needs a replacement part only the branch can approve.'])
+            ->assertOk()
+            ->assertJson(['branch_admin_ids' => [(int) $this->branchAdmin->emp_id]]);
+
+        // It became Escalated (the branch admin only holds Escalated tickets) at branch admin level.
+        $this->assertSame(5, (int) $this->ticket()->ticket_status_ID);
+        $this->assertSame('Needs a replacement part only the branch can approve.', $this->ticket()->escalation_reason);
+        $this->assertSame([$this->ticketId], app(EscalationParticipants::class)->ticketIdsAtLevel([$this->ticketId], EscalationChain::LEVEL_BRANCH_ADMIN));
+        $this->assertFalse($row()['can_escalate_to_branch_admin']);
+        $this->assertTrue($row()['escalated_to_branch_admin']);
+    }
+
+    public function test_an_engineer_working_the_ticket_cannot_escalate_it_to_the_branch_admin(): void
+    {
+        DB::table('ticket_statuses')->updateOrInsert(['ticket_status_ID' => 2], ['status_name' => 'In Progress', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('tickets')->where('ticket_ID', $this->ticketId)->update([
+            'ticket_status_ID' => 2,
+            'in_progress_owner' => 'employee',
+            'assigned_to' => $this->engineer->emp_id,
+        ]);
+
+        $this->actingAs($this->engineer, 'api')
+            ->postJson("/api/tickets/{$this->ticketId}/escalate-to-branch-admin", ['reason' => 'Not a team lead, should be refused.'])
+            ->assertForbidden();
+        $this->assertSame(2, (int) $this->ticket()->ticket_status_ID);
+    }
+
+    public function test_team_lead_working_the_ticket_without_a_branch_admin_keeps_it_in_progress(): void
+    {
+        $this->teamLeadWorksTheTicket();
+        DB::table('employees')->where('emp_id', $this->branchAdmin->emp_id)->update(['is_active' => 0]);
+
+        $this->actingAs($this->teamLead, 'api')
+            ->postJson("/api/tickets/{$this->ticketId}/escalate-to-branch-admin", ['reason' => 'Needs a replacement part only the branch can approve.'])
+            ->assertStatus(422)
+            ->assertJson(['code' => 'NO_BRANCH_ADMIN']);
+        $this->assertSame(2, (int) $this->ticket()->ticket_status_ID);
+    }
 }

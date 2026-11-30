@@ -598,8 +598,19 @@ class EmployeeDirectoryController extends Controller
             ->orderBy(DB::raw("CONCAT(first_name, ' ', last_name)"))
             ->get();
 
+        $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());
+        $employees = $employees->map(function ($emp) use ($activeLeaves) {
+            $leave = $activeLeaves[(int) $emp->id] ?? null;
+            $emp->on_leave = $leave !== null;
+            $emp->active_leave = $leave;
+            return $emp;
+        });
+
         if ($resolvedTrack) {
             $employees = $employees->filter(function ($emp) use ($ticket, $resolvedTrack, $rule, $isEscalation) {
+                if (!empty($emp->on_leave)) {
+                    return false;
+                }
                 $res = self::checkEligibility($emp, $ticket, $resolvedTrack, $rule, $isEscalation);
                 return $res['eligible'];
             })->values();
@@ -672,12 +683,21 @@ class EmployeeDirectoryController extends Controller
         }
 
         $employees = $query->orderByDesc('is_active')->orderBy('first_name')->get();
+        $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());
 
         $eligible = [];
         $ineligible = [];
 
         foreach ($employees as $emp) {
             $eligibility = self::checkEligibility($emp, $ticket, $track, $rule, $isEscalation, $excludeTeamLeads);
+            $activeLeave = $activeLeaves[(int) $emp->id] ?? null;
+            $onLeave = $activeLeave !== null;
+            if ($onLeave && $eligibility['eligible']) {
+                $eligibility = [
+                    'eligible' => false,
+                    'reason' => "On approved leave ({$activeLeave['start_date']} to {$activeLeave['end_date']})",
+                ];
+            }
             $defaultPos = (strcasecmp((string)$emp->department, 'Service') === 0) ? 'Engineer' : 'Employee';
             $empPosLevel = $emp->position_level;
             if (empty($empPosLevel) || in_array(strtolower($empPosLevel), ['senior', 'mid', 'junior'])) {
@@ -702,7 +722,11 @@ class EmployeeDirectoryController extends Controller
                 // Presence is derived from heartbeat freshness (spec 0035). availability_status is kept for older consumers.
                 'presence' => $presenceState,
                 'last_seen_at' => $emp->last_seen_at ? \Carbon\Carbon::parse($emp->last_seen_at)->toISOString() : null,
-                'availability_status' => $presenceState === \App\Support\Presence::ONLINE ? 'available' : 'unavailable',
+                'availability_status' => $onLeave
+                    ? 'on_leave'
+                    : ($presenceState === \App\Support\Presence::ONLINE ? 'available' : 'unavailable'),
+                'on_leave' => $onLeave,
+                'active_leave' => $activeLeave,
                 'is_active' => (bool) $emp->is_active,
                 'eligible' => $eligibility['eligible'],
                 'ineligibility_reason' => $eligibility['reason'],
@@ -1015,7 +1039,10 @@ class EmployeeDirectoryController extends Controller
             ->forPage($page, $perPage)
             ->get();
 
-        $formatted = $employees->map(function ($emp) {
+        $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());
+
+        $formatted = $employees->map(function ($emp) use ($activeLeaves) {
+            $activeLeave = $activeLeaves[(int) $emp->id] ?? null;
             return [
                 'id' => (int) $emp->id,
                 'name' => $emp->name,
@@ -1027,6 +1054,8 @@ class EmployeeDirectoryController extends Controller
                 'branch' => $emp->branch ?? 'Main',
                 'is_active' => (bool) $emp->is_active,
                 'status' => $emp->is_active ? 'Active' : 'Inactive',
+                'on_leave' => $activeLeave !== null,
+                'active_leave' => $activeLeave,
                 'last_seen_at' => $emp->last_seen_at ?? null,
             ];
         });

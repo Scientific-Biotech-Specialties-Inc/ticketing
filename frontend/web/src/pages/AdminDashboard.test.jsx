@@ -575,4 +575,64 @@ describe('AdminDashboard (Live Data and Scoping)', () => {
       expect(screen.getByTestId('admin-location')).toHaveTextContent(/^\/admin\/dashboard$/);
     });
   });
+
+  it('hides open escalations banner when count is 0 and shows a navigable banner when count > 0 for Branch Admin', async () => {
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 1, role: 'admin', email: 'admin@example.com', branch_id: 1, branch: 'Cebu Branch' },
+    });
+
+    ticketService.getAdminEscalations.mockResolvedValueOnce({ open_count: 0, tickets: [] });
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(ticketService.getAdminEscalations).toHaveBeenCalledWith('open'));
+    expect(screen.queryByText(/waiting on you/i)).toBeNull();
+    unmount();
+
+    ticketService.getAdminEscalations.mockResolvedValueOnce({ open_count: 3, tickets: [] });
+
+    function LocationReadout() {
+      const loc = useLocation();
+      return <div data-testid="admin-location">{loc.pathname}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+          <LocationReadout />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('3 open escalations waiting on you')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /View Escalations/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-location')).toHaveTextContent('/admin/escalations');
+    });
+  });
+
+  it('never shows the open escalations banner for SuperAdmin', async () => {
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 99, role: 'superadmin', email: 'superadmin@example.com' },
+    });
+    ticketService.getAdminEscalations.mockResolvedValueOnce({ open_count: 5, tickets: [] });
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(ticketService.getAdminDashboard).toHaveBeenCalled());
+    expect(screen.queryByText(/waiting on you/i)).toBeNull();
+  });
 });

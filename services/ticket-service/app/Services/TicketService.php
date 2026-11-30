@@ -2381,6 +2381,25 @@ class TicketService
 
                 $catName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
                 $prioName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
+
+                // "Ticket Updated" does not name an event, so status changes pick their template here.
+                // Priority changes have no template and use the branded fallback email.
+                $emailEventKey = null;
+                $emailData = [];
+                if ($field === 'ticket_status_ID') {
+                    $emailEventKey = match ($newStatus) {
+                        'Resolved' => 'ticket_resolved',
+                        'Closed'   => 'ticket_closed',
+                        default    => 'ticket_status_changed',
+                    };
+                    $emailData = [
+                        'previous_status' => (string) $oldStatus,
+                        'ticket_status'   => (string) $newStatus,
+                        'resolved_at'     => now()->format('M j, Y g:i A'),
+                        'closed_at'       => now()->format('M j, Y g:i A'),
+                    ];
+                }
+
                 $this->notificationService->sendCustomerEmail(
                     $ticket->created_by,
                     $customerTitle,
@@ -2388,7 +2407,9 @@ class TicketService
                     $ticketId,
                     $ticket->title,
                     $catName,
-                    $prioName
+                    $prioName,
+                    $emailEventKey,
+                    $emailData
                 );
             }
         }
@@ -2477,6 +2498,9 @@ class TicketService
 
         $reason = trim((string) $reason);
         $isClient = $user instanceof \App\Models\Client;
+        if (!$isClient && ($denied = $this->staffCancelDenied($ticket, $user))) {
+            return $denied;
+        }
         if (!$isClient && RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
             return [
                 'status' => 422,
@@ -2566,11 +2590,13 @@ class TicketService
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
         }
 
-        if (!RoleHelper::isCsOrAdmin($user)) {
+        // A team lead may hold a ticket they supervise (escalated to them or breaching in their department).
+        if (!RoleHelper::isCsOrAdmin($user)
+            && !app(EscalationChain::class)->supervisesAsTeamLead($ticket, (int) ($user->emp_id ?? 0))) {
             return [
                 'status' => 403,
                 'data' => [
-                    'message' => 'Only Customer Service or Administrators can put a ticket on hold.',
+                    'message' => 'Only Customer Service, Administrators, or the supervising team lead can put a ticket on hold.',
                     'code' => 'FORBIDDEN',
                 ],
             ];
@@ -2705,12 +2731,17 @@ class TicketService
                 ->exists()
         );
         $isCsOrAdmin = RoleHelper::isCsOrAdmin($user);
+        // The team lead who held it, or one supervising it, may resume it too.
+        $isSupervisingLead = !$isCsOrAdmin && !$isAssignee && (
+            app(EscalationChain::class)->heldByTeamLead($ticket, $resumingEmpId)
+            || app(EscalationChain::class)->supervisesAsTeamLead($ticket, $resumingEmpId)
+        );
 
-        if (!$isCsOrAdmin && !$isAssignee) {
+        if (!$isCsOrAdmin && !$isAssignee && !$isSupervisingLead) {
             return [
                 'status' => 403,
                 'data' => [
-                    'message' => 'Only Customer Service, Administrators, or the assigned employee can resume a ticket from on hold.',
+                    'message' => 'Only Customer Service, Administrators, the assigned employee, or the supervising team lead can resume a ticket from on hold.',
                     'code' => 'FORBIDDEN',
                 ],
             ];
@@ -2834,18 +2865,24 @@ class TicketService
                 ];
             }
         } else {
-            if ((int)$ticket->is_internal === 1) {
-                $isRequester = isset($user->emp_id) && (int)$user->emp_id === (int)$ticket->requested_by;
-                $isCsOrAdmin = RoleHelper::isCsOrAdmin($user);
-                if (!$isRequester && !$isCsOrAdmin) {
-                    return [
-                        'status' => 403,
-                        'data' => [
-                            'message' => 'Only the requester or Customer Service can close this ticket.',
-                            'code' => 'FORBIDDEN',
-                        ],
-                    ];
-                }
+            // Staff: Customer Service and admins, the requester of an internal ticket, or a team lead
+            // supervising it. A team lead never closes a Pending Evaluation ticket: CS evaluates the proof.
+            $empId = (int) ($user->emp_id ?? 0);
+            $isCsOrAdmin = RoleHelper::isCsOrAdmin($user);
+            $isRequester = (int) $ticket->is_internal === 1 && $empId > 0 && $empId === (int) $ticket->requested_by;
+            $isSupervisingLead = !$isCsOrAdmin && !$isRequester
+                && (int) $ticket->ticket_status_ID !== TicketStateMachine::STATUS_ID_PENDING_EVALUATION
+                && app(EscalationChain::class)->supervisesAsTeamLead($ticket, $empId);
+            if (!$isCsOrAdmin && !$isRequester && !$isSupervisingLead) {
+                return [
+                    'status' => 403,
+                    'data' => [
+                        'message' => (int) $ticket->is_internal === 1
+                            ? 'Only the requester, Customer Service, or the supervising team lead can close this ticket.'
+                            : 'Only Customer Service or the supervising team lead can close this ticket.',
+                        'code' => 'FORBIDDEN',
+                    ],
+                ];
             }
         }
 
@@ -3340,9 +3377,33 @@ class TicketService
     }
 
     /**
-     * Cancel / Discard a ticket.
+     * Staff who may cancel a ticket: Customer Service and admins, or the requester of an internal
+     * ticket. Null when allowed, otherwise the 403 response.
      */
-    public function cancelTicket(int $ticketId, $user): array
+    protected function staffCancelDenied(object $ticket, $user): ?array
+    {
+        $empId = (int) ($user->emp_id ?? 0);
+        $isRequester = (int) ($ticket->is_internal ?? 0) === 1 && $empId > 0 && $empId === (int) ($ticket->requested_by ?? 0);
+        if (RoleHelper::isCsOrAdmin($user) || $isRequester) {
+            return null;
+        }
+
+        return [
+            'status' => 403,
+            'data' => [
+                'message' => 'Only Customer Service, Administrators, or the requester can cancel this ticket.',
+                'code' => 'FORBIDDEN',
+            ],
+        ];
+    }
+
+    /**
+     * Cancel / Discard a ticket.
+     *
+     * Customer Service and admins must give a reason (at least 3 characters), recorded in the
+     * audit log and timeline, the same rule the DELETE endpoint applies.
+     */
+    public function cancelTicket(int $ticketId, $user, ?string $reason = null): array
     {
         // Customers go through the discard path so the same-hospital and never-delegated
         // checks apply on this endpoint too.
@@ -3350,7 +3411,27 @@ class TicketService
             return $this->destroyTicket($ticketId, $user);
         }
 
-        return $this->stateMachine->applyTransition($ticketId, 'cancel', [], $user);
+        $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        if (!$ticket) {
+            return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+        if ($denied = $this->staffCancelDenied($ticket, $user)) {
+            return $denied;
+        }
+
+        $reason = trim((string) $reason);
+        if (RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'A reason is required to cancel a ticket.',
+                    'errors' => ['reason' => ['A reason is required to cancel a ticket.']],
+                ],
+            ];
+        }
+
+        $context = $reason !== '' ? ['reason' => $reason] : [];
+        return $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
     }
 
     /**
@@ -3382,7 +3463,7 @@ class TicketService
             }
         } else {
             $role = strtolower(trim((string) ($user->role ?? '')));
-            $isCSOrAdmin = in_array($role, ['customer service', 'customer support', 'cs', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin'], true);
+            $isCSOrAdmin = RoleHelper::isCsOrAdmin($user);
 
             $empId = $user->emp_id ?? $user->id ?? null;
             $isAssigned = ((int) $ticket->assigned_to === (int) $empId);

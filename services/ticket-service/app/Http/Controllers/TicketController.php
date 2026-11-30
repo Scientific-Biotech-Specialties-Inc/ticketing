@@ -491,7 +491,7 @@ class TicketController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthorized'], 401);
         }
-        $result = $this->ticketService->cancelTicket($ticketId, $user);
+        $result = $this->ticketService->cancelTicket($ticketId, $user, $request->input('reason'));
         return response()->json($result['data'], $result['status']);
     }
 

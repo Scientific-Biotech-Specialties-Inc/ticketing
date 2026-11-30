@@ -58,6 +58,21 @@ class EscalationController extends Controller
     }
 
     /**
+     * The team lead an escalated ticket went to takes it over and works it themself.
+     */
+    public function takeOver(Request $request, \App\Services\TeamLeadTakeoverService $takeover, int $ticketId): JsonResponse
+    {
+        $user = $request->user();
+        if (!$user || empty($user->emp_id)) {
+            return response()->json(['message' => 'Only staff can take over tickets.'], 403);
+        }
+
+        $result = $takeover->takeOver($ticketId, $user);
+
+        return response()->json($result['data'], $result['status']);
+    }
+
+    /**
      * A team lead on the escalation countdown takes ownership, so it never moves to the branch admin.
      */
     public function acknowledge(Request $request, EscalationStepUpService $stepUp, int $ticketId): JsonResponse

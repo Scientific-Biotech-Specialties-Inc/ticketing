@@ -107,6 +107,21 @@ class TicketConfigurationController extends Controller
             'startTime' => '08:00',
             'endTime' => '17:00',
             'workingDays' => [1, 2, 3, 4, 5],
+            'holidays' => [
+                ['date' => '2026-01-01', 'name' => "New Year's Day", 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-04-09', 'name' => 'Araw ng Kagitingan (Day of Valor)', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-05-01', 'name' => 'Labor Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-06-12', 'name' => 'Independence Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-08-21', 'name' => 'Ninoy Aquino Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-08-31', 'name' => 'National Heroes Day', 'recurring' => false, 'enabled' => true],
+                ['date' => '2026-11-01', 'name' => "All Saints' Day", 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-11-30', 'name' => 'Bonifacio Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-08', 'name' => 'Feast of the Immaculate Conception', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-24', 'name' => 'Christmas Eve', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-25', 'name' => 'Christmas Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-30', 'name' => 'Rizal Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-31', 'name' => 'Last Day of the Year', 'recurring' => true, 'enabled' => true],
+            ],
         ],
         'windows' => [
             'reopenEnabled' => true,
@@ -593,6 +608,9 @@ class TicketConfigurationController extends Controller
         foreach ($this->defaults as $key => $defaultVal) {
             $result[$key] = $configs[$key] ?? $defaultVal;
         }
+        if (is_array($result['business_hours'] ?? null) && !array_key_exists('holidays', $result['business_hours'])) {
+            $result['business_hours']['holidays'] = $this->defaults['business_hours']['holidays'];
+        }
         $result['escalation_step_up'] = $this->escalationStepUpValue();
 
         return response()->json($result);
@@ -772,10 +790,19 @@ class TicketConfigurationController extends Controller
             return response()->json(['message' => "Configuration section '{$key}' not found."], 404);
         }
 
-        return response()->json([
+        if ($normalizedKey === 'business_hours' && is_array($value) && !array_key_exists('holidays', $value)) {
+            $value['holidays'] = $this->defaults['business_hours']['holidays'];
+        }
+
+        $response = [
             'key' => $normalizedKey,
             'value' => $value,
-        ]);
+        ];
+        if ($normalizedKey === 'business_hours') {
+            $response['default_holidays'] = $this->defaults['business_hours']['holidays'];
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -1202,15 +1229,30 @@ class TicketConfigurationController extends Controller
                     'endTime' => ['required', 'string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
                     'workingDays' => 'required|array|min:1',
                     'workingDays.*' => 'integer|between:1,7',
+                    'holidays' => 'sometimes|array|max:200',
+                    'holidays.*.date' => ['required', 'string', 'regex:/^\d{4}-\d{2}-\d{2}$/'],
+                    'holidays.*.name' => 'required|string|max:120',
+                    'holidays.*.recurring' => 'sometimes|boolean',
+                    'holidays.*.enabled' => 'sometimes|boolean',
                 ], [
                     'timezone.in' => 'Please choose a valid timezone.',
                     'startTime.regex' => 'Start time must use the HH:MM format.',
                     'endTime.regex' => 'End time must use the HH:MM format.',
                     'workingDays.min' => 'Select at least one working day.',
+                    'holidays.*.date.regex' => 'Each holiday date must use the YYYY-MM-DD format.',
+                    'holidays.*.name.required' => 'Each holiday must have a name.',
                 ]);
                 $validator->after(function ($v) use ($payload) {
                     if (($payload['startTime'] ?? '') >= ($payload['endTime'] ?? '')) {
                         $v->errors()->add('endTime', 'End time must be later than start time.');
+                    }
+                    foreach ((array) ($payload['holidays'] ?? []) as $index => $holiday) {
+                        $dateStr = (string) ($holiday['date'] ?? '');
+                        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $dateStr, $m)) {
+                            if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+                                $v->errors()->add("holidays.{$index}.date", "Holiday date '{$dateStr}' is not a valid calendar date.");
+                            }
+                        }
                     }
                 });
                 if ($validator->fails()) {
@@ -1222,12 +1264,21 @@ class TicketConfigurationController extends Controller
                 $validated = $validator->validated();
                 $days = array_values(array_unique(array_map('intval', $validated['workingDays'])));
                 sort($days);
+
+                $existingBusinessHours = TicketConfiguration::getByKey('business_hours', $this->defaults['business_hours']);
+                $holidays = array_key_exists('holidays', $payload)
+                    ? $this->normalizeHolidays((array) ($validated['holidays'] ?? []))
+                    : (is_array($existingBusinessHours) && array_key_exists('holidays', $existingBusinessHours)
+                        ? $existingBusinessHours['holidays']
+                        : $this->defaults['business_hours']['holidays']);
+
                 $value = [
                     'enabled' => (bool) $validated['enabled'],
                     'timezone' => $validated['timezone'],
                     'startTime' => $validated['startTime'],
                     'endTime' => $validated['endTime'],
                     'workingDays' => $days,
+                    'holidays' => $holidays,
                 ];
                 break;
 
@@ -1552,13 +1603,15 @@ class TicketConfigurationController extends Controller
             $this->clearConfigCache('business_hours');
             $dayNames = [1 => 'Mon', 2 => 'Tue', 3 => 'Wed', 4 => 'Thu', 5 => 'Fri', 6 => 'Sat', 7 => 'Sun'];
             $daysText = implode(', ', array_map(fn ($d) => $dayNames[$d] ?? $d, $value['workingDays']));
+            $activeHolidays = count(array_filter((array) ($value['holidays'] ?? []), fn ($h) => (bool) ($h['enabled'] ?? true)));
+            $holidayNote = $activeHolidays > 0 ? " Excluding {$activeHolidays} configured holiday(s)." : '';
             $this->logAudit(
                 $request,
                 'config_update',
                 'SLA Configuration',
                 'Business Hours',
                 $value['enabled']
-                    ? "SLA business hours set to {$value['startTime']} to {$value['endTime']} ({$value['timezone']}) on {$daysText}. Applies to SLA deadlines calculated from now on."
+                    ? "SLA business hours set to {$value['startTime']} to {$value['endTime']} ({$value['timezone']}) on {$daysText}.{$holidayNote} Applies to SLA deadlines calculated from now on."
                     : 'SLA business hours disabled: SLA limits now count around the clock. Applies to SLA deadlines calculated from now on.'
             );
         } elseif ($normalizedKey === 'number_format') {
@@ -1720,5 +1773,41 @@ class TicketConfigurationController extends Controller
             'key' => $normalizedKey,
             'value' => $record->value,
         ]);
+    }
+
+    /**
+     * Normalize, deduplicate, and chronologically sort holiday entries.
+     */
+    protected function normalizeHolidays(array $holidays): array
+    {
+        $byKey = [];
+        foreach ($holidays as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $date = trim((string) ($entry['date'] ?? ''));
+            $name = trim((string) ($entry['name'] ?? ''));
+            if ($date === '' || $name === '') {
+                continue;
+            }
+            $recurring = array_key_exists('recurring', $entry) ? (bool) $entry['recurring'] : false;
+            $enabled = array_key_exists('enabled', $entry) ? (bool) $entry['enabled'] : true;
+            $dedupeKey = $recurring ? 'm-' . substr($date, 5, 5) : 'd-' . $date;
+            $byKey[$dedupeKey] = [
+                'date' => $date,
+                'name' => $name,
+                'recurring' => $recurring,
+                'enabled' => $enabled,
+            ];
+        }
+
+        $result = array_values($byKey);
+        usort($result, function ($a, $b) {
+            $keyA = ($a['recurring'] ? '0-' . substr($a['date'], 5, 5) : '1-' . $a['date']);
+            $keyB = ($b['recurring'] ? '0-' . substr($b['date'], 5, 5) : '1-' . $b['date']);
+            return strcmp($keyA, $keyB);
+        });
+
+        return $result;
     }
 }

@@ -575,7 +575,7 @@ class EmployeeAssignmentService
         $currentState = $this->stateMachine->resolveState($ticket);
 
         $role = strtolower(trim((string) (is_object($user) ? ($user->role ?? '') : ($user['role'] ?? ''))));
-        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
+        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'cs_manager', 'cs manager', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
 
         // Branch 1: Employee accept logic (when engineer self-accepts)
         if (!$isCS || !$validated) {
@@ -1190,6 +1190,7 @@ class EmployeeAssignmentService
 
                     $catName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
                     $prioName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
+                    $previousStatusName = DB::table('ticket_statuses')->where('ticket_status_ID', $ticket->ticket_status_ID)->value('status_name');
                     $this->sendCustomerEmailAfterResponse(
                         $notifyCustomer,
                         $customerId,
@@ -1198,7 +1199,13 @@ class EmployeeAssignmentService
                         $ticketId,
                         $ticket->title,
                         $catName,
-                        $prioName
+                        $prioName,
+                        $newStatusName === 'Resolved' ? 'ticket_resolved' : 'ticket_status_changed',
+                        array_filter([
+                            'previous_status' => $previousStatusName,
+                            'ticket_status'   => $statusNameToNotify,
+                            'resolved_at'     => $newStatusName === 'Resolved' ? now()->format('M j, Y g:i A') : null,
+                        ])
                     );
                 }
             }
@@ -1506,13 +1513,15 @@ class EmployeeAssignmentService
         int $ticketId,
         ?string $ticketTitle,
         string $category,
-        string $priority
+        string $priority,
+        ?string $eventKey = null,
+        array $extraData = []
     ): void {
         if (!$enabled) {
             return;
         }
 
-        app()->terminating(function () use ($customerId, $subject, $message, $ticketId, $ticketTitle, $category, $priority) {
+        app()->terminating(function () use ($customerId, $subject, $message, $ticketId, $ticketTitle, $category, $priority, $eventKey, $extraData) {
             try {
                 $this->notificationService->sendCustomerEmail(
                     $customerId,
@@ -1521,7 +1530,9 @@ class EmployeeAssignmentService
                     $ticketId,
                     (string) $ticketTitle,
                     $category,
-                    $priority
+                    $priority,
+                    $eventKey,
+                    $extraData
                 );
             } catch (\Throwable $e) {
                 Log::warning("Deferred customer email failed for ticket {$ticketId}: {$e->getMessage()}");

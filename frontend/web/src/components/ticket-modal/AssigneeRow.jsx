@@ -28,7 +28,8 @@ export default function AssigneeRow({
   const count = isMultiple ? assignees.length : (name && name !== 'Unassigned' && name !== 'None assigned' ? 1 : 0);
 
   const displayFirstName = firstName || (name ? name.split(' ')[0] : 'Assignee');
-  const msgText = messageLabel || (isMultiple ? 'Message staff' : `Message ${displayFirstName}`);
+  // There is no private messaging: the button opens the ticket's shared message thread.
+  const msgText = messageLabel || 'Open messages';
 
   return (
     <div
@@ -110,7 +111,7 @@ export default function AssigneeRow({
             type="button"
             onClick={onMessage}
             className="h-8 px-3 bg-[#1E2A78] hover:bg-[#252578] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-            title={`Send a message to ${isMultiple ? 'assigned staff' : displayFirstName}`}
+            title="Open this ticket's message thread"
           >
             <MessageCircle className="w-3.5 h-3.5 shrink-0" />
             <span>{msgText}</span>

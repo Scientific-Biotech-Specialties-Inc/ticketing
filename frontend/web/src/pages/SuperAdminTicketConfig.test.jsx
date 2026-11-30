@@ -84,28 +84,32 @@ vi.mock('@/services/ticketService', () => ({
 }));
 
 // Mock configurationService
-vi.mock('@/services/configurationService', () => ({
-  getMessagingConfiguration: vi.fn(),
-  updateMessagingConfiguration: vi.fn(),
-  resetMessagingConfiguration: vi.fn(),
-  getEmailConfiguration: vi.fn(() => Promise.resolve({})),
-  getEmailTemplates: vi.fn(() => Promise.resolve([])),
-  getNotificationChannels: vi.fn(() => Promise.resolve({})),
-  updateNotificationChannels: vi.fn((p) => Promise.resolve({ channels: p })),
-  resetNotificationChannels: vi.fn(() => Promise.resolve({})),
-  getFeedbackQuestions: vi.fn(() => Promise.resolve([])),
-  getFeedbackFormStatus: vi.fn(() => Promise.resolve({})),
-  getCategoryFeedbackToggles: vi.fn(() => Promise.resolve({})),
-  getCachedWindowConfiguration: vi.fn(() => ({})),
-  getWindowConfiguration: vi.fn(() => Promise.resolve({})),
-  getNotificationRouting: vi.fn(() => Promise.resolve({})),
-  updateNotificationRouting: vi.fn((p) => Promise.resolve({ value: p })),
-  resetNotificationRouting: vi.fn(() => Promise.resolve({})),
-  getTransitionRulesConfig: vi.fn(() => Promise.resolve({})),
-  getBusinessHoursConfig: vi.fn(() => Promise.resolve({ enabled: true, timezone: 'Asia/Manila', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5] })),
-  updateBusinessHoursConfig: vi.fn((p) => Promise.resolve(p)),
-  getFileLimitsConfig: vi.fn(() => Promise.resolve({})),
-}));
+vi.mock('@/services/configurationService', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    DEFAULT_PH_HOLIDAYS: actual.DEFAULT_PH_HOLIDAYS,
+    getMessagingConfiguration: vi.fn(),
+    updateMessagingConfiguration: vi.fn(),
+    resetMessagingConfiguration: vi.fn(),
+    getEmailConfiguration: vi.fn(() => Promise.resolve({})),
+    getEmailTemplates: vi.fn(() => Promise.resolve([])),
+    getNotificationChannels: vi.fn(() => Promise.resolve({})),
+    updateNotificationChannels: vi.fn((p) => Promise.resolve({ channels: p })),
+    resetNotificationChannels: vi.fn(() => Promise.resolve({})),
+    getFeedbackQuestions: vi.fn(() => Promise.resolve([])),
+    getFeedbackFormStatus: vi.fn(() => Promise.resolve({})),
+    getCategoryFeedbackToggles: vi.fn(() => Promise.resolve({})),
+    getCachedWindowConfiguration: vi.fn(() => ({})),
+    getWindowConfiguration: vi.fn(() => Promise.resolve({})),
+    getNotificationRouting: vi.fn(() => Promise.resolve({})),
+    updateNotificationRouting: vi.fn((p) => Promise.resolve({ value: p })),
+    resetNotificationRouting: vi.fn(() => Promise.resolve({})),
+    getTransitionRulesConfig: vi.fn(() => Promise.resolve({})),
+    getBusinessHoursConfig: vi.fn(() => Promise.resolve({ enabled: true, timezone: 'Asia/Manila', startTime: '08:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5] })),
+    updateBusinessHoursConfig: vi.fn((p) => Promise.resolve(p)),
+    getFileLimitsConfig: vi.fn(() => Promise.resolve({})),
+  };
+});
 
 describe('SuperAdminTicketConfig Messaging Configuration Tests', () => {
   beforeEach(() => {
@@ -261,6 +265,19 @@ describe('SuperAdminTicketConfig - SLA business hours', () => {
     fireEvent.click(screen.getByRole('button', { name: `Use ${localTz}` }));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(screen.getByLabelText('Timezone')).toHaveValue(localTz);
+  });
+
+  it('loads default PH holidays and adds a custom holiday before saving business hours', async () => {
+    render(<SuperAdminTicketConfig />);
+    await screen.findByText('Holiday Calendar (SLA Exclusions)');
+
+    fireEvent.click(screen.getByRole('button', { name: /Load Default Holidays \(PH\)/i }));
+    expect(screen.getByText('Christmas Day')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-07-15' } });
+    fireEvent.change(screen.getByLabelText('Holiday Name'), { target: { value: 'Company Day' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Holiday/i }));
+    expect(screen.getByText('Company Day')).toBeInTheDocument();
   });
 
   it('recalculates open ticket deadlines after confirmation', async () => {
