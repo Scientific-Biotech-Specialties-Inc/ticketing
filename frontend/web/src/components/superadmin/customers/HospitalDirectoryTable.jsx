@@ -70,6 +70,7 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [status, setStatus] = useState('active');
+  const [sort, setSort] = useState('recent');
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), SEARCH_DEBOUNCE_MS);
@@ -78,13 +79,13 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [branchScope, debouncedSearch, pageSize, status]);
+  }, [branchScope, debouncedSearch, pageSize, status, sort]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setFailed(false);
-    listDirectory({ search: debouncedSearch, branch_id: branchScope, status, page: currentPage, per_page: pageSize })
+    listDirectory({ search: debouncedSearch, branch_id: branchScope, status, sort, page: currentPage, per_page: pageSize })
       .then(({ rows: data, meta }) => {
         if (cancelled) return;
         setRows(data);
@@ -102,7 +103,7 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
     return () => {
       cancelled = true;
     };
-  }, [branchScope, debouncedSearch, status, currentPage, pageSize, reloadKey, retryKey]);
+  }, [branchScope, debouncedSearch, status, sort, currentPage, pageSize, reloadKey, retryKey]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -141,8 +142,19 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
               {branchName ? ` • ${branchName}` : ''}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs text-muted-slate">
-            <span>Status:</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-slate">
+            <span>Sort:</span>
+            <select
+              aria-label="Sort hospitals"
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-dark-slate focus:outline-none"
+            >
+              <option value="recent">Recently Added</option>
+              <option value="name_asc">A to Z</option>
+              <option value="name_desc">Z to A</option>
+            </select>
+            <span className="ml-2">Status:</span>
             <select
               aria-label="Hospital status"
               value={status}

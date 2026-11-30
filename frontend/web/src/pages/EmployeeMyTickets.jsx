@@ -83,7 +83,6 @@ export default function EmployeeMyTickets({ roleContext }) {
   const [csEmployees, setCsEmployees] = useState([]);
   const [csDepartments, setCsDepartments] = useState([]);
   const [csPriorityOptions] = useState(['Low', 'Medium', 'High', 'Critical']);
-  const storageKey = roleContext === 'cs' ? 'cs_created_tickets' : 'employee_created_tickets';
 
   const currentUserId = useMemo(() => {
     const uid = user?.client_ID ?? user?.client_id ?? user?.id ?? user?.emp_id;
@@ -190,46 +189,22 @@ export default function EmployeeMyTickets({ roleContext }) {
     if (source !== 'websocket' && source !== 'poll') setLoading(true);
     setError('');
     try {
-      let mapped = [];
-      try {
-        const apiTickets = await getInternalTickets();
-        if (apiTickets && apiTickets.length > 0) {
-          mapped = apiTickets.map(t => ({
-            ...t,
-            date_created: t.date || t.created_at,
-            last_updated: t.lastUpdate || t.updated_at,
-            is_internal: true,
-            ticket_type: 'Internal',
-            can_discard: t.status === 'Open' && !t.assigned_to,
-          }));
-        }
-      } catch (apiErr) {
-        console.warn('API getInternalTickets failed, falling back to local storage:', apiErr);
-      }
-
-      if (mapped.length === 0) {
-        let stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
-        let healed = false;
-        mapped = stored.map(t => {
-          const numericId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
-          const isMock = !!t.isMock || [1001, 1002, 1003, 1004, 7545, 9091, 9092].includes(numericId) || String(t.id).startsWith('TKT-100');
-          if (isMock && !t.isMock) {
-            healed = true;
-            return { ...t, isMock: true };
-          }
-          return t;
-        });
-        if (healed) {
-          // State updated directly
-        }
-      }
+      const apiTickets = await getInternalTickets();
+      const mapped = (apiTickets || []).map(t => ({
+        ...t,
+        date_created: t.date || t.created_at,
+        last_updated: t.lastUpdate || t.updated_at,
+        is_internal: true,
+        ticket_type: 'Internal',
+        can_discard: t.status === 'Open' && !t.assigned_to,
+      }));
       setTickets(mapped);
     } catch (err) {
       setError('Failed to load tickets. Please try again.');
     } finally {
       setLoading(false);
     }
-  }, [storageKey]);
+  }, []);
 
   useEffect(() => {
     loadTickets({ forceRefresh: false });
@@ -379,14 +354,10 @@ export default function EmployeeMyTickets({ roleContext }) {
         requested_by: user?.id ?? user?.emp_id,
       };
 
-      const stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
-      const updatedList = [
+      setTickets((prev) => [
         newTicket,
-        ...stored.filter((ticket) => ticket.id !== newTicket.id && ticket.ticket_ID !== numericTicketId),
-      ];
-
-      // State updated directly
-      setTickets(updatedList);
+        ...prev.filter((ticket) => ticket.id !== newTicket.id && ticket.ticket_ID !== numericTicketId),
+      ]);
       setIsModalOpen(false);
 
       if (isCsRole) {
@@ -464,19 +435,6 @@ export default function EmployeeMyTickets({ roleContext }) {
   };
 
   const handleViewTicket = async (t) => {
-    const isMock = !!t.isMock;
-    if (isMock) {
-      setSelectedTicket({
-        ...t,
-        description: t.description || '',
-        resolved_at: t.resolved_at || null,
-        proofAttachments: t.proofAttachments || [],
-        proofFiles: t.proofFiles || [],
-        can_discard: t.status === 'Open' && !t.assigned_to,
-      });
-      return;
-    }
-
     setLoadingText('Loading ticket details...');
     setModalLoading(true);
     try {
@@ -507,40 +465,6 @@ export default function EmployeeMyTickets({ roleContext }) {
   };
 
   const handleResolveTicket = async (ticketId) => {
-    const isMock = selectedTicket ? !!selectedTicket.isMock : false;
-    if (isMock) {
-      const stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
-      const updatedList = stored.map(t => {
-        if (t.id === ticketId || t.ticket_ID === ticketId) {
-          const timestamp = new Date().toISOString();
-          const timeline = t.timeline || [
-            { id: 'creation', type: 'system', text: 'Ticket created.', timestamp: t.date_created }
-          ];
-          return {
-            ...t,
-            status: 'Resolved',
-            resolved_at: timestamp,
-            last_updated: timestamp,
-            timeline: [
-              ...timeline,
-              {
-                id: `status-resolved-${Date.now()}`,
-                type: 'status',
-                text: 'Ticket resolved by creator.',
-                timestamp,
-              }
-            ]
-          };
-        }
-        return t;
-      });
-      // State updated directly
-      setTickets(updatedList);
-      setSelectedTicket(null);
-      window.alert('Ticket resolved successfully.');
-      return;
-    }
-
     setLoadingText('Resolving ticket...');
     setModalLoading(true);
     try {

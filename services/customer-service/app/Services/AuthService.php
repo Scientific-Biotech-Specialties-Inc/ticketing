@@ -112,6 +112,18 @@
                 ];
             }
 
+            // The temporary password from the welcome email only works for a short window. Checked
+            // after the password matches, so only someone holding the emailed password learns this.
+            if ($credential->temporaryPasswordExpired()) {
+                return [
+                    'success' => false,
+                    'code' => 'temporary_password_expired',
+                    'message' => 'Your temporary password has expired. Use Forgot Password to get a new code by email.',
+                    'user' => null,
+                    'token' => null,
+                ];
+            }
+
             $isFirstLogin = $credential->password_change_at === null;
             $clientIp = request()?->ip() ?? '127.0.0.1';
             $ipCacheKey = "auth:known_ip:" . md5($email . ':' . $clientIp);
@@ -519,6 +531,9 @@
             DB::transaction(function () use ($client, $password, $record) {
                 $client->credential->password_hash = Hash::make($password);
                 $client->credential->password_change_at = Carbon::now();
+                if ($client->credential->temporary_password_expires_at !== null) {
+                    $client->credential->temporary_password_expires_at = null;
+                }
                 $client->credential->failed_login_count = 0;
                 $client->credential->locked_until = null;
                 $client->credential->save();
@@ -646,6 +661,9 @@
                 } else {
                     $user->credential->password_hash = Hash::make($newPassword);
                     $user->credential->password_change_at = Carbon::now();
+                    if ($user->credential->temporary_password_expires_at !== null) {
+                        $user->credential->temporary_password_expires_at = null;
+                    }
                     $user->credential->failed_login_count = 0;
                     $user->credential->locked_until = null;
                     $user->credential->save();

@@ -183,6 +183,8 @@ const MANUAL_CREATE_STEPS = [
   'Ready for AI Search',
 ];
 
+const MAX_BULK_CSV_FILES = 10;
+
 const CSV_STEPS = [
   'Scanning Spreadsheet with ClamAV',
   'Uploading CSV File',
@@ -193,14 +195,23 @@ const CSV_STEPS = [
   'Ready for AI Search',
 ];
 
-const AI_PROCESSING_STEPS = [
-  { label: 'Upload Successful', done: true },
-  { label: 'Text Extracted', done: true },
-  { label: 'Document Chunked', done: true },
-  { label: 'Embeddings Generated', done: false },
-  { label: 'Indexed into Knowledge Base', done: false },
-  { label: 'Ready for AI Search', done: false },
+const AI_PROCESSING_STEP_LABELS = [
+  'Upload Successful',
+  'Text Extracted',
+  'Document Chunked',
+  'Embeddings Generated',
+  'Indexed into Knowledge Base',
+  'Ready for AI Search',
 ];
+
+// Human readable size: small CSVs are a few KB, so a fixed MB format would read "0.0 MB".
+const formatFileSize = (bytes) => {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 KB';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+};
 
 const statusColors = {
   Ready: 'bg-green-50 text-green-700 border-green-200',
@@ -250,6 +261,40 @@ const isPublishedDoc = (doc) =>
   (doc?.publishState || doc?.status) === 'Published' || doc?.status === 'Ready';
 const formatProbeScore = (score) =>
   (typeof score === 'number' && !Number.isNaN(score) ? score.toFixed(2) : 'n/a');
+
+const isIndexReady = (doc) =>
+  doc?.processingStatus === 'Ready for AI Search' || doc?.processingStatus === 'Ready';
+
+// Derives each pipeline step's state from what the AI service actually reports
+// (processing status plus stored chunk and embedding counts) instead of a fixed list.
+const buildProcessingSteps = (doc, indexing) => {
+  const ready = isIndexReady(doc) && !indexing;
+  const failed = !indexing && isIndexingFailed(doc);
+  const chunks = Number(doc?.chunks_count ?? 0);
+  const embeddings = Number(doc?.embeddings_count ?? 0);
+  const hasText = Boolean((doc?.content || '').trim()) || chunks > 0;
+
+  const done = [
+    true,
+    ready || hasText,
+    ready || chunks > 0,
+    ready || embeddings > 0,
+    ready,
+    ready,
+  ];
+  // The first unfinished step is where work is happening (indexing) or where it stopped (failed).
+  const activeIdx = done.findIndex((d) => !d);
+
+  return AI_PROCESSING_STEP_LABELS.map((label, i) => {
+    let state = done[i] ? 'done' : 'pending';
+    if (i === activeIdx && indexing) state = 'active';
+    if (i === activeIdx && failed) state = 'failed';
+    let detail = null;
+    if (i === 2 && chunks > 0) detail = `${chunks} ${chunks === 1 ? 'chunk' : 'chunks'}`;
+    if (i === 3 && embeddings > 0) detail = `${embeddings} ${embeddings === 1 ? 'vector' : 'vectors'}`;
+    return { label, state, detail };
+  });
+};
 
 // Spec 0036 fields from the AI service article payload.
 const indexingFields = (item) => ({
@@ -626,16 +671,43 @@ function PipelineProgressView({
   successTitle = 'Knowledge Article Created Successfully!',
   successMessage = 'Status set to Draft. It will be indexed and ready for AI search, but hidden from the chatbot until published.',
   steps = UPLOAD_STEPS,
+  files = null,
+  currentFileIdx = -1,
 }) {
-  const totalSize = selectedFile ? (selectedFile.size / 1024 / 1024).toFixed(1) : 0;
+  const fileList = Array.isArray(files) && files.length > 0 ? files : null;
+  const listTotalBytes = fileList ? fileList.reduce((sum, f) => sum + (f?.size || 0), 0) : 0;
   return (
     <div className="space-y-4">
-      {selectedFile ? (
+      {fileList ? (
+        <div className="p-3 bg-gray-50 rounded-lg border border-gray-100 space-y-2">
+          <div className="flex items-center gap-3">
+            <FileSpreadsheet size={24} className="text-[#252578] shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold text-gray-700">
+                {fileList.length} CSV {fileList.length === 1 ? 'file' : 'files'}
+              </p>
+              <p className="text-xs text-gray-400">{formatFileSize(listTotalBytes)} total</p>
+            </div>
+            <span className="text-xs font-semibold text-[#252578]">{Math.round(progress)}%</span>
+          </div>
+          <ul className="space-y-1 max-h-32 overflow-y-auto">
+            {fileList.map((f, i) => (
+              <li
+                key={`${f.name}-${f.size}-${f.lastModified}`}
+                className={`flex items-center justify-between gap-2 text-xs ${i === currentFileIdx ? 'text-[#252578] font-semibold' : 'text-gray-500'}`}
+              >
+                <span className="truncate">{f.name}</span>
+                <span className="shrink-0 text-gray-400">{formatFileSize(f.size)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : selectedFile ? (
         <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg border border-gray-100">
           <FileText size={24} className="text-[#252578] shrink-0" />
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold text-gray-700 truncate">{selectedFile.name}</p>
-            <p className="text-xs text-gray-400">{totalSize} MB · {selectedFile.name.split('.').pop()?.toUpperCase()}</p>
+            <p className="text-xs text-gray-400">{formatFileSize(selectedFile.size)} · {selectedFile.name.split('.').pop()?.toUpperCase()}</p>
           </div>
           <span className="text-xs font-semibold text-[#252578]">{Math.round(progress)}%</span>
         </div>
@@ -908,7 +980,7 @@ function ReplaceConfirmModal({ isOpen, doc, onClose, onReplaceComplete, onProces
     }, 1200);
   };
 
-  const newFileSizeMb = selectedFile ? (selectedFile.size / (1024 * 1024)).toFixed(1) : 0;
+  const newFileSize = selectedFile ? formatFileSize(selectedFile.size) : '0 KB';
 
   return (
     <>
@@ -992,7 +1064,7 @@ function ReplaceConfirmModal({ isOpen, doc, onClose, onReplaceComplete, onProces
                           <FileText size={20} className="text-[#252578] shrink-0" />
                           <div className="text-left truncate">
                             <p className="text-xs font-semibold text-gray-800 truncate">{selectedFile.name}</p>
-                            <p className="text-[10px] text-gray-400">{newFileSizeMb} MB · {selectedFile.name.split('.').pop()?.toUpperCase()}</p>
+                            <p className="text-[10px] text-gray-400">{newFileSize} · {selectedFile.name.split('.').pop()?.toUpperCase()}</p>
                           </div>
                         </div>
                         <button
@@ -1124,13 +1196,13 @@ function ReplaceConfirmModal({ isOpen, doc, onClose, onReplaceComplete, onProces
   );
 }
 
-function CreateArticleConfirmModal({ isOpen, onClose, onConfirm, form, selectedFile, mode = 'manual' }) {
+function CreateArticleConfirmModal({ isOpen, onClose, onConfirm, form, selectedFile, files = [], mode = 'manual' }) {
   useLockBodyScroll(isOpen);
   if (!isOpen) return null;
   const isCsv = mode === 'bulk' || Boolean(selectedFile?.name?.toLowerCase()?.endsWith('.csv'));
   const isFile = mode === 'file' || Boolean(selectedFile && !isCsv);
   const isManual = mode === 'manual' || (!selectedFile && !isCsv);
-  const fileSizeMb = selectedFile ? (selectedFile.size / (1024 * 1024)).toFixed(2) : '0';
+  const fileSize = selectedFile ? formatFileSize(selectedFile.size) : '0 KB';
   const wordCount = form.content ? form.content.trim().split(/\s+/).filter(Boolean).length : 0;
   const charCount = form.content?.length || 0;
 
@@ -1169,11 +1241,31 @@ function CreateArticleConfirmModal({ isOpen, onClose, onConfirm, form, selectedF
                 <span className="font-semibold text-[#252578]">Bulk CSV Import</span>
               </div>
               <div className="flex justify-between items-start gap-2">
-                <span className="font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Spreadsheet:</span>
-                <span className="font-medium text-gray-900 text-right truncate max-w-[240px]">
-                  {selectedFile?.name} ({fileSizeMb} MB)
+                <span className="font-semibold text-gray-500 uppercase tracking-wider text-[10px]">
+                  {files.length > 1 ? 'Spreadsheets:' : 'Spreadsheet:'}
                 </span>
+                {files.length > 0 ? (
+                  <ul className="text-right space-y-1 max-w-[240px] max-h-32 overflow-y-auto">
+                    {files.map((f) => (
+                      <li key={`${f.name}-${f.size}-${f.lastModified}`} className="font-medium text-gray-900 truncate">
+                        {f.name} <span className="text-gray-500">({formatFileSize(f.size)})</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <span className="font-medium text-gray-900 text-right truncate max-w-[240px]">
+                    {selectedFile?.name} ({fileSize})
+                  </span>
+                )}
               </div>
+              {files.length > 1 && (
+                <div className="flex justify-between items-center">
+                  <span className="font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Total Size:</span>
+                  <span className="font-medium text-gray-900">
+                    {formatFileSize(files.reduce((sum, f) => sum + (f?.size || 0), 0))}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between items-center">
                 <span className="font-semibold text-gray-500 uppercase tracking-wider text-[10px]">Antivirus Scan:</span>
                 <span className="font-semibold text-emerald-700">ClamAV Daemon Enabled</span>
@@ -1196,7 +1288,7 @@ function CreateArticleConfirmModal({ isOpen, onClose, onConfirm, form, selectedF
               <div className="flex justify-between items-start gap-2">
                 <span className="font-semibold text-gray-500 uppercase tracking-wider text-[10px]">File:</span>
                 <span className="font-medium text-gray-900 text-right truncate max-w-[240px]">
-                  {selectedFile?.name} ({fileSizeMb} MB)
+                  {selectedFile?.name} ({fileSize})
                 </span>
               </div>
               <div className="flex justify-between items-center">
@@ -1364,6 +1456,8 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [bulkFiles, setBulkFiles] = useState([]);
+  const [currentFileIdx, setCurrentFileIdx] = useState(-1);
   const [form, setForm] = useState({ title: '', category: '', machine: '', version: '', description: '', tags: '', content: '' });
   const [errors, setErrors] = useState({});
   const [uploadError, setUploadError] = useState('');
@@ -1383,6 +1477,8 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
     setProgress(0);
     setCurrentStepIdx(0);
     setSelectedFile(null);
+    setBulkFiles([]);
+    setCurrentFileIdx(-1);
     setForm({ title: '', category: '', machine: '', version: '', description: '', tags: '', content: '' });
     setErrors({});
     setUploadError('');
@@ -1398,6 +1494,7 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
     form.category ||
     form.content.trim() ||
     selectedFile ||
+    bulkFiles.length > 0 ||
     form.machine.trim() ||
     form.version.trim() ||
     form.description.trim() ||
@@ -1508,11 +1605,59 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
     setSelectedFile(file);
   };
 
+  // Bulk mode takes several CSVs at once. Each is checked on its own; valid ones are
+  // added to the list (duplicates skipped) and the rest are reported by name.
+  const handleBulkFilesAdd = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+    if (uploadMode !== 'bulk') setUploadMode('bulk');
+
+    const rejected = [];
+    const accepted = [];
+    incoming.forEach((file) => {
+      const ext = file.name.split('.').pop()?.toLowerCase();
+      if (ext !== 'csv') rejected.push(`${file.name} (not a .CSV file)`);
+      else if (file.size > 10 * 1024 * 1024) rejected.push(`${file.name} (over 10 MB)`);
+      else accepted.push(file);
+    });
+
+    const key = (f) => `${f.name}-${f.size}-${f.lastModified}`;
+    const seen = new Set(bulkFiles.map(key));
+    const next = [...bulkFiles];
+    let overLimit = false;
+    accepted.forEach((f) => {
+      if (seen.has(key(f))) return;
+      if (next.length >= MAX_BULK_CSV_FILES) { overLimit = true; return; }
+      seen.add(key(f));
+      next.push(f);
+    });
+    setBulkFiles(next);
+
+    const messages = [];
+    if (rejected.length) messages.push(`Skipped: ${rejected.join(', ')}.`);
+    if (overLimit) messages.push(`Only ${MAX_BULK_CSV_FILES} CSV files can be imported at once.`);
+    setErrors((prev) => ({ ...prev, file: messages.join(' '), title: '', category: '' }));
+  };
+
+  const handleRemoveBulkFile = (target) => {
+    setBulkFiles((prev) => prev.filter((f) => f !== target));
+  };
+
+  const handleIncomingFiles = (fileList) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    const anyCsv = files.some((f) => f.name.toLowerCase().endsWith('.csv'));
+    if (uploadMode === 'bulk' || anyCsv) {
+      handleBulkFilesAdd(files);
+    } else {
+      handleFileValidateAndSet(files[0]);
+    }
+  };
+
   const handleFileDrop = (e) => {
     e.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer?.files?.[0] || e.target?.files?.[0];
-    if (file) handleFileValidateAndSet(file);
+    handleIncomingFiles(e.dataTransfer?.files || e.target?.files);
   };
 
   const handleValidateAndPromptConfirm = (e) => {
@@ -1530,8 +1675,8 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
         newErrors.content = 'Article content & resolution steps are required.';
       }
     } else if (isBulkMode) {
-      if (!selectedFile) {
-        newErrors.file = 'Please upload a CSV spreadsheet to import.';
+      if (bulkFiles.length === 0) {
+        newErrors.file = 'Please upload at least one CSV spreadsheet to import.';
       }
     } else {
       // isFileMode
@@ -1622,6 +1767,111 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
       return;
     }
 
+    if (isBulkMode) {
+      const files = [...bulkFiles];
+      const isMockMalwareName = (name) => /eicar|malware|virus|infected/i.test(name || '');
+
+      // Step 0: every spreadsheet passes ClamAV before any of them is imported,
+      // so one infected file cannot leave the batch half imported.
+      setCurrentStepIdx(0);
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setCurrentFileIdx(i);
+        setProgress(5 + Math.round((i / files.length) * 15));
+
+        let clean = !isMockMalwareName(file.name);
+        let threat = clean ? null : 'Eicar-Test-Signature';
+        if (clean) {
+          const scanData = new FormData();
+          scanData.append('file', file);
+          try {
+            const scanRes = await axiosInstance.post(`${AI_API_URL}/articles/scan-file`, scanData, {
+              baseURL: '',
+              headers: { 'Content-Type': 'multipart/form-data' },
+            });
+            if (!scanRes.data?.success) {
+              clean = false;
+              threat = scanRes.data?.threat || 'Malware.Detected';
+            }
+          } catch (err) {
+            if (err.response?.status === 422 && err.response?.data?.error_code === 'MALWARE_DETECTED') {
+              clean = false;
+              threat = err.response.data?.threat || 'Malware.Detected';
+            } else {
+              console.warn('ClamAV scan note, proceeding with verification:', err);
+            }
+          }
+        }
+
+        if (!clean) {
+          setUploadError(`Security Alert: ${file.name} failed ClamAV antivirus inspection (${threat}). No files were imported.`);
+          setIsMalwareError(true);
+          return;
+        }
+      }
+
+      // Step 1: Uploading CSV Files
+      setCurrentStepIdx(1);
+      setProgress(25);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      // Step 2: Parsing SOP Rows
+      setCurrentStepIdx(2);
+      setProgress(35);
+
+      const importedDocs = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setCurrentFileIdx(i);
+        // Steps 2-3 (parse, chunk) cover the server-side import of each file.
+        setCurrentStepIdx(i === 0 ? 2 : 3);
+        setProgress(35 + Math.round((i / files.length) * 45));
+
+        const importData = new FormData();
+        importData.append('file', file);
+        try {
+          const importRes = await axiosInstance.post(`${AI_API_URL}/articles/import-csv`, importData, {
+            baseURL: '',
+            headers: { 'Content-Type': 'multipart/form-data' },
+          });
+          if (importRes.data?.success && Array.isArray(importRes.data?.data)) {
+            importedDocs.push(...importRes.data.data);
+          }
+        } catch (err) {
+          console.error(`Failed to import ${file.name}:`, err);
+          const reason = err.response?.data?.message || err.message || 'Failed to process CSV file.';
+          const done = i > 0 ? ` ${i} of ${files.length} files were imported before this one.` : '';
+          setUploadError(`${file.name}: ${reason}${done}`);
+          if (onUploadComplete && importedDocs.length > 0) onUploadComplete(importedDocs);
+          return;
+        }
+      }
+      setCurrentFileIdx(-1);
+
+      // Step 4: Generating Gemini Vector Embeddings
+      setCurrentStepIdx(4);
+      setProgress(84);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      // Step 5: Indexing Knowledge Base
+      setCurrentStepIdx(5);
+      setProgress(95);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      // Step 6: Ready for AI Search
+      setCurrentStepIdx(6);
+      setProgress(100);
+
+      if (onUploadComplete && importedDocs.length > 0) {
+        onUploadComplete(importedDocs);
+      }
+
+      setTimeout(() => {
+        handleForceClose();
+      }, 1400);
+      return;
+    }
+
     // Step 0: Mandatory ClamAV Antivirus Daemon Inspection
     setCurrentStepIdx(0);
     setProgress(15);
@@ -1668,109 +1918,60 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
     setProgress(28);
     await new Promise((resolve) => setTimeout(resolve, 300));
 
-    if (isBulkMode) {
-      // Step 2: Parsing CSV Rows
-      setCurrentStepIdx(2);
-      setProgress(48);
-      await new Promise((resolve) => setTimeout(resolve, 300));
+    // Step 2: Extracting Text
+    setCurrentStepIdx(2);
+    setProgress(50);
 
-      // Step 3: Chunking Extracted SOP Sections
-      setCurrentStepIdx(3);
-      setProgress(68);
+    formData.append('title', form.title.trim());
+    formData.append('category', form.category);
+    if (form.machine.trim()) formData.append('machine', form.machine.trim());
+    if (form.version.trim()) formData.append('version', form.version.trim());
+    if (form.tags.trim()) formData.append('tags', form.tags.trim());
+    if (form.description.trim()) formData.append('description', form.description.trim());
+    formData.append('status', 'Draft');
 
-      let importedDocs = [];
-      try {
-        const importRes = await axiosInstance.post(`${AI_API_URL}/articles/import-csv`, formData, {
-          baseURL: '',
-          headers: { 'Content-Type': 'multipart/form-data' },
-        });
-        if (importRes.data?.success && Array.isArray(importRes.data?.data)) {
-          importedDocs = importRes.data.data;
-        }
-      } catch (err) {
-        console.error('Failed to import CSV:', err);
-        const errMsg = err.response?.data?.message || err.message || 'Failed to process CSV file.';
-        setUploadError(errMsg);
-        return;
+    let createdDoc = null;
+    try {
+      const createRes = await axiosInstance.post(`${AI_API_URL}/articles`, formData, {
+        baseURL: '',
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      if (createRes.data?.success && createRes.data?.data) {
+        createdDoc = createRes.data.data;
       }
-
-      // Step 4: Generating Gemini Vector Embeddings
-      setCurrentStepIdx(4);
-      setProgress(84);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      // Step 5: Indexing Knowledge Base
-      setCurrentStepIdx(5);
-      setProgress(95);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      // Step 6: Ready for AI Search
-      setCurrentStepIdx(6);
-      setProgress(100);
-
-      if (onUploadComplete && importedDocs.length > 0) {
-        onUploadComplete(importedDocs);
-      }
-
-      setTimeout(() => {
-        handleForceClose();
-      }, 1400);
-    } else {
-      // Step 2: Extracting Text
-      setCurrentStepIdx(2);
-      setProgress(50);
-
-      formData.append('title', form.title.trim());
-      formData.append('category', form.category);
-      if (form.machine.trim()) formData.append('machine', form.machine.trim());
-      if (form.version.trim()) formData.append('version', form.version.trim());
-      if (form.tags.trim()) formData.append('tags', form.tags.trim());
-      if (form.description.trim()) formData.append('description', form.description.trim());
-      formData.append('status', 'Draft');
-
-      let createdDoc = null;
-      try {
-        const createRes = await axiosInstance.post(`${AI_API_URL}/articles`, formData, {
-          baseURL: '',
-          headers: { 'Content-Type': 'multipart/form-data' },
-        });
-        if (createRes.data?.success && createRes.data?.data) {
-          createdDoc = createRes.data.data;
-        }
-      } catch (err) {
-        console.error('Failed to upload document:', err);
-        const errMsg = err.response?.data?.message || err.message || 'Failed to process document file.';
-        setUploadError(errMsg);
-        return;
-      }
-
-      // Step 3: Chunking Document Sections
-      setCurrentStepIdx(3);
-      setProgress(70);
-      await new Promise((resolve) => setTimeout(resolve, 350));
-
-      // Step 4: Generating Vector Embeddings
-      setCurrentStepIdx(4);
-      setProgress(85);
-      await new Promise((resolve) => setTimeout(resolve, 350));
-
-      // Step 5: Indexing Knowledge Base
-      setCurrentStepIdx(5);
-      setProgress(95);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      // Step 6: Ready for AI Search
-      setCurrentStepIdx(6);
-      setProgress(100);
-
-      if (onUploadComplete && createdDoc) {
-        onUploadComplete(createdDoc);
-      }
-
-      setTimeout(() => {
-        handleForceClose();
-      }, 1400);
+    } catch (err) {
+      console.error('Failed to upload document:', err);
+      const errMsg = err.response?.data?.message || err.message || 'Failed to process document file.';
+      setUploadError(errMsg);
+      return;
     }
+
+    // Step 3: Chunking Document Sections
+    setCurrentStepIdx(3);
+    setProgress(70);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    // Step 4: Generating Vector Embeddings
+    setCurrentStepIdx(4);
+    setProgress(85);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    // Step 5: Indexing Knowledge Base
+    setCurrentStepIdx(5);
+    setProgress(95);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    // Step 6: Ready for AI Search
+    setCurrentStepIdx(6);
+    setProgress(100);
+
+    if (onUploadComplete && createdDoc) {
+      onUploadComplete(createdDoc);
+    }
+
+    setTimeout(() => {
+      handleForceClose();
+    }, 1400);
   };
 
   const wordCount = form.content ? form.content.trim().split(/\s+/).filter(Boolean).length : 0;
@@ -2259,7 +2460,67 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
                           : 'border-gray-200 hover:border-gray-300'
                     }`}
                   >
-                    {selectedFile ? (
+                    {isBulkMode && bulkFiles.length > 0 ? (
+                      <div className="space-y-3 text-left">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-semibold text-gray-700 flex items-center gap-2">
+                            <FileSpreadsheet size={18} className="text-[#252578]" />
+                            {bulkFiles.length} {bulkFiles.length === 1 ? 'spreadsheet' : 'spreadsheets'} ready for parsing
+                          </p>
+                          <span className="text-xs text-gray-400">
+                            {formatFileSize(bulkFiles.reduce((sum, f) => sum + f.size, 0))} total
+                          </span>
+                        </div>
+                        <ul className="divide-y divide-gray-100 rounded-lg border border-gray-100 bg-white max-h-48 overflow-y-auto">
+                          {bulkFiles.map((f) => (
+                            <li key={`${f.name}-${f.size}-${f.lastModified}`} className="flex items-center gap-2 px-3 py-2">
+                              <FileSpreadsheet size={16} className="text-[#252578] shrink-0" />
+                              <span className="flex-1 min-w-0 truncate text-xs font-medium text-gray-700" title={f.name}>{f.name}</span>
+                              <span className="text-xs text-gray-400 shrink-0">{formatFileSize(f.size)}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveBulkFile(f)}
+                                className="p-1 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 cursor-pointer shrink-0"
+                                aria-label={`Remove ${f.name}`}
+                              >
+                                <X size={14} />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="flex items-center justify-between">
+                          {bulkFiles.length < MAX_BULK_CSV_FILES ? (
+                            <label
+                              htmlFor="bulk-file-upload-more"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#252578] hover:text-[#2E85D8] cursor-pointer"
+                            >
+                              <Plus size={14} />
+                              Add more CSV files
+                            </label>
+                          ) : (
+                            <span className="text-xs text-gray-400">Maximum of {MAX_BULK_CSV_FILES} files reached</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setBulkFiles([])}
+                            className="text-xs text-red-500 hover:underline cursor-pointer"
+                          >
+                            Remove all
+                          </button>
+                        </div>
+                        <input
+                          type="file"
+                          accept=".csv"
+                          multiple
+                          onChange={(e) => {
+                            handleIncomingFiles(e.target.files);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                          id="bulk-file-upload-more"
+                        />
+                      </div>
+                    ) : !isBulkMode && selectedFile ? (
                       <div className="space-y-2">
                         {isBulkMode ? (
                           <FileSpreadsheet size={34} className="mx-auto text-[#252578]" />
@@ -2268,7 +2529,7 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
                         )}
                         <p className="text-sm font-semibold text-gray-700">{selectedFile.name}</p>
                         <p className="text-xs text-gray-400">
-                          {(selectedFile.size / 1024).toFixed(1)} KB {isBulkMode ? '· Spreadsheet Ready for Parsing' : ''}
+                          {formatFileSize(selectedFile.size)}
                         </p>
                         <button
                           type="button"
@@ -2287,19 +2548,20 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
                         )}
                         <p className="text-sm text-gray-500">
                           {isBulkMode
-                            ? 'Drag & drop a CSV spreadsheet here, or '
+                            ? 'Drag & drop one or more CSV spreadsheets here, or '
                             : 'Drag & drop a file here, or '}
                           <span className="text-[#252578] font-semibold">browse</span>
                         </p>
                         <p className="text-xs text-gray-400 mt-1">
-                          {isBulkMode ? 'Supported: .CSV spreadsheet (max 10 MB)' : 'Supported: PDF, DOCX, TXT (max 10 MB)'}
+                          {isBulkMode ? `Supported: .CSV spreadsheets (up to ${MAX_BULK_CSV_FILES} files, max 10 MB each)` : 'Supported: PDF, DOCX, TXT (max 10 MB)'}
                         </p>
                         <input
                           type="file"
                           accept={isBulkMode ? '.csv' : '.pdf,.docx,.txt'}
+                          multiple={isBulkMode}
                           onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) handleFileValidateAndSet(file);
+                            handleIncomingFiles(e.target.files);
+                            e.target.value = '';
                           }}
                           className="hidden"
                           id="file-upload"
@@ -2308,7 +2570,7 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
                           htmlFor="file-upload"
                           className="inline-block mt-3 px-4 py-2 bg-white border border-gray-200 rounded-xl text-xs font-semibold text-gray-600 hover:border-[#252578] hover:text-[#252578] transition-all cursor-pointer shadow-2xs"
                         >
-                          Choose File
+                          {isBulkMode ? 'Choose Files' : 'Choose File'}
                         </label>
                       </>
                     )}
@@ -2338,6 +2600,8 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
 
               <PipelineProgressView
                 selectedFile={selectedFile}
+                files={isBulkMode ? bulkFiles : null}
+                currentFileIdx={currentFileIdx}
                 displayTitle={form.title}
                 displaySub={isManualMode ? `${wordCount} words · Direct Article` : null}
                 progress={progress}
@@ -2413,6 +2677,7 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
         onConfirm={startSimulatedUpload}
         form={form}
         selectedFile={selectedFile}
+        files={isBulkMode ? bulkFiles : []}
         mode={uploadMode}
       />
 
@@ -2867,10 +3132,30 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
               </div>
             )}
             <div className="space-y-2">
-              {AI_PROCESSING_STEPS.map((step, i) => (
-                <div key={i} className={`flex items-center gap-2.5 text-sm ${step.done ? 'text-gray-700' : 'text-gray-300'}`}>
-                  {step.done ? <CheckCircle size={16} className="text-green-500" /> : <div className="w-4 h-4 rounded-full border-2 border-gray-300" />}
-                  {step.label}
+              {buildProcessingSteps(doc, indexing).map((step) => (
+                <div
+                  key={step.label}
+                  className={`flex items-center gap-2.5 text-sm ${
+                    step.state === 'done'
+                      ? 'text-gray-700'
+                      : step.state === 'active'
+                        ? 'text-[#252578] font-semibold'
+                        : step.state === 'failed'
+                          ? 'text-red-600 font-semibold'
+                          : 'text-gray-300'
+                  }`}
+                >
+                  {step.state === 'done' ? (
+                    <CheckCircle size={16} className="text-green-500 shrink-0" />
+                  ) : step.state === 'active' ? (
+                    <Loader size={16} className="animate-spin text-[#252578] shrink-0" />
+                  ) : step.state === 'failed' ? (
+                    <AlertTriangle size={16} className="text-red-600 shrink-0" />
+                  ) : (
+                    <div className="w-4 h-4 rounded-full border-2 border-gray-300 shrink-0" />
+                  )}
+                  <span>{step.label}</span>
+                  {step.detail && <span className="text-xs font-normal text-gray-400">({step.detail})</span>}
                 </div>
               ))}
             </div>
@@ -3427,30 +3712,56 @@ function AIKnowledgeBase() {
     });
   };
 
+  const refreshSelectedDoc = useCallback((id) => {
+    if (!id) return Promise.resolve();
+    return axiosInstance.get(`${AI_API_URL}/articles/${id}`, { baseURL: '' })
+      .then((res) => {
+        if (!(res.data?.success && res.data?.data)) return;
+        const fresh = res.data.data;
+        const freshFields = {
+          processingStatus: fresh.processing_status,
+          chunks_count: fresh.chunks_count,
+          embeddings_count: fresh.embeddings_count,
+          size: fresh.size,
+          ...indexingFields(fresh),
+        };
+        setSelectedDoc((prev) => (prev?.id !== id ? prev : {
+          ...prev,
+          content: fresh.content || prev?.content || '',
+          description: fresh.description || prev?.description || '',
+          file_path: fresh.file_path || prev?.file_path || null,
+          chunks_count: fresh.chunks_count ?? prev?.chunks_count,
+          embeddings_count: fresh.embeddings_count ?? prev?.embeddings_count,
+          processingStatus: fresh.processing_status || prev?.processingStatus,
+          size: fresh.size || prev?.size,
+          ...indexingFields(fresh),
+          history: fresh.history || prev?.history || [],
+        }));
+        // Keep the table row in step with the modal so its status badge does not go stale.
+        setDocuments((prev) => prev.map((d) => (d.id === id ? {
+          ...d,
+          ...Object.fromEntries(Object.entries(freshFields).filter(([, v]) => v !== undefined && v !== null)),
+          indexError: freshFields.indexError,
+        } : d)));
+      })
+      .catch((err) => console.warn('Could not fetch latest article content:', err));
+  }, []);
+
   const handleView = (doc) => {
     setSelectedDoc(doc);
     setShowDetailModal(true);
-    if (doc?.id) {
-      axiosInstance.get(`${AI_API_URL}/articles/${doc.id}`, { baseURL: '' })
-        .then((res) => {
-          if (res.data?.success && res.data?.data) {
-            const fresh = res.data.data;
-            setSelectedDoc((prev) => ({
-              ...prev,
-              content: fresh.content || prev?.content || '',
-              description: fresh.description || prev?.description || '',
-              file_path: fresh.file_path || prev?.file_path || null,
-              chunks_count: fresh.chunks_count ?? prev?.chunks_count,
-              embeddings_count: fresh.embeddings_count ?? prev?.embeddings_count,
-              processingStatus: fresh.processing_status || prev?.processingStatus,
-              ...indexingFields(fresh),
-              history: fresh.history || prev?.history || [],
-            }));
-          }
-        })
-        .catch((err) => console.warn('Could not fetch latest article content:', err));
-    }
+    refreshSelectedDoc(doc?.id);
   };
+
+  // While the open article is still indexing, re-read it so the AI Processing Status
+  // checklist advances without the admin closing and reopening the modal.
+  const selectedDocId = selectedDoc?.id;
+  const selectedDocIndexing = Boolean(selectedDoc) && isIndexingInProgress(selectedDoc);
+  useEffect(() => {
+    if (!showDetailModal || !selectedDocId || !selectedDocIndexing) return undefined;
+    const timer = setInterval(() => refreshSelectedDoc(selectedDocId), 3000);
+    return () => clearInterval(timer);
+  }, [showDetailModal, selectedDocId, selectedDocIndexing, refreshSelectedDoc]);
   const handleEdit = (doc) => { setSelectedDoc(doc); setShowEditModal(true); };
   const handleDelete = (doc) => {
     if (isIndexingInProgress(doc)) {
@@ -3744,12 +4055,12 @@ function AIKnowledgeBase() {
           timestamp: now,
           actor: 'Super Admin',
           fileName: newFileOrData?.name || 'replacement_file',
-          fileSize: newFileOrData?.size ? `${(newFileOrData.size / (1024 * 1024)).toFixed(1)} MB` : d.size,
+          fileSize: newFileOrData?.size ? formatFileSize(newFileOrData.size) : d.size,
         };
         return {
           ...d,
           fileType: newFileOrData?.name ? newFileOrData.name.split('.').pop()?.toUpperCase() : d.fileType,
-          size: newFileOrData?.size ? `${(newFileOrData.size / (1024 * 1024)).toFixed(1)} MB` : d.size,
+          size: newFileOrData?.size ? formatFileSize(newFileOrData.size) : d.size,
           uploadDate: now,
           processingStatus: 'Ready for AI Search',
           history: [historyEntry, ...(d.history || [])],
@@ -3781,12 +4092,12 @@ function AIKnowledgeBase() {
         timestamp: now,
         actor: 'Super Admin',
         fileName: newFileOrData?.name || 'replacement_file',
-        fileSize: newFileOrData?.size ? `${(newFileOrData.size / (1024 * 1024)).toFixed(1)} MB` : prev.size,
+        fileSize: newFileOrData?.size ? formatFileSize(newFileOrData.size) : prev.size,
       };
       return {
         ...prev,
         fileType: newFileOrData?.name ? newFileOrData.name.split('.').pop()?.toUpperCase() : prev.fileType,
-        size: newFileOrData?.size ? `${(newFileOrData.size / (1024 * 1024)).toFixed(1)} MB` : prev.size,
+        size: newFileOrData?.size ? formatFileSize(newFileOrData.size) : prev.size,
         uploadDate: now,
         processingStatus: 'Ready for AI Search',
         history: [historyEntry, ...(prev.history || [])],
@@ -3796,7 +4107,7 @@ function AIKnowledgeBase() {
     if (!isBackendData && newFileOrData?.name) {
       aiKbClient.put(`/articles/${docId}`, {
         file_type: newFileOrData.name.split('.').pop()?.toUpperCase() || 'PDF',
-        size: newFileOrData.size ? `${(newFileOrData.size / (1024 * 1024)).toFixed(1)} MB` : '1.0 MB',
+        size: newFileOrData.size ? formatFileSize(newFileOrData.size) : '1.0 MB',
         processing_status: 'Ready for AI Search',
       }).catch((err) => {
         console.warn('Failed to sync replaced file metadata with AI service:', err);
@@ -3932,11 +4243,10 @@ function AIKnowledgeBase() {
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <StatCard icon={FileText} label="Total Documents" value={summary.total} bgClass="bg-purple-100 text-purple-700" sub={`${summary.draft} draft · ${summary.published} published`} />
         <StatCard icon={FileText} label="Drafts" value={summary.draft} bgClass="bg-amber-100 text-amber-700" />
         <StatCard icon={CheckCircle} label="Published" value={summary.published} bgClass="bg-green-100 text-green-700" />
-        <StatCard icon={Archive} label="Archived" value={summary.archived} bgClass="bg-gray-100 text-gray-700" />
       </div>
 
       {publishBlockedMsg && (

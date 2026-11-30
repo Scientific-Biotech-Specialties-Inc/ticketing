@@ -69,6 +69,7 @@ class ProvisionController extends Controller
 
         // Generate a temporary password
         $temporaryPassword = Str::random(12);
+        $sendWelcomeEmail = filter_var($validated['send_welcome_email'] ?? true, FILTER_VALIDATE_BOOLEAN);
 
         DB::beginTransaction();
         try {
@@ -94,6 +95,11 @@ class ProvisionController extends Controller
                 'last_login_at'      => null,
                 // Left null so the first sign-in with the temporary password forces an OTP-verified password change.
                 'password_change_at' => null,
+                // The emailed temporary password only works for a short window. Silent accounts
+                // (no email) get no limit; their customers come in through Forgot Password.
+                'temporary_password_expires_at' => $sendWelcomeEmail
+                    ? now()->addMinutes(ClientCredential::TEMPORARY_PASSWORD_MINUTES)
+                    : null,
             ]);
 
             DB::commit();
@@ -101,19 +107,19 @@ class ProvisionController extends Controller
             DB::rollBack();
             Log::error('Customer provisioning failed: ' . $e->getMessage());
             return response()->json([
-                'message' => 'Failed to provision customer account.',
+                'message' => 'Failed to create the customer account.',
                 'error'   => $e->getMessage()
             ], 500);
         }
 
         // Spec 3.1: no welcome email when the caller opts out. The customer gets in later through
         // Forgot Password (an OTP to their own email), which replaces the unsent temporary password.
-        if (!filter_var($validated['send_welcome_email'] ?? true, FILTER_VALIDATE_BOOLEAN)) {
+        if (!$sendWelcomeEmail) {
             Log::info('Customer provisioned without a welcome email', ['client_id' => $client->id]);
 
             return response()->json([
                 'id'      => $client->id,
-                'message' => 'Customer provisioned successfully.',
+                'message' => 'Customer account created successfully.',
                 'status'  => 'created',
                 'welcome_email_sent' => false,
                 'organization_id' => $client->organization_id,
@@ -126,7 +132,7 @@ class ProvisionController extends Controller
         // own HTTP timeout after the account was already committed. Under php-fpm this runs after
         // fastcgi_finish_request, in the same process, so no queue worker is needed.
         $recipient = $client->email;
-        $mailable = new CustomerProvisionedMail($client, $temporaryPassword);
+        $mailable = new CustomerProvisionedMail($client, $temporaryPassword, ClientCredential::TEMPORARY_PASSWORD_MINUTES);
         dispatch(function () use ($recipient, $mailable) {
             try {
                 app(ConfigServiceMailer::class)->send(
@@ -142,7 +148,7 @@ class ProvisionController extends Controller
 
         return response()->json([
             'id'      => $client->id,
-            'message' => 'Customer provisioned successfully.',
+            'message' => 'Customer account created successfully.',
             'status'  => 'created',
             'organization_id' => $client->organization_id,
         ], 201);

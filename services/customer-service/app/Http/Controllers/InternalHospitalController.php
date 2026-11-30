@@ -41,7 +41,7 @@ class InternalHospitalController extends Controller
         return response()->json(['data' => $this->hospitals->organizationsForClients((array) $request->input('client_ids', []))]);
     }
 
-    /** POST /api/internal/organizations/directory  { search?, ids?, page, per_page } */
+    /** POST /api/internal/organizations/directory  { search?, ids?, page, per_page, status?, sort? } */
     public function directory(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
@@ -51,6 +51,7 @@ class InternalHospitalController extends Controller
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',
             'status' => 'nullable|in:active,inactive,all',
+            'sort' => 'nullable|in:recent,name_asc,name_desc',
         ]);
         if ($validator->fails()) {
             return $this->invalid($validator->errors()->toArray());
@@ -64,6 +65,7 @@ class InternalHospitalController extends Controller
             (int) $request->input('page', 1),
             (int) $request->input('per_page', 10),
             $request->input('status'),
+            $request->input('sort'),
         ));
     }
 

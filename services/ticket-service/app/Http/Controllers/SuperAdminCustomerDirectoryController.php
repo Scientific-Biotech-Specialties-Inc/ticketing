@@ -35,17 +35,20 @@ class SuperAdminCustomerDirectoryController extends Controller
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',
             'status' => 'nullable|in:active,inactive,all',
+            'sort' => 'nullable|in:recent,name_asc,name_desc',
         ]);
         if ($validator->fails()) {
             return $this->invalid($validator->errors()->toArray());
         }
 
+        // Newest hospitals first unless the caller asks for alphabetical order.
         return $this->guard(fn () => $this->directory->directory(
             $request->query('search'),
             $request->query('branch_id'),
             (int) $request->query('page', 1),
             (int) $request->query('per_page', 10),
             (string) $request->query('status', 'active'),
+            (string) ($request->query('sort') ?: 'recent'),
         ));
     }
 

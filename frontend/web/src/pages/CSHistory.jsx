@@ -67,18 +67,12 @@ export default function CSHistory({ roleContext = 'cs' }) {
 
       const incomingList = incomingResult.status === 'fulfilled' ? (incomingResult.value || []) : [];
       const internalList = internalResult.status === 'fulfilled' ? (internalResult.value || []) : [];
-      let sessionInternal = [];
-      try {
-        sessionInternal = JSON.parse(sessionStorage.getItem('cs_created_tickets') || '[]');
-      } catch {
-        sessionInternal = [];
-      }
 
       const seen = new Set();
       const combined = [];
 
       // 1. Process internal tickets (where CS/staff is requestor)
-      [...internalList, ...sessionInternal].forEach((t) => {
+      internalList.forEach((t) => {
         const id = t.ticket_ID || t.id;
         if (!id || seen.has(id)) return;
         seen.add(id);

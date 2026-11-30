@@ -70,6 +70,10 @@ class HospitalDirectoryService
     public const STATUS_INACTIVE = 'inactive';
     public const STATUS_ALL = 'all';
 
+    public const SORT_RECENT = 'recent';
+    public const SORT_NAME_ASC = 'name_asc';
+    public const SORT_NAME_DESC = 'name_desc';
+
     /**
      * One page of hospitals sorted by name. search matches the hospital name or any account email.
      * ids, when given (even empty), limits the result to those hospitals.
@@ -80,7 +84,7 @@ class HospitalDirectoryService
      * @param  array<int, int>|null  $ids
      * @return array{data:array<int, array>, meta:array{total:int, page:int, per_page:int, last_page:int}}
      */
-    public function directory(?string $search, ?array $ids, int $page, int $perPage, ?string $status = null): array
+    public function directory(?string $search, ?array $ids, int $page, int $perPage, ?string $status = null, ?string $sort = null): array
     {
         $query = CustomerOrganization::query();
 
@@ -111,7 +115,15 @@ class HospitalDirectoryService
         $total = (clone $query)->count();
         $lastPage = max(1, (int) ceil($total / $perPage));
 
-        $organizations = $query->orderBy('name')->orderBy('id')
+        // recent: newest hospital first (id breaks ties between rows created in the same second,
+        // e.g. hospitals backfilled together). name_asc / name_desc: alphabetical. Default is A to Z.
+        match ($sort) {
+            self::SORT_RECENT => $query->orderByDesc('created_at')->orderByDesc('id'),
+            self::SORT_NAME_DESC => $query->orderByDesc('name')->orderByDesc('id'),
+            default => $query->orderBy('name')->orderBy('id'),
+        };
+
+        $organizations = $query
             ->forPage($page, $perPage)
             ->get(['id', 'name', 'deactivated_at']);
 

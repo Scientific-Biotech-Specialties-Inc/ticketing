@@ -123,19 +123,14 @@ export default function EmployeeDashboard() {
     setRequestorError(null);
     try {
       const apiTickets = await getInternalTickets();
-      if (apiTickets && apiTickets.length > 0) {
-        const mapped = apiTickets.map((t) => ({
-          ...t,
-          date_created: t.date || t.created_at,
-          last_updated: t.lastUpdate || t.updated_at || t.last_updated,
-          is_internal: true,
-          ticket_type: 'Internal',
-        }));
-        setMyRequests(mapped);
-      } else {
-        const stored = JSON.parse(localStorage.getItem('employee_created_tickets') || '[]');
-        setMyRequests(stored);
-      }
+      const mapped = (apiTickets || []).map((t) => ({
+        ...t,
+        date_created: t.date || t.created_at,
+        last_updated: t.lastUpdate || t.updated_at || t.last_updated,
+        is_internal: true,
+        ticket_type: 'Internal',
+      }));
+      setMyRequests(mapped);
     } catch {
       setRequestorError('Unable to load your submitted internal tickets.');
     } finally {

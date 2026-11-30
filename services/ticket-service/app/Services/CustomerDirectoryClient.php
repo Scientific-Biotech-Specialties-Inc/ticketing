@@ -162,13 +162,14 @@ class CustomerDirectoryClient
      * @param  array<int, int>|null  $ids
      * @return array{data:array<int, array{id:int, name:string, primary_email:?string, user_count:int, client_ids:array<int,int>, is_active?:bool, deactivated_at?:?string}>, meta:array}
      */
-    public function hospitalDirectory(?string $search, ?array $ids, int $page, int $perPage, ?string $status = null): array
+    public function hospitalDirectory(?string $search, ?array $ids, int $page, int $perPage, ?string $status = null, ?string $sort = null): array
     {
         $payload = array_filter([
             'search' => $search !== null && trim($search) !== '' ? trim($search) : null,
             'page' => $page,
             'per_page' => $perPage,
             'status' => $status,
+            'sort' => $sort,
         ], fn ($v) => $v !== null);
         if ($ids !== null) {
             $payload['ids'] = array_values(array_map('intval', $ids));

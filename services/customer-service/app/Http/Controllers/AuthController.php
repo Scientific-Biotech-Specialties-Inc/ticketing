@@ -86,6 +86,7 @@ class AuthController extends Controller
         if (!$result['success']) {
             return response()->json([
                 'message' => $result['message'],
+                'code' => $result['code'] ?? null,
                 'user' => null,
                 'token' => null,
                 'is_first_login' => false,
