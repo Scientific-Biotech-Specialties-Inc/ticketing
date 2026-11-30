@@ -33,6 +33,7 @@ class EscalationStepUpService
     public const STOP_REASSIGNED = 'reassigned';
     public const STOP_MANUAL_ESCALATION = 'manual_escalation';
     public const STOP_DISABLED = 'disabled';
+    public const STOP_NO_BRANCH_ADMIN = 'no_branch_admin';
 
     public const STEP_UP_WINDOW_ELAPSED = 'window_elapsed';
     public const STEP_UP_TEAM_LEAD_INACTIVE = 'team_lead_inactive';
@@ -95,7 +96,8 @@ class EscalationStepUpService
 
     /**
      * Start the countdown for a team lead escalation. Returns the open timer, or null when step up
-     * is switched off for the ticket's branch or there are no team leads.
+     * is switched off for the ticket's branch, there are no team leads, or the branch has no branch
+     * admin to move to.
      *
      * @param  int[]  $teamLeadIds
      */
@@ -111,6 +113,10 @@ class EscalationStepUpService
         $priorityId = (int) ($ticket->priority_ID ?? 0);
         $window = $this->resolveWindow($branchId, $priorityId);
         if (!$window['enabled']) {
+            return null;
+        }
+        // The branch admin is the last level and nobody stands in for a missing one.
+        if (empty(app(EscalationChain::class)->branchAdminIds($ticket))) {
             return null;
         }
 
@@ -378,7 +384,8 @@ class EscalationStepUpService
         $config = TicketConfigurationService::getEscalationStepUpConfig();
         $ticketIds = $timers->pluck('ticket_ID')->map(fn ($id) => (int) $id)->all();
         $tickets = DB::table('tickets')->whereIn('ticket_ID', $ticketIds)->get()->keyBy(fn ($t) => (int) $t->ticket_ID);
-        $atBranchAdmin = array_flip($this->participants->ticketIdsAtLevel($ticketIds, EscalationChain::LEVEL_BRANCH_ADMIN));
+        // Held by the branch admin now; an older escalation the branch admin returned does not count.
+        $atBranchAdmin = array_flip($this->participants->ticketIdsWithBranchAdmin($ticketIds));
 
         foreach ($timers as $timer) {
             $ticketId = (int) $timer->ticket_ID;
@@ -501,8 +508,11 @@ class EscalationStepUpService
             ['timer_id' => (int) $timer->id, 'reason' => $reason]
         );
         if ($result['status'] !== 200) {
+            // The branch lost its branch admin while the countdown ran: end it so the ticket stays
+            // with the team lead, instead of retrying on every scheduler run.
             if ($result['status'] === 422) {
-                Log::warning("Escalation step up for ticket #{$ticketId} found no branch admin or superadmin.");
+                Log::warning("Escalation step up for ticket #{$ticketId} found no branch admin; the countdown ended.");
+                $this->stop($ticketId, self::STOP_NO_BRANCH_ADMIN);
             }
             return false;
         }
@@ -723,6 +733,7 @@ class EscalationStepUpService
             self::STOP_REASSIGNED => 'The team lead reassigned the ticket: the automatic step up to the branch admin is cancelled.',
             self::STOP_MANUAL_ESCALATION => 'The team lead escalated the ticket to the branch admin.',
             self::STOP_DISABLED => 'Automatic step up to the branch admin was switched off: the countdown ended.',
+            self::STOP_NO_BRANCH_ADMIN => 'This branch has no branch admin: the ticket stays with the team lead.',
             default => $actorId
                 ? 'The ticket status changed: the automatic step up to the branch admin is cancelled.'
                 : 'The ticket is no longer escalated: the automatic step up to the branch admin is cancelled.',

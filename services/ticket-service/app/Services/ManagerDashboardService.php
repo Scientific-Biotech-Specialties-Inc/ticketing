@@ -284,11 +284,12 @@ class ManagerDashboardService
         // Tickets escalated to this manager: they may join the ticket conversation.
         $managerId = (int) ($manager->emp_id ?? 0);
         $escalationManagers = app(EscalationParticipants::class)->managerIdsFor($ticketIds);
-        $atBranchAdmin = app(EscalationParticipants::class)->ticketIdsAtLevel($ticketIds, EscalationChain::LEVEL_BRANCH_ADMIN);
+        // Held by the branch admin now: reached that level and not sent back down since.
+        $withBranchAdmin = app(EscalationParticipants::class)->ticketIdsWithBranchAdmin($ticketIds);
         // Latest step up countdown per ticket, one query for the whole list.
         $timers = app(EscalationStepUpService::class)->latestFor($ticketIds);
 
-        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe, $atBranchAdmin, $timers) {
+        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe, $withBranchAdmin, $timers) {
             $escalatedToThisManager = in_array($managerId, $escalationManagers[(int) $t->ticket_ID] ?? [], true)
                 || in_array((int) $t->ticket_ID, $escalatedToMe, true);
             $isEscalated = strcasecmp(trim((string) $t->status_name), 'Escalated') === 0;
@@ -331,15 +332,17 @@ class ManagerDashboardService
                 'can_reassign' => $isEscalated || $isBreached,
                 'can_join_conversation' => $escalatedToThisManager,
                 'escalated_to_me' => $escalatedToThisManager,
-                // The team lead passes an escalated ticket up to the branch admin, once.
+                // The team lead passes an escalated ticket up to the branch admin, again after a return.
                 'can_escalate_to_branch_admin' => $isEscalated && $escalatedToThisManager
-                    && !in_array((int) $t->ticket_ID, $atBranchAdmin, true),
-                'escalated_to_branch_admin' => in_array((int) $t->ticket_ID, $atBranchAdmin, true),
+                    && !in_array((int) $t->ticket_ID, $withBranchAdmin, true),
+                'escalated_to_branch_admin' => in_array((int) $t->ticket_ID, $withBranchAdmin, true),
                 'escalation_timer' => $timers[(int) $t->ticket_ID] ?? null,
                 'created_at' => $t->created_at ? Carbon::parse($t->created_at)->toIso8601String() : null,
                 'updated_at' => $t->updated_at ? Carbon::parse($t->updated_at)->toIso8601String() : null,
             ];
         })->values()->all();
+        // A branch with no branch admin keeps the escalation with the team lead.
+        $tickets = app(EscalationChain::class)->markNoBranchAdmin($tickets);
 
         return [
             'scope' => [

@@ -86,6 +86,7 @@ const AdminDashboard = React.lazy(() => import('./pages/AdminDashboard.jsx'));
 const AdminEmployees = React.lazy(() => import('./pages/AdminEmployees.jsx'));
 const AdminReports = React.lazy(() => import('./pages/AdminReports.jsx'));
 const AdminTicketingEmployees = React.lazy(() => import('./pages/AdminTicketingEmployees.jsx'));
+const AdminEscalations = React.lazy(() => import('./pages/AdminEscalations.jsx'));
 const ExternalFeedbackPage = React.lazy(() => import('./pages/ExternalFeedbackPage.jsx'));
 
 // ─── Employee Portal Gate ─────────────────────────────────────────────────────
@@ -481,6 +482,7 @@ function App() {
                 <Route path="predictive" element={<AdminDashboard initialTab="predictive" />} />
                 <Route path="reports" element={<AdminReports />} />
                 <Route path="ticketing-employees" element={<AdminTicketingEmployees />} />
+                <Route path="escalations" element={<AdminEscalations />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
               </Route>

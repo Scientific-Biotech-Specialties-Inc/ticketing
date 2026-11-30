@@ -16,6 +16,8 @@ vi.mock('@/services/ticketService', () => ({
   triggerEtlSync: vi.fn(),
   getBranches: vi.fn(),
   getPublicBranches: vi.fn(),
+  getAdminEscalations: vi.fn(() => Promise.resolve({ open_count: 0, tickets: [] })),
+  ADMIN_ESCALATIONS_CHANGED: 'admin-escalations:changed',
 }));
 
 vi.mock('@/components/ui/dropdown-menu', () => ({

@@ -210,6 +210,15 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
     protected function seedTestData(): void
     {
+        // Another suite reconnecting the mysql connection can leave this file's rows committed in
+        // ticketing_system_test, so a rerun hits the unique ticket numbers. Clear this file's own
+        // tickets first, and only ever in the test database.
+        if (DB::getDriverName() === 'mysql' && DB::connection()->getDatabaseName() === 'ticketing_system_test') {
+            DB::table('tickets')
+                ->whereIn('ticket_number', ['TKT-1001', 'TKT-1002', 'TKT-1003', 'TKT-1004', 'TKT-1005', 'TKT-1006'])
+                ->delete();
+        }
+
         DB::table('clients')->updateOrInsert(['id' => $this->testClientId], [
             'client_name' => 'Metro General Hospital',
             'email' => 'sla_metro_' . $this->testClientId . '@metrogeneral.test',

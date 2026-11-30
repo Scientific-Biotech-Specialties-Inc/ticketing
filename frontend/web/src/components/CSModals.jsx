@@ -127,6 +127,66 @@ const getFileName = (file) => {
   return file.name || file.file_name || 'Attachment';
 };
 
+// Transition Matrix only permits Escalated from these active states.
+const ESCALATABLE_STATUSES = ['Open', 'Pending Assignment', 'Assigned', 'In Progress'];
+
+const resolveNumericTicketId = (ticket) => {
+  const raw = ticket?.ticket_ID || ticket?.id;
+  if (!raw) return null;
+  const n = Number(String(raw).replace(/\D/g, ''));
+  return Number.isNaN(n) ? null : n;
+};
+
+/** Compute escalation eligibility and recipient summary for a ticket. */
+const getEscalationState = (ticket, statusOverride = null, slaStatusOverride = null) => {
+  const status = statusOverride ?? ticket?.status ?? 'Pending';
+  const slaStatus = slaStatusOverride ?? ticket?.sla_status ?? ticket?.slaStatus ?? ticket?.sla?.resolution?.status ?? null;
+  const normalizedSla = slaStatus ? String(slaStatus).toLowerCase().replace(/[\s_-]+/g, '') : '';
+  const isBreached = normalizedSla === 'breached' || normalizedSla === 'violated' || Boolean(ticket?.sla_breached);
+  const escalatedTo = Array.isArray(ticket?.escalated_to) ? ticket.escalated_to : [];
+  const isAlreadyEscalated = isBreached || escalatedTo.length > 0 || status === 'Escalated';
+  const allowedByMatrix = !Array.isArray(ticket?.allowed_transitions) || ticket.allowed_transitions.includes('Escalated');
+  const canEscalateFromStatus = ESCALATABLE_STATUSES.includes(status) && allowedByMatrix;
+  const escalatedToText = escalatedTo.length > 0
+    ? escalatedTo.map((m) => {
+      if (m.level === 'branch_admin') return `${m.name} (Branch Admin)`;
+      if (m.level === 'team_lead') return m.department ? `${m.name} (${m.department} Team Lead)` : `${m.name} (Team Lead)`;
+      return m.department ? `${m.name} (${m.department} Manager)` : m.name;
+    }).join(', ')
+    : 'the department manager';
+  const escalationIsAutomatic = escalatedTo.length > 0 ? escalatedTo.some((m) => m.automatic) : isBreached;
+
+  return {
+    isBreached,
+    escalatedTo,
+    isAlreadyEscalated,
+    canEscalateFromStatus,
+    escalatedToText,
+    escalationIsAutomatic,
+  };
+};
+
+/** Execute ticket escalation to team leads / branch admin and record the audit note. */
+const performTicketEscalation = async ({ ticket, managers = [], departments = [], reason, userEmail }) => {
+  const ticketId = resolveNumericTicketId(ticket) || ticket?.ticket_ID || ticket?.id;
+
+  await updateTicket({
+    ticketId,
+    statusId: 5, // Escalated
+    escalation_reason: reason,
+    assignedByEmail: userEmail,
+  });
+
+  const recipientText = managers.length > 0
+    ? managers.map((m) => `${m.name} (${m.department || 'Manager'})`).join(', ')
+    : `the ${departments.join(' and ')} department manager${departments.length === 1 ? '' : 's'}`;
+
+  const noteText = `[Escalation]: Escalated to ${recipientText}. Reason: "${reason}"`;
+  await addInternalNote(ticketId, noteText).catch(() => {});
+
+  return { ticketId, recipientText, noteText };
+};
+
 /* ─────────────────────────────────────────────
    CONFIRMATION DIALOG
 ───────────────────────────────────────────── */
@@ -864,9 +924,6 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const [currentStatus, setCurrentStatus] = useState(ticket?.status || 'Pending');
   // Custom status label (e.g. Pending Parts) shown on top of the system status, or null.
   const [currentCustomStatus, setCurrentCustomStatus] = useState(ticket?.custom_status || null);
-  // The Transition Matrix only allows Escalated from these states (not On Hold, Pending
-  // Evaluation, Reopened, Resolved, Closed, or an already Escalated ticket).
-  const canEscalateFromStatus = ['Open', 'Pending Assignment', 'Assigned', 'In Progress'].includes(currentStatus);
   const [currentHoldReason, setCurrentHoldReason] = useState(ticket?.hold_reason || '');
 
   // Dynamic SLA Due Date & SLA Status states
@@ -880,24 +937,16 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     ticket?.last_reminder_sent_at || null
   );
 
-  const isBreached = useMemo(() => {
-    const normalized = currentSlaStatus ? String(currentSlaStatus).toLowerCase().replace(/[\s_-]+/g, '') : '';
-    return normalized === 'breached' || normalized === 'violated' || Boolean(ticket?.sla_breached);
-  }, [currentSlaStatus, ticket?.sla_breached]);
-
-  // Managers the ticket is escalated to (ticket details `escalated_to`). The backend escalates a
-  // breached ticket to its department managers automatically, so a breached or already escalated
-  // ticket shows who it went to instead of an Escalate button.
-  const escalatedTo = Array.isArray(ticket?.escalated_to) ? ticket.escalated_to : [];
-  const isAlreadyEscalated = isBreached || escalatedTo.length > 0 || currentStatus === 'Escalated';
-  const escalatedToText = escalatedTo.length > 0
-    ? escalatedTo.map((m) => {
-      if (m.level === 'branch_admin') return `${m.name} (Branch Admin)`;
-      if (m.level === 'team_lead') return m.department ? `${m.name} (${m.department} Team Lead)` : `${m.name} (Team Lead)`;
-      return m.department ? `${m.name} (${m.department} Manager)` : m.name;
-    }).join(', ')
-    : 'the department manager';
-  const escalationIsAutomatic = escalatedTo.length > 0 ? escalatedTo.some((m) => m.automatic) : isBreached;
+  const {
+    isBreached,
+    isAlreadyEscalated,
+    canEscalateFromStatus,
+    escalatedToText,
+    escalationIsAutomatic,
+  } = useMemo(
+    () => getEscalationState(ticket, currentStatus, currentSlaStatus),
+    [ticket, currentStatus, currentSlaStatus]
+  );
 
   // Send Reminder state
   const [showReminderModal, setShowReminderModal] = useState(false);
@@ -1337,21 +1386,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     setIsEscalating(true);
     setEscalateError('');
     try {
-      const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
-
-      await updateTicket({
-        ticketId,
-        statusId: 5, // Escalated
-        escalation_reason: reason,
-        assignedByEmail: user?.email,
+      const { ticketId, recipientText } = await performTicketEscalation({
+        ticket: { ...ticket, ticket_ID: cleanTicketId || ticket?.ticket_ID || ticket?.id },
+        managers,
+        departments,
+        reason,
+        userEmail: user?.email,
       });
-
-      const recipientText = managers.length > 0
-        ? managers.map((m) => `${m.name} (${m.department || 'Manager'})`).join(', ')
-        : `the ${departments.join(' and ')} department manager${departments.length === 1 ? '' : 's'}`;
-
-      const noteText = `[Escalation]: Escalated to ${recipientText}. Reason: "${reason}"`;
-      await addInternalNote(ticketId, noteText).catch(() => {});
 
       const refreshedNotes = await getInternalNotes(ticketId).catch(() => null);
       if (Array.isArray(refreshedNotes)) {
@@ -2493,6 +2534,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         employees={employees}
         onConfirmEscalate={handleConfirmEscalate}
         isEscalating={isEscalating}
+        error={escalateError}
       />
 
       {/* Hold Dialog */}
@@ -2598,7 +2640,7 @@ const isTeamLeadOrManager = (emp) => {
 /* ─────────────────────────────────────────────
    ASSIGN MODAL
 ───────────────────────────────────────────── */
-export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onRouted, excludeEmployeeIds = [], lockedDepartment = '' }) {
+export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onRouted, onEscalated, excludeEmployeeIds = [], lockedDepartment = '' }) {
   const { user } = useAuth() || {};
   // A department manager (Service or IT) only sees and picks staff from their own department.
   const lockedDept = String(lockedDepartment || '').trim();
@@ -2624,6 +2666,16 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [closeError, setCloseError] = useState('');
+  const [showEscalateModal, setShowEscalateModal] = useState(false);
+  const [isEscalating, setIsEscalating] = useState(false);
+  const [escalateError, setEscalateError] = useState('');
+  const {
+    isAlreadyEscalated,
+    canEscalateFromStatus,
+    escalatedToText,
+    escalationIsAutomatic,
+  } = useMemo(() => getEscalationState(ticket), [ticket]);
+  const canEscalateInAssign = !lockedDept && canEscalateFromStatus && !isAlreadyEscalated;
   const [title, setTitle] = useState(ticket?.title || '');
   const [category, setCategory] = useState(ticket?.category || 'Biomedical Equipment');
   const [priority, setPriority] = useState(ticket?.priority || 'Low');
@@ -2911,6 +2963,37 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     setAssignMode(mode);
     setValidationError('');
     setSaveError('');
+  };
+
+  const handleConfirmEscalate = async ({ managers = [], departments: escDepts = [], reason }) => {
+    setIsEscalating(true);
+    setEscalateError('');
+    try {
+      const { ticketId, recipientText } = await performTicketEscalation({
+        ticket,
+        managers,
+        departments: escDepts,
+        reason,
+        userEmail: user?.email,
+      });
+
+      const escalatedTicket = {
+        ...ticket,
+        ticket_ID: ticketId,
+        status: 'Escalated',
+        escalation_reason: reason,
+        escalated_to: managers,
+      };
+      window.dispatchEvent(new Event('notifications:updated'));
+      setShowEscalateModal(false);
+      await onEscalated?.(escalatedTicket, { recipientText, reason });
+      onClose();
+    } catch (err) {
+      console.error('Failed to escalate ticket:', err);
+      setEscalateError(err?.response?.data?.message || 'Failed to escalate ticket. Please check your network connection and try again.');
+    } finally {
+      setIsEscalating(false);
+    }
   };
 
   const isDepartmentMode = departmentRoutingAvailable && assignMode === 'department';
@@ -3544,14 +3627,14 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
           {closeError && (
             <div className="px-6 pt-3 text-xs font-medium text-destructive bg-card">{closeError}</div>
           )}
-          <div className="flex justify-end gap-3 px-6 py-4 border-t border-border shrink-0 bg-card">
-            <div className="mr-auto flex items-center gap-3">
+          <div className="flex flex-wrap justify-end gap-3 px-6 py-4 border-t border-border shrink-0 bg-card">
+            <div className="mr-auto flex items-center gap-2.5 flex-wrap">
               {canCloseWithoutAssigning && (
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => { setCloseError(''); setShowCloseConfirm(true); }}
-                  disabled={isSaving || isClosing}
+                  disabled={isSaving || isClosing || isEscalating}
                   className="text-destructive border-destructive/40 hover:bg-destructive/10"
                 >
                   Close Ticket
@@ -3561,18 +3644,43 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                 type="button"
                 variant="outline"
                 onClick={handleOpenMessages}
-                disabled={isSaving || isClosing}
+                disabled={isSaving || isClosing || isEscalating}
                 title="Communicate directly with the customer regarding this ticket"
               >
                 <MessageCircle className="w-4 h-4 mr-1.5" />
                 Message
               </Button>
+              {!lockedDept && isAlreadyEscalated && (
+                <span
+                  data-testid="assign-escalated-badge"
+                  title={`${escalationIsAutomatic ? 'Escalated automatically after the SLA breach' : 'Escalated'} to ${escalatedToText}`}
+                  className="h-9 max-w-[260px] px-3 border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {escalationIsAutomatic ? 'Auto-escalated' : 'Escalated'} to {escalatedToText}
+                  </span>
+                </span>
+              )}
+              {canEscalateInAssign && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => { setEscalateError(''); setShowEscalateModal(true); }}
+                  disabled={isSaving || isClosing || isEscalating}
+                  className="border-[#B42318] text-[#B42318] hover:bg-red-50"
+                  title="Escalate this ticket to the team lead"
+                >
+                  <ArrowUpRight className="w-4 h-4 mr-1.5" />
+                  Escalate
+                </Button>
+              )}
             </div>
             <Button
               type="button"
               variant="outline"
               onClick={onClose}
-              disabled={isSaving || isClosing}
+              disabled={isSaving || isClosing || isEscalating}
             >
               Cancel
             </Button>
@@ -3580,7 +3688,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
               type="button"
               variant="default"
               onClick={isDepartmentMode ? handleRouteDepartment : handleAcceptClick}
-              disabled={isSaving || isClosing || (isDepartmentMode && !selectedDepartmentId)}
+              disabled={isSaving || isClosing || isEscalating || (isDepartmentMode && !selectedDepartmentId)}
               data-testid="assign-submit"
             >
               {isSaving ? (
@@ -3623,6 +3731,16 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
           }}
         />
       )}
+      {/* Escalate Modal */}
+      <EscalateTicketModal
+        isOpen={showEscalateModal}
+        onClose={() => setShowEscalateModal(false)}
+        ticket={{ ...ticket, category: category || ticket?.category }}
+        employees={employees}
+        onConfirmEscalate={handleConfirmEscalate}
+        isEscalating={isEscalating}
+        error={escalateError}
+      />
       {previewFile && (
         <FilePreviewModal
           file={previewFile}

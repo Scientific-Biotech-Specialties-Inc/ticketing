@@ -57,6 +57,15 @@ class DepartmentRoutingController extends Controller
             return response()->json(['message' => 'Your employee record was not found.'], 403);
         }
 
+        // A branch admin may only route tickets of their own branch.
+        $ticket = \Illuminate\Support\Facades\DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        if ($ticket) {
+            $branchViolation = app(\App\Services\BranchAdminAssignmentScope::class)->violation($user, $ticket, []);
+            if ($branchViolation !== null) {
+                return response()->json(['message' => $branchViolation, 'code' => 'OUTSIDE_BRANCH'], 403);
+            }
+        }
+
         return $this->respond($this->routing->route($ticketId, $actor, $validated));
     }
 

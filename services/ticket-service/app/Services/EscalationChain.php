@@ -12,7 +12,9 @@ use Illuminate\Support\Facades\Log;
  *   team lead        -> the branch admin of the ticket's branch (manual, by the team lead)
  *
  * When the department has no team lead, CS's escalation goes straight to the branch admin.
- * When the branch has no branch admin, the superadmins receive it, so an escalation always reaches someone.
+ * The branch admin is the last level: superadmins are never part of the chain. When the branch has
+ * no branch admin, an escalation cannot go past the team lead, and with no team lead either it is
+ * refused.
  */
 class EscalationChain
 {
@@ -93,9 +95,8 @@ class EscalationChain
             'first_level' => $hasLead ? self::LEVEL_TEAM_LEAD : self::LEVEL_BRANCH_ADMIN,
             'departments' => $departments,
             'branch_admins' => $admins->map(fn ($a) => $this->person($a))->values()->all(),
-            // True when the ticket's branch has no branch admin and the superadmins stand in.
-            'branch_admin_is_superadmin' => $admins->isNotEmpty()
-                && $admins->every(fn ($a) => in_array(strtolower(trim((string) $a->role)), ['superadmin', 'super admin'], true)),
+            // False when the ticket's branch has no branch admin: the escalation stops at the team lead.
+            'has_branch_admin' => $admins->isNotEmpty(),
         ];
     }
 
@@ -175,27 +176,22 @@ class EscalationChain
     }
 
     /**
-     * Branch admins of the ticket's branch; the superadmins when that branch has none.
+     * Active branch admins of the ticket's branch. Empty when the branch has none: there is no
+     * fallback, so the escalation stays with the team lead.
      *
      * @return int[]
      */
     public function branchAdminIds(object $ticket): array
     {
-        $admins = $this->inBranch(DB::table('employees'), $this->sla->ticketBranchId($ticket))
+        return $this->branchAdminIdsForBranch($this->sla->ticketBranchId($ticket));
+    }
+
+    /** @return int[] */
+    private function branchAdminIdsForBranch(int $branchId): array
+    {
+        return $this->inBranch(DB::table('employees'), $branchId)
             ->where('is_active', 1)
             ->whereRaw('LOWER(TRIM(COALESCE(role, ""))) = ?', ['admin'])
-            ->orderBy('emp_id')
-            ->pluck('emp_id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
-        if (!empty($admins)) {
-            return $admins;
-        }
-
-        // Superadmins are not synced from the auth module, so their rows may read inactive; their
-        // in app notifications still reach them by id when they sign in.
-        return DB::table('employees')
-            ->whereIn(DB::raw('LOWER(TRIM(COALESCE(role, "")))'), ['superadmin', 'super admin'])
             ->orderBy('emp_id')
             ->pluck('emp_id')
             ->map(fn ($id) => (int) $id)
@@ -203,8 +199,64 @@ class EscalationChain
     }
 
     /**
+     * The tickets (among those given) whose branch has no active branch admin. Each branch is
+     * checked once.
+     *
+     * @param  int[]  $ticketIds
+     * @return int[]
+     */
+    public function ticketIdsWithoutBranchAdmin(array $ticketIds): array
+    {
+        $ticketIds = array_values(array_unique(array_filter(array_map('intval', $ticketIds))));
+        if (empty($ticketIds)) {
+            return [];
+        }
+
+        $hasAdmin = [];
+        $without = [];
+        foreach (DB::table('tickets')->whereIn('ticket_ID', $ticketIds)->get() as $ticket) {
+            $branchId = $this->sla->ticketBranchId($ticket);
+            $hasAdmin[$branchId] ??= !empty($this->branchAdminIdsForBranch($branchId));
+            if (!$hasAdmin[$branchId]) {
+                $without[] = (int) $ticket->ticket_ID;
+            }
+        }
+
+        return $without;
+    }
+
+    /**
+     * A branch admin as the chain picks them for branchAdminIds(): an active employee with role admin.
+     */
+    public function isBranchAdmin(?object $employee): bool
+    {
+        return $employee
+            && (int) ($employee->is_active ?? 0) === 1
+            && strtolower(trim((string) ($employee->role ?? ''))) === 'admin';
+    }
+
+    /**
+     * A team lead as the chain picks them: an active manager (position level Manager, or a role
+     * naming a manager) who is not an admin.
+     */
+    private function isTeamLeadEmployee(?object $employee): bool
+    {
+        if (!$employee || !(int) ($employee->is_active ?? 0)) {
+            return false;
+        }
+        $role = strtolower(trim((string) ($employee->role ?? '')));
+        if (in_array($role, self::ADMIN_ROLES, true)) {
+            return false;
+        }
+
+        return strtolower(trim((string) ($employee->position_level ?? ''))) === 'manager'
+            || str_contains($role, 'manager');
+    }
+
+    /**
      * Whether this team lead may pass the ticket on to the branch admin: the ticket is Escalated, it was
-     * escalated to them at team lead level, and it has not reached the branch admin yet.
+     * escalated to them at team lead level, and the branch admin does not hold it now. A ticket the
+     * branch admin returned may be escalated to them again.
      */
     public function canEscalateToBranchAdmin(object $ticket, int $empId): bool
     {
@@ -213,7 +265,7 @@ class EscalationChain
         }
 
         $ticketId = (int) $ticket->ticket_ID;
-        if (in_array($ticketId, $this->participants->ticketIdsAtLevel([$ticketId], self::LEVEL_BRANCH_ADMIN), true)) {
+        if (in_array($ticketId, $this->participants->ticketIdsWithBranchAdmin([$ticketId]), true)) {
             return false;
         }
 
@@ -225,13 +277,83 @@ class EscalationChain
     }
 
     /**
+     * Adds the viewer's escalation flags to ticket rows (each with ticket_ID and status), the same
+     * flags the manager ticket list carries: escalated_to_me, can_escalate_to_branch_admin and
+     * escalated_to_branch_admin. Rows from a cache shared by every viewer get them here, after the
+     * cache read. Only managers match by department; anyone else only by being named in a record.
+     *
+     * @param  array<int, array<string, mixed>>  $rows
+     * @return array<int, array<string, mixed>>
+     */
+    public function annotateRowsForViewer(array $rows, ?object $viewer): array
+    {
+        $ticketIds = array_values(array_filter(array_map(fn ($r) => (int) ($r['ticket_ID'] ?? 0), $rows)));
+        $empId = (int) ($viewer->emp_id ?? 0);
+
+        $managerIds = [];
+        $withBranchAdmin = [];
+        $mine = [];
+        if ($empId > 0 && !empty($ticketIds)) {
+            $managerIds = $this->participants->managerIdsFor($ticketIds);
+            $withBranchAdmin = $this->participants->ticketIdsWithBranchAdmin($ticketIds);
+            $employee = DB::table('employees')->where('emp_id', $empId)->first(['emp_id', 'department', 'branch_id', 'position_level', 'role', 'is_active']);
+            if ($this->isTeamLeadEmployee($employee)) {
+                $mine = $this->participants->ticketIdsForManager($empId, $employee->department, (int) ($employee->branch_id ?? 0) ?: 1);
+            }
+        }
+
+        $rows = array_map(function ($row) use ($empId, $managerIds, $withBranchAdmin, $mine) {
+            $ticketId = (int) ($row['ticket_ID'] ?? 0);
+            $toMe = $empId > 0 && (in_array($empId, $managerIds[$ticketId] ?? [], true) || in_array($ticketId, $mine, true));
+            $atAdmin = in_array($ticketId, $withBranchAdmin, true);
+            $isEscalated = strcasecmp(trim((string) ($row['status'] ?? '')), 'Escalated') === 0;
+
+            $row['escalated_to_me'] = $toMe;
+            $row['can_escalate_to_branch_admin'] = $isEscalated && $toMe && !$atAdmin;
+            $row['escalated_to_branch_admin'] = $atAdmin;
+
+            return $row;
+        }, $rows);
+
+        return $this->markNoBranchAdmin($rows);
+    }
+
+    /**
+     * Sets no_branch_admin on every row. Rows the viewer could escalate, but whose branch has no
+     * branch admin, keep the escalation with the team lead: can_escalate_to_branch_admin turns
+     * false and no_branch_admin true.
+     *
+     * @param  array<int, array<string, mixed>>  $rows  each with ticket_ID and can_escalate_to_branch_admin
+     * @return array<int, array<string, mixed>>
+     */
+    public function markNoBranchAdmin(array $rows): array
+    {
+        $candidates = array_map(
+            fn ($r) => (int) ($r['ticket_ID'] ?? 0),
+            array_filter($rows, fn ($r) => !empty($r['can_escalate_to_branch_admin']))
+        );
+        $without = $this->ticketIdsWithoutBranchAdmin($candidates);
+
+        return array_map(function ($row) use ($without) {
+            $none = in_array((int) ($row['ticket_ID'] ?? 0), $without, true);
+            $row['no_branch_admin'] = $none;
+            if ($none) {
+                $row['can_escalate_to_branch_admin'] = false;
+            }
+
+            return $row;
+        }, $rows);
+    }
+
+    /**
      * Same rule as the manager's ticket list: an Escalated ticket worked by this employee's
-     * department in their branch.
+     * department in their branch, for an active team lead of that department.
      */
     public function managesWorkingDepartment(object $ticket, int $empId): bool
     {
-        $employee = DB::table('employees')->where('emp_id', $empId)->first(['emp_id', 'department', 'branch_id']);
-        if (!$employee) {
+        $employee = DB::table('employees')->where('emp_id', $empId)->first(['emp_id', 'department', 'branch_id', 'position_level', 'role', 'is_active']);
+        // Only a team lead matches by department; a colleague in the same department never does.
+        if (!$this->isTeamLeadEmployee($employee)) {
             return false;
         }
         $branchId = (int) ($employee->branch_id ?? 0) ?: 1;
@@ -258,7 +380,7 @@ class EscalationChain
         $actorId = (int) ($actor->emp_id ?? 0);
         if (!$this->canEscalateToBranchAdmin($ticket, $actorId)) {
             return ['status' => 403, 'data' => [
-                'message' => 'Only the team lead this ticket was escalated to can escalate it to the branch admin, once.',
+                'message' => 'Only the team lead this ticket was escalated to can escalate it to the branch admin, while the branch admin does not already hold it.',
                 'code' => 'CANNOT_ESCALATE_TO_BRANCH_ADMIN',
             ]];
         }
@@ -283,7 +405,7 @@ class EscalationChain
         $adminIds = $this->branchAdminIds($ticket);
         if (empty($adminIds)) {
             return ['status' => 422, 'data' => [
-                'message' => 'No branch admin or superadmin was found to receive this escalation.',
+                'message' => 'This branch has no branch admin, so the escalation stays with the team lead.',
                 'code' => 'NO_BRANCH_ADMIN',
             ]];
         }
@@ -346,6 +468,8 @@ class EscalationChain
                     'escalation_level' => self::LEVEL_BRANCH_ADMIN,
                     'escalation_reason' => $reason,
                     'is_manager_alert' => true,
+                    // Opens the ticket on the branch admin's Escalations page.
+                    'link' => "/admin/escalations?ticket={$ticketId}",
                 ], $automatic ? 'escalation_delegation' : 'ticket_escalated');
                 $this->notifications->sendTicketEmail($adminId, $title, $message, $ticketId, (string) $ticket->title, $category, $priority, $type, [
                     'escalation_reason' => $reason,

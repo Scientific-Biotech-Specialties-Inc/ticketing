@@ -107,7 +107,6 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
   const departments = preview.departments || [];
   const admins = preview.branch_admins || [];
   const viaTeamLead = preview.first_level === 'team_lead';
-  const adminLabel = preview.branch_admin_is_superadmin ? 'Superadmin (no branch admin in this branch)' : 'Branch Admin';
 
   return (
     <div className="flex flex-col gap-4" data-testid="escalation-chain-preview">
@@ -138,9 +137,11 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
       ) : (
         <p className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-900">
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-          {departments.length > 0
-            ? `No team lead in ${departments.map((d) => d.department).join(' or ')}, so the escalation goes straight to the branch admin.`
-            : 'No assigned employees with a team lead, so the escalation goes straight to the branch admin.'}
+          {admins.length === 0
+            ? 'No team lead and no branch admin for this ticket, so it cannot be escalated.'
+            : departments.length > 0
+              ? `No team lead in ${departments.map((d) => d.department).join(' or ')}, so the escalation goes straight to the branch admin.`
+              : 'No assigned employees with a team lead, so the escalation goes straight to the branch admin.'}
         </p>
       )}
 
@@ -157,11 +158,11 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
           tip="The branch admin of the ticket's branch. A team lead can pass an escalated ticket on to them once."
         />
         {admins.length > 0 ? (
-          admins.map((p) => <PersonRow key={p.id} person={p} label={adminLabel} />)
+          admins.map((p) => <PersonRow key={p.id} person={p} label="Branch Admin" />)
         ) : (
           <p className="flex items-center gap-1 text-[11px] text-slate-muted">
             <UserCog className="h-3 w-3" aria-hidden="true" />
-            No branch admin or superadmin found.
+            No branch admin in this branch. The escalation stays with the team lead.
           </p>
         )}
       </div>

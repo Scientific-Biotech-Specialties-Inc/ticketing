@@ -10,9 +10,6 @@ import {
   Clock,
   ArrowLeft,
   RotateCcw,
-  ArrowUpCircle,
-  CheckCircle2,
-  Loader2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -22,25 +19,22 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
 import { useAuth } from '@/context/AuthContext';
-import { useToast } from '@/context/ToastContext';
 import SlaStatusBadge, { getTicketSlaDueDate, getTicketSlaStatus } from '@/components/sla/SlaStatusBadge';
 import { AssignModal } from '@/components/CSModals';
 import { DepartmentQueueSwitch } from '@/components/DepartmentQueueTab';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
-import EscalateToBranchAdminDialog from '@/components/manager/EscalateToBranchAdminDialog';
+import EscalationRowActions from '@/components/manager/EscalationRowActions';
 import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import {
   getManagerTickets,
   getAssignableEmployees,
   assignTicketToEmployees,
-  acknowledgeEscalation,
 } from '@/services/ticketService';
 import { cn } from '@/lib/utils';
 import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
 
 export default function ServiceManagerTickets() {
   const { user } = useAuth();
-  const toast = useToast();
   const navigate = useNavigate();
 
   // Data state
@@ -48,7 +42,6 @@ export default function ServiceManagerTickets() {
   const [serverTime, setServerTime] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [acknowledgingId, setAcknowledgingId] = useState(null);
 
   // Filter toolbar state
   const [search, setSearch] = useState('');
@@ -135,11 +128,6 @@ export default function ServiceManagerTickets() {
         isBreached: Boolean(t.is_breached),
         isEscalated: Boolean(t.is_escalated),
         canReassign: Boolean(t.can_reassign),
-        canEscalateToBranchAdmin: Boolean(t.can_escalate_to_branch_admin),
-        escalatedToBranchAdmin: Boolean(t.escalated_to_branch_admin),
-        // The team lead this was escalated to may stop the countdown to the branch admin.
-        canAcknowledge: Boolean(t.can_escalate_to_branch_admin)
-          && ['running', 'paused'].includes(t.escalation_timer?.state),
       };
     });
   }, [tickets]);
@@ -231,27 +219,6 @@ export default function ServiceManagerTickets() {
   };
 
   // AssignModal calls onSave(updatedTicket) and closes itself when this resolves truthy.
-  const [escalateTicket, setEscalateTicket] = useState(null);
-
-  const handleEscalated = async (ticket) => {
-    setEscalateTicket(null);
-    toast.success(`${ticket.id || `Ticket #${ticket.ticket_ID}`} was escalated to the branch admin.`, 'Escalated');
-    await loadTickets({ silent: true });
-  };
-
-  const handleAcknowledge = async (ticket) => {
-    setAcknowledgingId(ticket.ticket_ID);
-    try {
-      await acknowledgeEscalation(ticket.ticket_ID);
-      toast.success(`${ticket.id || `Ticket #${ticket.ticket_ID}`} stays with you and will not move to the branch admin automatically.`, 'Acknowledged');
-    } catch (err) {
-      toast.error(err?.response?.data?.message || 'Could not acknowledge this escalation. Try again.');
-    } finally {
-      setAcknowledgingId(null);
-      await loadTickets({ silent: true });
-    }
-  };
-
   const handleAssignSave = async (updated) => {
     const ticketId = Number(updated?.ticket_ID || String(updated?.id || '').replace(/\D/g, ''));
     const selectedIds = (updated?.assigned || []).map(Number).filter(Boolean);
@@ -493,44 +460,7 @@ export default function ServiceManagerTickets() {
                           {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
                           <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
                         </Button>
-                        {t.canEscalateToBranchAdmin && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            title="Escalate this ticket to the branch admin"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEscalateTicket(t);
-                            }}
-                            className="text-xs h-7 px-2.5 font-medium gap-1 cursor-pointer"
-                          >
-                            <ArrowUpCircle className="w-3 h-3" />
-                            <span>Escalate</span>
-                          </Button>
-                        )}
-                        {t.canAcknowledge && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={acknowledgingId === t.ticket_ID}
-                            title="Take ownership so this ticket does not move to the branch admin automatically"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleAcknowledge(t);
-                            }}
-                            className="text-xs h-7 px-2.5 font-medium gap-1 cursor-pointer"
-                          >
-                            {acknowledgingId === t.ticket_ID
-                              ? <Loader2 className="w-3 h-3 animate-spin" />
-                              : <CheckCircle2 className="w-3 h-3" />}
-                            <span>Acknowledge</span>
-                          </Button>
-                        )}
-                        {t.escalatedToBranchAdmin && (
-                          <Badge variant="medium-warning" className="text-[10px]" title="This ticket was escalated to the branch admin">
-                            With Branch Admin
-                          </Badge>
-                        )}
+                        <EscalationRowActions ticket={t} onChanged={() => loadTickets({ silent: true })} />
                       </div>
                     </TableCell>
                   </TableRow>
@@ -570,14 +500,6 @@ export default function ServiceManagerTickets() {
           onSave={handleAssignSave}
           excludeEmployeeIds={managerId ? [managerId] : []}
           lockedDepartment={managerDepartment}
-        />
-      )}
-
-      {escalateTicket && (
-        <EscalateToBranchAdminDialog
-          ticket={escalateTicket}
-          onClose={() => setEscalateTicket(null)}
-          onEscalated={handleEscalated}
         />
       )}
 

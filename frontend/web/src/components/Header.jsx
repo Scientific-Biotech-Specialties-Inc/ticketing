@@ -264,6 +264,20 @@ export default function Header({ sidebarHovered }) {
       return;
     }
 
+    // Branch admin escalations open on the admin's Escalations page.
+    if (typeof parsed.link === 'string' && parsed.link.startsWith('/admin/escalations')) {
+      try {
+        await markNotificationRead(n.id);
+        setNotificationCount((prev) => Math.max(0, prev - 1));
+        setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, is_read: true, unread: false } : item)));
+        window.dispatchEvent(new Event('notifications:updated'));
+      } catch (err) {
+        console.warn('Failed to mark escalation notification as read:', err);
+      }
+      navigate(parsed.link);
+      return;
+    }
+
     // Handle new message notification: navigate directly to messaging thread
     const isNewMessage = parsed.type === 'new_message' ||
       /new\s+message/i.test(n.title || '') ||

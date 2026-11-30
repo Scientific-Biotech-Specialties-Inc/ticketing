@@ -49,6 +49,9 @@ export function describeEscalationTimer(timer, nowMs) {
       if (timer.stop_reason === 'manual_escalation') {
         return { label: 'Escalated to Branch Admin', variant: 'medium-violet', Icon: ArrowUpCircle };
       }
+      if (timer.stop_reason === 'no_branch_admin') {
+        return { label: 'No Branch Admin: Stays With Team Lead', variant: 'medium-muted', Icon: XCircle };
+      }
       if (timer.stop_reason === 'disabled') {
         return { label: 'Auto Escalation Switched Off', variant: 'medium-muted', Icon: XCircle };
       }

@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 class EscalationParticipants
 {
     public const EVENT = 'escalated_to_managers';
+    public const RETURN_EVENT = 'escalation_returned';
 
     /**
      * @param  int[]  $managerIds
@@ -218,5 +219,107 @@ class EscalationParticipants
     public function managerIds(int $ticketId): array
     {
         return $this->managerIdsFor([$ticketId])[$ticketId] ?? [];
+    }
+
+    /**
+     * The branch admin sends an escalation back down, to the team lead or to CS. Kept apart from the
+     * escalation records so the people it returns to never count as escalation managers.
+     *
+     * @param  int[]  $toIds  who it went back to (may be empty when nobody named is active)
+     * @param  string  $message  the timeline sentence, stored at write time
+     */
+    public function recordReturn(int $ticketId, int $actorId, string $target, array $toIds, string $note, string $message): int
+    {
+        return (int) DB::table('ticket_audit_logs')->insertGetId([
+            'ticket_ID' => $ticketId,
+            'action_type' => self::RETURN_EVENT,
+            'event_type' => self::RETURN_EVENT,
+            'action_by_ID' => $actorId,
+            'actor_type' => 'employee',
+            'details' => json_encode([
+                'target' => $target,
+                'to_ids' => array_values(array_unique(array_filter(array_map('intval', $toIds)))),
+                'note' => $note,
+                'from_level' => 'branch_admin',
+                'message' => $message,
+            ]),
+            'is_system' => 0,
+            'is_internal' => 1,
+            'created_at' => now(),
+        ]);
+    }
+
+    /**
+     * Tickets (among those given) the branch admin holds now: escalated to branch admin level, and
+     * not returned since the latest such escalation. Audit ids grow with time, so ids order them even
+     * when two rows share a timestamp.
+     *
+     * @param  int[]  $ticketIds
+     * @return int[]
+     */
+    public function ticketIdsWithBranchAdmin(array $ticketIds): array
+    {
+        $ticketIds = array_values(array_unique(array_filter(array_map('intval', $ticketIds))));
+        if (empty($ticketIds)) {
+            return [];
+        }
+
+        $latestEscalation = DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $ticketIds)
+            ->where('action_type', self::EVENT)
+            ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(details, '$.level')) = ?", ['branch_admin'])
+            ->groupBy('ticket_ID')
+            ->selectRaw('ticket_ID, MAX(log_ID) as id')
+            ->pluck('id', 'ticket_ID');
+        if ($latestEscalation->isEmpty()) {
+            return [];
+        }
+
+        $latestReturn = DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $latestEscalation->keys()->all())
+            ->where('action_type', self::RETURN_EVENT)
+            ->groupBy('ticket_ID')
+            ->selectRaw('ticket_ID, MAX(log_ID) as id')
+            ->pluck('id', 'ticket_ID');
+
+        return $latestEscalation
+            ->filter(fn ($id, $ticketId) => (int) ($latestReturn[$ticketId] ?? 0) < (int) $id)
+            ->keys()
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * The latest return per ticket, for tickets the branch admin sent back down.
+     *
+     * @param  int[]  $ticketIds
+     * @return array<int, array{target: string, note: ?string, to_ids: int[], actor_id: int, at: ?string}>
+     */
+    public function latestReturns(array $ticketIds): array
+    {
+        $ticketIds = array_values(array_unique(array_filter(array_map('intval', $ticketIds))));
+        if (empty($ticketIds)) {
+            return [];
+        }
+
+        $byTicket = [];
+        DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $ticketIds)
+            ->where('action_type', self::RETURN_EVENT)
+            ->orderBy('log_ID')
+            ->get(['ticket_ID', 'action_by_ID', 'details', 'created_at'])
+            ->each(function ($row) use (&$byTicket) {
+                $details = json_decode((string) $row->details, true) ?: [];
+                $byTicket[(int) $row->ticket_ID] = [
+                    'target' => (string) ($details['target'] ?? ''),
+                    'note' => $details['note'] ?? null,
+                    'to_ids' => array_map('intval', (array) ($details['to_ids'] ?? [])),
+                    'actor_id' => (int) $row->action_by_ID,
+                    'at' => $row->created_at ? \Illuminate\Support\Carbon::parse($row->created_at)->toIso8601String() : null,
+                ];
+            });
+
+        return $byTicket;
     }
 }

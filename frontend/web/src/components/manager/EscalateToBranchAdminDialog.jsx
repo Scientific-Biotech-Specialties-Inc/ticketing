@@ -9,7 +9,7 @@ const MAX_REASON = 1000;
 
 /**
  * Team lead step of the escalation chain (CS -> team lead -> branch admin): the team lead an
- * escalated ticket went to passes it on to the branch admin of the ticket's branch, once.
+ * escalated ticket went to passes it on to the branch admin of the ticket's branch (again after a return).
  */
 export default function EscalateToBranchAdminDialog({ ticket, onClose, onEscalated }) {
   const [reason, setReason] = useState('');
@@ -55,7 +55,7 @@ export default function EscalateToBranchAdminDialog({ ticket, onClose, onEscalat
     >
       <div className="flex flex-col gap-2">
         <p className="text-sm text-muted-slate">
-          The branch admin of this ticket&apos;s branch is notified and can step in. This can be done once per ticket.
+          The branch admin of this ticket&apos;s branch is notified and can step in. If they return it to you, you can escalate it again.
         </p>
         <label htmlFor="branch-admin-escalation-reason" className="text-xs font-medium text-dark-slate">
           Reason

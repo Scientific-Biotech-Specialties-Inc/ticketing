@@ -305,6 +305,15 @@ export default function Notifications() {
       return;
     }
 
+    // Branch admin escalations open on the admin's Escalations page.
+    if (typeof parsedData.link === 'string' && parsedData.link.startsWith('/admin/escalations')) {
+      if (!n.is_read) {
+        handleMarkOneRead(n.id);
+      }
+      navigate(parsedData.link);
+      return;
+    }
+
     const isNewMessage = Boolean(
       parsedData.type === 'new_message' ||
       /new\s+message/i.test(n.title || '') ||

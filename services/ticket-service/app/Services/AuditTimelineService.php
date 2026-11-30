@@ -378,6 +378,9 @@ class AuditTimelineService
                 return $details['message'] ?? 'Automatic step up to the branch admin cancelled';
             case 'escalation_stepped_up':
                 return $details['message'] ?? 'Moved automatically to the branch admin';
+            // The branch admin sent the escalation back down; the sentence is stored at write time.
+            case 'escalation_returned':
+                return $details['message'] ?? 'Returned by the branch admin';
             case 'accept':
                 return 'Ticket accepted';
             case 'reassign_request':

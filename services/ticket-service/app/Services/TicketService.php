@@ -1727,6 +1727,19 @@ class TicketService
             ];
         }
 
+        // An escalation must reach someone: the department's team lead, or else the branch admin.
+        // Superadmins never stand in, so with neither (and no explicit assignee) it is refused.
+        if ($statusToSet === 5 && empty($validated['assigned_to'])
+            && empty(app(EscalationChain::class)->firstStep($ticket)['ids'])) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'This ticket cannot be escalated: its department has no team lead and its branch has no branch admin.',
+                    'code' => 'NO_ESCALATION_RECIPIENT',
+                ],
+            ];
+        }
+
         $isReopenAttempt = ($statusToSet === 8) || ($statusToSet === 2 && in_array((int)$ticket->ticket_status_ID, [3, 4], true));
         if ($isReopenAttempt) {
             $reason = $validated['reason'] ?? $validated['rejection_reason'] ?? null;
@@ -2189,6 +2202,8 @@ class TicketService
                             'escalation_reason' => $escReason,
                             'escalation_level' => $escalationLevel,
                             'is_manager_alert' => true,
+                            // A branch admin opens it on their Escalations page.
+                            'link' => $escalationLevel === EscalationChain::LEVEL_BRANCH_ADMIN ? "/admin/escalations?ticket={$ticketId}" : null,
                         ],
                         'ticket_escalated'
                     );

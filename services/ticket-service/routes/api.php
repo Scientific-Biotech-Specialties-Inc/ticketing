@@ -166,6 +166,9 @@ Route::middleware('auth.subsystem')->group(function () {
     // The countdown after which a team lead escalation moves to the branch admin on its own.
     Route::post('/tickets/{ticketId}/escalation/acknowledge', [\App\Http\Controllers\EscalationController::class, 'acknowledge'])->whereNumber('ticketId')->middleware('ticketing.employee');
     Route::get('/tickets/{ticketId}/escalation-timer', [\App\Http\Controllers\EscalationController::class, 'timer'])->whereNumber('ticketId')->middleware(['ticketing.employee', 'no-cache']);
+    // The branch admin, the last escalation level: their branch's escalations, and sending one back down.
+    Route::get('/admin/escalations', [\App\Http\Controllers\BranchAdminEscalationController::class, 'index'])->middleware('no-cache');
+    Route::post('/tickets/{ticketId}/admin/return', [\App\Http\Controllers\BranchAdminEscalationController::class, 'returnTicket'])->whereNumber('ticketId');
 
     // ─── Staff-Only Internal Notes (TS028) ────────────────────────────────────
     Route::get('/tickets/{ticketId}/internal-notes', [TicketController::class, 'getInternalNotes']);

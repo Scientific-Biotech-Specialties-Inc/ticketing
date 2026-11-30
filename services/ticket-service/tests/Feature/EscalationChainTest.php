@@ -14,7 +14,7 @@ use Tests\TestCase;
 
 /**
  * Escalation goes CS -> team lead -> branch admin. A department with no team lead escalates straight
- * to the branch admin; a branch with no branch admin falls back to the superadmins.
+ * to the branch admin. The branch admin is the last level: superadmins never stand in for one.
  */
 class EscalationChainTest extends TestCase
 {
@@ -108,17 +108,15 @@ class EscalationChainTest extends TestCase
         $this->assertSame([(int) $this->branchAdmin->emp_id], $step['ids']);
     }
 
-    public function test_a_branch_admin_of_another_branch_is_never_escalated_to(): void
+    public function test_without_a_branch_admin_nobody_stands_in(): void
     {
         DB::table('employees')->where('emp_id', $this->teamLead->emp_id)->update(['is_active' => 0]);
         DB::table('employees')->where('emp_id', $this->branchAdmin->emp_id)->update(['branch_id' => self::OTHER_BRANCH]);
-        $superadmin = $this->employee(89604, 'Sue', 'Super', 'super', ['role' => 'superadmin', 'is_active' => 0], self::OTHER_BRANCH);
+        $this->employee(89604, 'Sue', 'Super', 'super', ['role' => 'superadmin'], self::BRANCH);
 
-        $ids = app(EscalationChain::class)->branchAdminIds($this->ticket());
-
-        // No branch admin in the ticket's branch: the superadmins receive it, never the other branch's admin.
-        $this->assertNotContains((int) $this->branchAdmin->emp_id, $ids);
-        $this->assertContains((int) $superadmin->emp_id, $ids);
+        // Neither the other branch's admin nor a superadmin receives it.
+        $this->assertSame([], app(EscalationChain::class)->branchAdminIds($this->ticket()));
+        $this->assertSame([], app(EscalationChain::class)->firstStep($this->ticket())['ids']);
     }
 
     public function test_team_lead_escalates_to_the_branch_admin_once(): void
@@ -181,7 +179,7 @@ class EscalationChainTest extends TestCase
         // IT has no team lead in this branch: listed, with nobody at the team lead step.
         $this->assertSame([], $byDept['IT']['team_leads']);
         $this->assertSame([(int) $this->branchAdmin->emp_id], array_column($preview['branch_admins'], 'id'));
-        $this->assertFalse($preview['branch_admin_is_superadmin']);
+        $this->assertTrue($preview['has_branch_admin']);
     }
 
     public function test_preview_without_team_leads_starts_at_the_branch_admin(): void
@@ -230,5 +228,82 @@ class EscalationChainTest extends TestCase
 
         $this->assertFalse($row()['can_escalate_to_branch_admin']);
         $this->assertTrue($row()['escalated_to_branch_admin']);
+    }
+
+    public function test_cs_queue_rows_carry_the_team_lead_escalation_flags(): void
+    {
+        app(EscalationParticipants::class)->record($this->ticketId, [$this->teamLead->emp_id], 1, 'employee', 'Needs a lead', EscalationChain::LEVEL_TEAM_LEAD);
+        $rows = [['ticket_ID' => $this->ticketId, 'status' => 'Escalated']];
+        $chain = app(EscalationChain::class);
+
+        $lead = $chain->annotateRowsForViewer($rows, $this->teamLead)[0];
+        $this->assertTrue($lead['escalated_to_me']);
+        $this->assertTrue($lead['can_escalate_to_branch_admin']);
+        $this->assertFalse($lead['escalated_to_branch_admin']);
+
+        app(EscalationParticipants::class)->record($this->ticketId, [$this->branchAdmin->emp_id], $this->teamLead->emp_id, 'employee', 'Up', EscalationChain::LEVEL_BRANCH_ADMIN);
+
+        $lead = $chain->annotateRowsForViewer($rows, $this->teamLead)[0];
+        $this->assertFalse($lead['can_escalate_to_branch_admin']);
+        $this->assertTrue($lead['escalated_to_branch_admin']);
+    }
+
+    public function test_cs_queue_rows_offer_no_escalation_to_other_viewers(): void
+    {
+        $rows = [['ticket_ID' => $this->ticketId, 'status' => 'Escalated']];
+        $chain = app(EscalationChain::class);
+
+        // Same department as the assignee but not a manager: no department match.
+        $colleague = $this->employee(89607, 'Cal', 'Colleague', 'colleague', ['role' => 'Engineer', 'department' => 'Service']);
+        $this->assertFalse($chain->annotateRowsForViewer($rows, $colleague)[0]['can_escalate_to_branch_admin']);
+
+        // A manager of another department.
+        $otherLead = $this->employee(89608, 'Ola', 'Other', 'otherlead2', ['role' => 'IT Manager', 'department' => 'IT', 'position_level' => 'Manager']);
+        $this->assertFalse($chain->annotateRowsForViewer($rows, $otherLead)[0]['can_escalate_to_branch_admin']);
+
+        // The team lead, once the ticket is no longer Escalated.
+        $notEscalated = [['ticket_ID' => $this->ticketId, 'status' => 'In Progress']];
+        $this->assertFalse($chain->annotateRowsForViewer($notEscalated, $this->teamLead)[0]['can_escalate_to_branch_admin']);
+
+        // No signed in employee.
+        $this->assertFalse($chain->annotateRowsForViewer($rows, null)[0]['escalated_to_me']);
+    }
+
+    public function test_a_colleague_in_the_team_lead_department_cannot_escalate_to_the_branch_admin(): void
+    {
+        app(EscalationParticipants::class)->record($this->ticketId, [$this->teamLead->emp_id], 1, 'employee', 'Needs a lead', EscalationChain::LEVEL_TEAM_LEAD);
+        $colleague = $this->employee(89609, 'Col', 'League', 'colleague2', ['role' => 'Engineer', 'department' => 'Service']);
+
+        $this->assertFalse(app(EscalationChain::class)->managesWorkingDepartment($this->ticket(), (int) $colleague->emp_id));
+        $this->actingAs($colleague, 'api')
+            ->postJson("/api/tickets/{$this->ticketId}/escalate-to-branch-admin", ['reason' => 'Not a team lead, should be refused.'])
+            ->assertForbidden();
+    }
+
+    public function test_without_a_branch_admin_the_team_lead_keeps_the_escalation(): void
+    {
+        app(EscalationParticipants::class)->record($this->ticketId, [$this->teamLead->emp_id], 1, 'employee', 'Needs a lead', EscalationChain::LEVEL_TEAM_LEAD);
+        DB::table('employees')->where('emp_id', $this->branchAdmin->emp_id)->update(['is_active' => 0]);
+
+        $this->actingAs($this->teamLead, 'api')
+            ->postJson("/api/tickets/{$this->ticketId}/escalate-to-branch-admin", ['reason' => 'Customer is a key account, needs branch approval.'])
+            ->assertStatus(422)
+            ->assertJson(['code' => 'NO_BRANCH_ADMIN']);
+        $this->assertSame([], app(EscalationParticipants::class)->ticketIdsAtLevel([$this->ticketId], EscalationChain::LEVEL_BRANCH_ADMIN));
+
+        $preview = app(EscalationChain::class)->preview($this->ticket());
+        $this->assertFalse($preview['has_branch_admin']);
+        $this->assertSame([], $preview['branch_admins']);
+
+        // Both ticket lists show the escalation as staying with the team lead.
+        $listRow = collect(
+            app(ManagerDashboardService::class)->ticketsForManager(DB::table('employees')->where('emp_id', $this->teamLead->emp_id)->first())['tickets']
+        )->firstWhere('ticket_ID', $this->ticketId);
+        $this->assertFalse($listRow['can_escalate_to_branch_admin']);
+        $this->assertTrue($listRow['no_branch_admin']);
+
+        $queueRow = app(EscalationChain::class)->annotateRowsForViewer([['ticket_ID' => $this->ticketId, 'status' => 'Escalated']], $this->teamLead)[0];
+        $this->assertFalse($queueRow['can_escalate_to_branch_admin']);
+        $this->assertTrue($queueRow['no_branch_admin']);
     }
 }

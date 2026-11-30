@@ -19,6 +19,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
+import EscalationRowActions from '@/components/manager/EscalationRowActions';
 import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
@@ -614,6 +615,7 @@ export default function ITManagerTickets() {
                           <UserCheck className="w-3 h-3 mr-1" />
                           <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
                         </Button>
+                        <EscalationRowActions ticket={t} onChanged={() => loadTickets({ silent: true })} />
                       </div>
                     </TableCell>
                   </TableRow>

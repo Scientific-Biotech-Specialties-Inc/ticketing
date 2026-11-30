@@ -1042,6 +1042,7 @@ export default function CSAssigned() {
           onClose={() => setModal(null)}
           onSave={handleSave}
           onRouted={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
+          onEscalated={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
         />
       )}
     </div>

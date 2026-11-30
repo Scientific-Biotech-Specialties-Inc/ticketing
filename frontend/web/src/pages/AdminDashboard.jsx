@@ -34,6 +34,7 @@ import {
 import BranchSelector from '@/components/BranchSelector';
 import { PageHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
+import OpenEscalationsCard from '@/components/admin/OpenEscalationsCard';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
@@ -515,6 +516,13 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
       {/* Tab Content */}
       {activeTab === 'overview' ? (
         <div className="space-y-6">
+          {/* The branch admin's open escalations (the last escalation level); superadmins are not in the chain. */}
+          {!isSuperAdmin && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+              <OpenEscalationsCard />
+            </div>
+          )}
+
           {/* KPI Cards Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
             {kpis.map((k) => {

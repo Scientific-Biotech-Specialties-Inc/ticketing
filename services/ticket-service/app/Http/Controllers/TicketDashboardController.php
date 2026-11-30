@@ -125,6 +125,13 @@ class TicketDashboardController extends Controller
         $forceRefresh = filter_var($request->query('forceRefresh', $request->query('force_refresh', false)), FILTER_VALIDATE_BOOLEAN);
 
         $data = $this->dashboardService->getCsIncoming($perPage, $typeFilter, $page, $filters, $forceRefresh);
+
+        // The rows are cached for every viewer, so the viewer's own escalation flags go on afterwards.
+        $chain = app(\App\Services\EscalationChain::class);
+        $annotated = $chain->annotateRowsForViewer($data['data'] ?? $data['incoming_tickets'] ?? [], $request->user());
+        $data['data'] = $annotated;
+        $data['incoming_tickets'] = $annotated;
+
         return response()->json($data);
     }
 

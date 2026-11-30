@@ -95,6 +95,12 @@ class EmployeeAssignmentController extends Controller
             }
         }
 
+        // A branch admin may only assign within their own branch.
+        $branchViolation = app(\App\Services\BranchAdminAssignmentScope::class)->violation($user, $ticket, $validated['employee_ids']);
+        if ($branchViolation !== null) {
+            return response()->json(['message' => $branchViolation, 'code' => 'OUTSIDE_BRANCH'], 403);
+        }
+
         // A Service or IT manager may only add or remove staff from their own department.
         $scope = app(\App\Services\ManagerAssignmentScope::class);
         $manager = $scope->scopedManager($user);

@@ -1115,6 +1115,19 @@ export default function CSIncoming() {
           onClose={() => setModal(null)}
           onSave={handleSave}
           onCloseTicket={handleCloseWithoutAssigning}
+          onEscalated={(escalatedTicket, meta) => {
+            const targetId = escalatedTicket.ticket_ID || Number(String(escalatedTicket.id || '').replace(/\D/g, ''));
+            setTickets((prev) =>
+              prev.map((t) => {
+                const rowId = t.ticket_ID || Number(String(t.id || '').replace(/\D/g, ''));
+                return rowId === targetId ? { ...t, ...escalatedTicket, status: 'Escalated' } : t;
+              })
+            );
+            loadLiveData({ forceRefresh: true, source: 'poll' });
+            setModal(null);
+            setCloseNotice(`Ticket ${escalatedTicket.ticket_number || escalatedTicket.id} escalated to ${meta?.recipientText || 'the team lead'}.`);
+            setTimeout(() => setCloseNotice(''), 5000);
+          }}
         />
       )}
     </div>

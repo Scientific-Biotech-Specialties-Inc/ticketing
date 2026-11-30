@@ -432,4 +432,51 @@ class EscalationStepUpTest extends TestCase
         $this->assertNotNull($row['escalation_timer']['due_at']);
         $this->assertArrayHasKey('server_time', $payload);
     }
+
+    public function test_without_a_branch_admin_the_escalation_stays_with_the_team_lead_and_no_timer_starts(): void
+    {
+        DB::table('employees')->where('emp_id', $this->branchAdmin->emp_id)->update(['is_active' => 0]);
+
+        $this->escalate();
+
+        $this->assertSame(5, (int) DB::table('tickets')->where('ticket_ID', $this->ticketId)->value('ticket_status_ID'));
+        $this->assertTrue($this->notified((int) $this->teamLead->emp_id, 'ticket_escalated'));
+        $this->assertNull($this->timer());
+    }
+
+    public function test_without_a_team_lead_or_a_branch_admin_the_escalation_is_refused(): void
+    {
+        DB::table('employees')->whereIn('emp_id', [$this->teamLead->emp_id, $this->branchAdmin->emp_id])->update(['is_active' => 0]);
+        $this->employee(89705, 'Sue', 'Super', 'super', ['role' => 'superadmin']);
+
+        $result = app(TicketService::class)->updateTicket($this->ticketId, [
+            'ticket_status_ID' => 5,
+            'escalation_reason' => 'Customer has waited too long for this repair.',
+        ], $this->cs);
+
+        $this->assertSame(422, $result['status']);
+        $this->assertSame('NO_ESCALATION_RECIPIENT', $result['data']['code']);
+        $this->assertSame(2, (int) DB::table('tickets')->where('ticket_ID', $this->ticketId)->value('ticket_status_ID'));
+        $this->assertNull($this->timer());
+    }
+
+    public function test_a_running_timer_ends_when_the_branch_loses_its_branch_admin(): void
+    {
+        $start = Carbon::parse('2026-12-01 02:00:00');
+        Carbon::setTestNow($start);
+        $this->escalate();
+        $this->assertSame('running', $this->timer()->state);
+
+        DB::table('employees')->where('emp_id', $this->branchAdmin->emp_id)->update(['is_active' => 0]);
+        Carbon::setTestNow($start->copy()->addDays(30));
+
+        $this->assertSame(0, $this->stepUp()->processDue()['stepped_up']);
+        $timer = $this->timer();
+        $this->assertSame('stopped', $timer->state);
+        $this->assertSame(EscalationStepUpService::STOP_NO_BRANCH_ADMIN, $timer->stop_reason);
+        $this->assertSame([], app(EscalationParticipants::class)->ticketIdsAtLevel([$this->ticketId], EscalationChain::LEVEL_BRANCH_ADMIN));
+
+        // The next run finds nothing left to do.
+        $this->assertSame(0, array_sum($this->stepUp()->processDue()));
+    }
 }

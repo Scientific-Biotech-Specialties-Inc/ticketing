@@ -70,6 +70,7 @@ export default function EscalateTicketModal({
   employees = [],
   onConfirmEscalate,
   isEscalating = false,
+  error = '',
 }) {
   useLockBodyScroll(isOpen);
 
@@ -201,11 +202,11 @@ export default function EscalateTicketModal({
             </>
           )}
 
-          {/* Validation Error Banner */}
-          {validationError && (
+          {/* Validation / Server Error Banner */}
+          {(error || validationError) && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>{validationError}</span>
+              <span>{error || validationError}</span>
             </div>
           )}
 

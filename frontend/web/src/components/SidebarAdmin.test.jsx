@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import SidebarAdmin from './SidebarAdmin';
 
@@ -9,6 +9,11 @@ vi.mock('@/context/AuthContext', () => ({
     user: { id: 1, name: 'Branch Admin', role: 'admin' },
     logout: vi.fn(),
   }),
+}));
+
+vi.mock('@/services/ticketService', () => ({
+  getAdminEscalations: vi.fn(() => Promise.resolve({ open_count: 3, tickets: [] })),
+  ADMIN_ESCALATIONS_CHANGED: 'admin-escalations:changed',
 }));
 
 vi.mock('@/hooks/useLockBodyScroll', () => ({
@@ -36,8 +41,22 @@ describe('SidebarAdmin navigation separation', () => {
     expect(screen.getByRole('link', { name: 'Ticketing Employees' })).toHaveAttribute('href', '/admin/ticketing-employees');
     expect(screen.getByRole('link', { name: 'Reports' })).toHaveAttribute('href', '/admin/reports');
 
+    expect(screen.getByRole('link', { name: /Escalations/ })).toHaveAttribute('href', '/admin/escalations');
+
     expect(screen.queryByRole('link', { name: 'Departments' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Employees' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Predictive Analytics' })).toBeNull();
+  });
+
+  it('shows how many escalations wait on the branch admin', async () => {
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <SidebarAdmin collapsed={false} />
+      </MemoryRouter>
+    );
+
+    const link = screen.getByRole('link', { name: /Escalations/ });
+    // Collapsed: a dot with the count for screen readers; expanded: the count itself.
+    expect(await within(link).findByText(/^3( open)?$/)).toBeInTheDocument();
   });
 });

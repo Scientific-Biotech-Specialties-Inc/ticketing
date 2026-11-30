@@ -134,7 +134,7 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
         team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
       }],
       branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
-      branch_admin_is_superadmin: false,
+      has_branch_admin: true,
     });
 
     render(
@@ -307,7 +307,7 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
         team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
       }],
       branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
-      branch_admin_is_superadmin: false,
+      has_branch_admin: true,
     });
 
     render(
@@ -330,5 +330,128 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
     expect(screen.getByText('branchadmin@example.com')).toBeInTheDocument();
     expect(previewSpy).toHaveBeenCalledWith(101, undefined, { department: 'Service' });
+  });
+
+  it('lets CS escalate a Pending Assignment ticket to the team lead from AssignModal', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [{ id: 25, name: 'Branch Admin', email: 'branchadmin@example.com', department: 'IT' }],
+      has_branch_admin: true,
+    });
+    const updateSpy = vi.spyOn(ticketService, 'updateTicket').mockResolvedValue({ status: 'success' });
+    const noteSpy = vi.spyOn(ticketService, 'addInternalNote').mockResolvedValue({});
+    const onClose = vi.fn();
+    const onEscalated = vi.fn();
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', assigned: [10], department: 'Service' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={onClose}
+        onSave={vi.fn()}
+        onEscalated={onEscalated}
+      />
+    );
+
+    const escalateBtn = await screen.findByRole('button', { name: 'Escalate' });
+    fireEvent.click(escalateBtn);
+
+    expect(await screen.findByRole('heading', { name: 'Escalate Ticket' })).toBeInTheDocument();
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
+      target: { value: 'Assigned technician has not accepted within SLA window.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Escalation' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        ticketId: 101,
+        statusId: 5,
+        escalation_reason: 'Assigned technician has not accepted within SLA window.',
+        assignedByEmail: 'cs@sbsi.com.ph',
+      });
+    });
+    expect(noteSpy).toHaveBeenCalled();
+    await waitFor(() => expect(onEscalated).toHaveBeenCalled());
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it('displays backend error inside EscalateTicketModal when escalating from AssignModal fails', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getEscalationPreview').mockResolvedValue({
+      first_level: 'team_lead',
+      departments: [{
+        department: 'Service',
+        team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }],
+      }],
+      branch_admins: [],
+    });
+    vi.spyOn(ticketService, 'updateTicket').mockRejectedValue({
+      response: { data: { message: 'Transition not allowed.' } },
+    });
+    const onClose = vi.fn();
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', assigned: [10] }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={onClose}
+        onSave={vi.fn()}
+      />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Escalate' }));
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
+      target: { value: 'Needs immediate lead intervention.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Escalation' }));
+
+    expect(await screen.findByText('Transition not allowed.')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('hides Escalate in AssignModal when already escalated or locked to a manager department', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+
+    const { rerender } = render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', sla_breached: true }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(ticketService.getEligibleEmployees).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Escalate' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('assign-escalated-badge')).toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <AssignModal
+          ticket={{ ...mockTicket, status: 'Pending Assignment' }}
+          employees={[]}
+          departments={mockDepartments}
+          priorityOptions={mockPriorityOptions}
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+          lockedDepartment="Service"
+        />
+      </MemoryRouter>
+    );
+    expect(screen.queryByRole('button', { name: 'Escalate' })).not.toBeInTheDocument();
   });
 });

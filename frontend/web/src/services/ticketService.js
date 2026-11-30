@@ -2054,7 +2054,7 @@ export const getManagerTickets = async () => {
 
 /**
  * Who an escalation would reach: { first_level, departments: [{ department, team_leads }], branch_admins,
- * branch_admin_is_superadmin }. Pass employeeIds to preview employees about to be assigned; omit to use
+ * has_branch_admin }. Pass employeeIds to preview employees about to be assigned; omit to use
  * the ticket's current assignees.
  */
 export const getEscalationPreview = async (ticketId, employeeIds, { department } = {}) => {
@@ -2087,6 +2087,27 @@ export const getEscalationTimer = async (ticketId) => {
 /** A team lead on the countdown takes ownership, so the ticket never moves up on its own. */
 export const acknowledgeEscalation = async (ticketId) => {
   const response = await ticketClient.post(`/tickets/${ticketId}/escalation/acknowledge`);
+  return response.data;
+};
+
+/** Window event fired after a branch admin acts on an escalation, so the sidebar count refreshes. */
+export const ADMIN_ESCALATIONS_CHANGED = 'admin-escalations:changed';
+
+/**
+ * The branch admin's escalations: { branch_id, tab, open_count, tickets, server_time }.
+ * tab is 'open' (held by the branch admin now) or 'handled'.
+ */
+export const getAdminEscalations = async (tab = 'open') => {
+  const response = await ticketClient.get('/admin/escalations', { params: { tab } });
+  return response.data;
+};
+
+/** The branch admin sends an escalation back down. target: 'team_lead' or 'cs'; note is required. */
+export const returnAdminEscalation = async (ticketId, target, note) => {
+  const response = await ticketClient.post(`/tickets/${ticketId}/admin/return`, { target, note });
+  clearIncomingTicketsCache();
+  clearCSDashboardCache();
+  window.dispatchEvent(new Event(ADMIN_ESCALATIONS_CHANGED));
   return response.data;
 };
 
