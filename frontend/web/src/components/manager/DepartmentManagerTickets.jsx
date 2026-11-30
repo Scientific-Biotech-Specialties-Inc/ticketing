@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
-  RefreshCw,
   UserCheck,
   UserPlus,
   ArrowLeft,
@@ -64,7 +63,6 @@ export default function DepartmentManagerTickets({
   const [tickets, setTickets] = useState([]);
   const [serverTime, setServerTime] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -95,7 +93,6 @@ export default function DepartmentManagerTickets({
 
   const loadTickets = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
-    setRefreshing(true);
     setLoadError('');
     try {
       const data = await getManagerTickets();
@@ -109,7 +106,6 @@ export default function DepartmentManagerTickets({
       setLoadError(err?.response?.data?.message || 'Failed to load your department tickets. Please refresh.');
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   }, []);
 
@@ -299,27 +295,15 @@ export default function DepartmentManagerTickets({
         title={title}
         subtitle={subtitle}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate(`${routeBase}/dashboard`)}
-              className="text-xs gap-1.5 cursor-pointer text-[#252578] border-[#252578]/30 hover:bg-[#252578]/5"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>SLA Dashboard</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => loadTickets({ silent: false })}
-              disabled={refreshing}
-              className="text-xs gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5', refreshing && 'animate-spin')} />
-              <span>Refresh</span>
-            </Button>
-          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate(`${routeBase}/dashboard`)}
+            className="text-xs gap-1.5 cursor-pointer text-[#252578] border-[#252578]/30 hover:bg-[#252578]/5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>SLA Dashboard</span>
+          </Button>
         }
       />
 
