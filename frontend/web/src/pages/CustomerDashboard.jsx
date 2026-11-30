@@ -178,7 +178,7 @@ export default function CustomerDashboard() {
       localStorage.setItem('customer_created_tickets', JSON.stringify(updatedList));
       setConfirmDiscard(null);
       setSelectedTicket(null);
-      toast.success('Ticket discarded successfully.');
+      toast.success('Ticket cancelled successfully.');
       loadDashboardData();
       return;
     }
@@ -188,11 +188,11 @@ export default function CustomerDashboard() {
       await discardCustomerTicket(ticketId);
       setConfirmDiscard(null);
       setSelectedTicket(null);
-      toast.success('Ticket discarded successfully.');
+      toast.success('Ticket cancelled successfully.');
       loadDashboardData();
     } catch (err) {
-      console.error('Failed to discard ticket:', err);
-      toast.error(err?.response?.data?.message || 'Failed to discard ticket.');
+      console.error('Failed to cancel ticket.', err);
+      toast.error(err?.response?.data?.message || 'Failed to cancel ticket.');
     }
   };
 
@@ -565,9 +565,9 @@ export default function CustomerDashboard() {
         isOpen={!!confirmDiscard}
         onClose={() => setConfirmDiscard(null)}
         onConfirm={handleConfirmDiscard}
-        title="Discard Ticket"
-        description={`Are you sure you want to discard ticket ${confirmDiscard?.id}? This action will cancel the request.`}
-        confirmLabel="Discard"
+        title="Cancel Ticket"
+        description={`Are you sure you want to cancel ticket ${confirmDiscard?.id}? This cannot be undone.`}
+        confirmLabel="Cancel Ticket"
         variant="destructive"
       />
     </div>

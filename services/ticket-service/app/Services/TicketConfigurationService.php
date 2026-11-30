@@ -19,6 +19,8 @@ class TicketConfigurationService
         'reopenWindowDays' => 2,
         'autoCloseEnabled' => true,
         'autoCloseWindowDays' => 2,
+        'reassignmentLimitEnabled' => false,
+        'maxReassignmentRequests' => 3,
     ];
 
     public const DEFAULT_ROUTING = [
@@ -293,6 +295,8 @@ class TicketConfigurationService
                         'reopenWindowDays' => (int) ($val['reopenWindowDays'] ?? 2),
                         'autoCloseEnabled' => (bool) ($val['autoCloseEnabled'] ?? true),
                         'autoCloseWindowDays' => (int) ($val['autoCloseWindowDays'] ?? 2),
+                        'reassignmentLimitEnabled' => (bool) ($val['reassignmentLimitEnabled'] ?? false),
+                        'maxReassignmentRequests' => max(1, (int) ($val['maxReassignmentRequests'] ?? 3)),
                     ];
                 }
 
@@ -387,6 +391,8 @@ class TicketConfigurationService
             'reopenWindowDays' => (int) ($val['reopenWindowDays'] ?? 2),
             'autoCloseEnabled' => (bool) ($val['autoCloseEnabled'] ?? true),
             'autoCloseWindowDays' => (int) ($val['autoCloseWindowDays'] ?? 2),
+            'reassignmentLimitEnabled' => (bool) ($val['reassignmentLimitEnabled'] ?? false),
+            'maxReassignmentRequests' => max(1, (int) ($val['maxReassignmentRequests'] ?? 3)),
         ];
         Cache::put('ticket:config:windows', $updated, 300);
 

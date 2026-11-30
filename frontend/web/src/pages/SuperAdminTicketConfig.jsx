@@ -585,7 +585,27 @@ export const TS100_DEFAULT_WINDOW_CONFIG = {
   autoCloseEnabled: true,
   autoCloseWindowDays: 2, // 48 hours (in active codebase: AutoCloseInternalTickets.php command)
   archiveOnClosureEnabled: true, // TS067: Archive message thread on ticket closure
+  reassignmentLimitEnabled: false, // Off = employees may request reassignment any number of times
+  maxReassignmentRequests: 3, // Requests one employee may submit per ticket when the limit is on
 };
+
+/** A reassignment request limit must be a whole number from 1 to 100 (matches the API rule). */
+const isValidReassignmentLimit = (val) => {
+  if (val === '' || val === null || val === undefined) return false;
+  const num = Number(val);
+  return Number.isInteger(num) && num >= 1 && num <= 100;
+};
+
+/** Normalizes a windows configuration payload (API or cache) into form state. */
+const toWindowFormState = (cfg, fallbackArchive = true) => ({
+  reopenEnabled: Boolean(cfg.reopenEnabled ?? true),
+  reopenWindowDays: Number(cfg.reopenWindowDays ?? 2),
+  autoCloseEnabled: Boolean(cfg.autoCloseEnabled ?? true),
+  autoCloseWindowDays: Number(cfg.autoCloseWindowDays ?? 2),
+  archiveOnClosureEnabled: Boolean(cfg.archiveOnClosureEnabled ?? fallbackArchive),
+  reassignmentLimitEnabled: Boolean(cfg.reassignmentLimitEnabled ?? false),
+  maxReassignmentRequests: Number(cfg.maxReassignmentRequests ?? 3),
+});
 
 export const TS099_ALERT_TYPES = [
   {
@@ -1573,13 +1593,7 @@ export default function SuperAdminTicketConfig() {
   const [windowConfig, setWindowConfig] = useState(() => {
     const cached = getCachedWindowConfiguration();
     if (cached && typeof cached.reopenWindowDays !== 'undefined') {
-      return {
-        reopenEnabled: Boolean(cached.reopenEnabled ?? true),
-        reopenWindowDays: Number(cached.reopenWindowDays ?? 2),
-        autoCloseEnabled: Boolean(cached.autoCloseEnabled ?? true),
-        autoCloseWindowDays: Number(cached.autoCloseWindowDays ?? 2),
-        archiveOnClosureEnabled: Boolean(cached.archiveOnClosureEnabled ?? isMessageArchivalOnClosureEnabled()),
-      };
+      return toWindowFormState(cached, isMessageArchivalOnClosureEnabled());
     }
     return {
       ...TS100_DEFAULT_WINDOW_CONFIG,
@@ -1594,13 +1608,7 @@ export default function SuperAdminTicketConfig() {
     getWindowConfiguration()
       .then((cfg) => {
         if (isMounted && cfg) {
-          setWindowConfig({
-            reopenEnabled: Boolean(cfg.reopenEnabled ?? true),
-            reopenWindowDays: Number(cfg.reopenWindowDays ?? 2),
-            autoCloseEnabled: Boolean(cfg.autoCloseEnabled ?? true),
-            autoCloseWindowDays: Number(cfg.autoCloseWindowDays ?? 2),
-            archiveOnClosureEnabled: Boolean(cfg.archiveOnClosureEnabled ?? true),
-          });
+          setWindowConfig(toWindowFormState(cfg));
           setMessageArchivalOnClosureEnabled(cfg.archiveOnClosureEnabled ?? true);
         }
       })
@@ -2103,13 +2111,7 @@ export default function SuperAdminTicketConfig() {
       }
 
       if (windowRes) {
-        setWindowConfig({
-          reopenEnabled: Boolean(windowRes.reopenEnabled ?? true),
-          reopenWindowDays: Number(windowRes.reopenWindowDays ?? 2),
-          autoCloseEnabled: Boolean(windowRes.autoCloseEnabled ?? true),
-          autoCloseWindowDays: Number(windowRes.autoCloseWindowDays ?? 2),
-          archiveOnClosureEnabled: Boolean(windowRes.archiveOnClosureEnabled ?? true),
-        });
+        setWindowConfig(toWindowFormState(windowRes));
         setMessageArchivalOnClosureEnabled(windowRes.archiveOnClosureEnabled ?? true);
       }
 
@@ -2976,13 +2978,30 @@ export default function SuperAdminTicketConfig() {
     }
   };
 
+  const handleToggleReassignmentLimit = () => {
+    setWindowConfig((prev) => ({ ...prev, reassignmentLimitEnabled: !prev.reassignmentLimitEnabled }));
+  };
+
+  const handleMaxReassignmentChange = (val) => {
+    setWindowConfig((prev) => ({ ...prev, maxReassignmentRequests: val }));
+    if (!isValidReassignmentLimit(val)) {
+      setWindowConfigErrors((prev) => ({ ...prev, maxReassignmentRequests: 'Enter a whole number from 1 to 100.' }));
+    } else {
+      setWindowConfigErrors((prev) => {
+        const next = { ...prev };
+        delete next.maxReassignmentRequests;
+        return next;
+      });
+    }
+  };
+
   const handleResetWindowConfig = async () => {
     try {
       await resetWindowConfiguration();
       setWindowConfig({ ...TS100_DEFAULT_WINDOW_CONFIG });
       setWindowConfigErrors({});
       setMessageArchivalOnClosureEnabled(TS100_DEFAULT_WINDOW_CONFIG.archiveOnClosureEnabled);
-      showSuccess('Reset Complete', 'Reopen, auto-close, and message archival window rules have been restored to system defaults.');
+      showSuccess('Reset Complete', 'Reopen, auto-close, message archival, and reassignment request rules have been restored to system defaults.');
     } catch (err) {
       showError('Reset Error', err.response?.data?.message || 'Failed to reset window rules.');
     }
@@ -3002,6 +3021,9 @@ export default function SuperAdminTicketConfig() {
         errors.autoCloseWindowDays = 'Please enter a valid duration of at least 1 day.';
       }
     }
+    if (windowConfig.reassignmentLimitEnabled && !isValidReassignmentLimit(windowConfig.maxReassignmentRequests)) {
+      errors.maxReassignmentRequests = 'Enter a whole number from 1 to 100.';
+    }
 
     if (Object.keys(errors).length > 0) {
       setWindowConfigErrors(errors);
@@ -3016,6 +3038,11 @@ export default function SuperAdminTicketConfig() {
         autoCloseEnabled: Boolean(windowConfig.autoCloseEnabled),
         autoCloseWindowDays: parseInt(windowConfig.autoCloseWindowDays, 10),
         archiveOnClosureEnabled: Boolean(windowConfig.archiveOnClosureEnabled),
+        reassignmentLimitEnabled: Boolean(windowConfig.reassignmentLimitEnabled),
+        // While the limit is off an invalid number is left out, so the last saved value is kept.
+        ...(isValidReassignmentLimit(windowConfig.maxReassignmentRequests)
+          ? { maxReassignmentRequests: Number(windowConfig.maxReassignmentRequests) }
+          : {}),
       });
 
       setWindowConfigErrors({});
@@ -3028,9 +3055,11 @@ export default function SuperAdminTicketConfig() {
           autoCloseEnabled: Boolean(updated.autoCloseEnabled ?? prev.autoCloseEnabled),
           autoCloseWindowDays: Number(updated.autoCloseWindowDays ?? prev.autoCloseWindowDays),
           archiveOnClosureEnabled: Boolean(updated.archiveOnClosureEnabled ?? prev.archiveOnClosureEnabled),
+          reassignmentLimitEnabled: Boolean(updated.reassignmentLimitEnabled ?? prev.reassignmentLimitEnabled),
+          maxReassignmentRequests: Number(updated.maxReassignmentRequests ?? prev.maxReassignmentRequests),
         }));
       }
-      showSuccess('Settings Saved', 'Closure window policies and message thread archival rules updated and saved successfully.');
+      showSuccess('Settings Saved', 'Closure window policies, message thread archival, and reassignment request rules updated and saved successfully.');
     } catch (err) {
       const msg = err.response?.data?.message || err.response?.data?.errors
         ? Object.values(err.response?.data?.errors || {}).flat().join(' ')
@@ -6160,7 +6189,7 @@ export default function SuperAdminTicketConfig() {
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-gray-500 mt-1">
-                Configure time windows and operational policies for customer ticket reopening and automated closure of resolved tickets.
+                Configure time windows and operational policies for customer ticket reopening, automated closure of resolved tickets, and employee reassignment requests.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -6473,6 +6502,111 @@ export default function SuperAdminTicketConfig() {
 
               <div className="mt-6 pt-3 border-t border-gray-100 text-[11px] text-gray-400">
                 System policy: TS067 thread archival applies strictly on ticket closure (Closed status). Reopening restores active chat.
+              </div>
+            </div>
+
+            {/* Feature 4: Employee Reassignment Request Limit */}
+            <div className={`rounded-2xl border bg-white p-6 shadow-sm flex flex-col justify-between transition-all ${windowConfig.reassignmentLimitEnabled ? 'border-gray-100' : 'border-gray-200 bg-gray-50/40'
+              }`}>
+              <div>
+                <div className="flex items-start justify-between gap-4 pb-4 border-b border-gray-100">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-semibold text-gray-900">Reassignment Request Limit</h3>
+                      <div className="relative group inline-flex items-center">
+                        <Info size={15} className="text-gray-400 hover:text-[#252578] cursor-pointer" />
+                        <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-72 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
+                          Counts every reassignment request an employee has submitted on a ticket, whether it was approved, rejected, or is still pending. Once the limit is reached, the employee can no longer request reassignment for that ticket.
+                          <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                      Limit how many times an assigned employee can request reassignment for the same ticket.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    {windowConfig.reassignmentLimitEnabled ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-700 border border-green-200">
+                        <CheckCircle2 size={12} />
+                        Active
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-gray-600 border border-gray-200">
+                        <Users size={12} />
+                        Unlimited
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={windowConfig.reassignmentLimitEnabled}
+                      aria-label="Limit reassignment requests"
+                      onClick={handleToggleReassignmentLimit}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#252578]/20 cursor-pointer ${windowConfig.reassignmentLimitEnabled ? 'bg-green-500' : 'bg-gray-300'
+                        }`}
+                      title={windowConfig.reassignmentLimitEnabled ? 'Click to allow unlimited reassignment requests' : 'Click to limit reassignment requests'}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${windowConfig.reassignmentLimitEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-5">
+                  {windowConfig.reassignmentLimitEnabled ? (
+                    <div className="space-y-2">
+                      <label htmlFor="max-reassignment-requests" className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
+                        Max Requests per Employee per Ticket
+                      </label>
+                      <input
+                        id="max-reassignment-requests"
+                        type="number"
+                        min="1"
+                        max="100"
+                        step="1"
+                        value={windowConfig.maxReassignmentRequests}
+                        onChange={(e) => handleMaxReassignmentChange(e.target.value)}
+                        placeholder="e.g. 3"
+                        className={`w-full rounded-xl border px-4 py-3 text-sm font-semibold outline-none transition-all ${windowConfigErrors.maxReassignmentRequests
+                            ? 'border-red-300 bg-red-50/50 text-red-900 focus:ring-2 focus:ring-red-400'
+                            : 'border-gray-200 bg-gray-50/50 text-gray-900 focus:bg-white focus:ring-2 focus:ring-[#252578]'
+                          }`}
+                      />
+
+                      {windowConfigErrors.maxReassignmentRequests ? (
+                        <p className="mt-2 text-xs font-medium text-red-600 flex items-center gap-1">
+                          <AlertCircle size={13} /> {windowConfigErrors.maxReassignmentRequests}
+                        </p>
+                      ) : (
+                        <p className="mt-2 text-xs font-medium text-[#252578] flex items-center gap-1 min-h-[18px]">
+                          <RefreshCw size={12} />
+                          {Number(windowConfig.maxReassignmentRequests) === 1
+                            ? 'Employees can request reassignment once per ticket.'
+                            : `Employees can request reassignment up to ${windowConfig.maxReassignmentRequests} times per ticket.`}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-xs text-gray-500 flex items-start gap-2.5">
+                      <Users size={15} className="text-gray-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold text-gray-700">No Limit</p>
+                        <p className="mt-0.5 text-gray-500 leading-relaxed">
+                          Assigned employees can request reassignment for a ticket any number of times.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-6 pt-3 border-t border-gray-100 text-[11px] text-gray-400">
+                System default: Unlimited (3 when enabled). Applies to new requests; requests already submitted still count toward the limit.
               </div>
             </div>
           </div>

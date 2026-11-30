@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\CustomerServiceUnavailableException;
+use App\Exceptions\HospitalRuleException;
 use App\Services\CustomerDirectoryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -33,6 +34,7 @@ class SuperAdminCustomerDirectoryController extends Controller
             'branch_id' => 'nullable|string|max:64',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',
+            'status' => 'nullable|in:active,inactive,all',
         ]);
         if ($validator->fails()) {
             return $this->invalid($validator->errors()->toArray());
@@ -43,7 +45,50 @@ class SuperAdminCustomerDirectoryController extends Controller
             $request->query('branch_id'),
             (int) $request->query('page', 1),
             (int) $request->query('per_page', 10),
+            (string) $request->query('status', 'active'),
         ));
+    }
+
+    /** PATCH a hospital's soft delete state: { active: false } deactivates, { active: true } restores. */
+    public function setOrganizationStatus(Request $request, int $id): JsonResponse
+    {
+        if ($denied = $this->denyUnlessSuperAdmin($request)) {
+            return $denied;
+        }
+
+        $validator = Validator::make($request->all(), ['active' => 'required|boolean']);
+        if ($validator->fails()) {
+            return $this->invalid($validator->errors()->toArray());
+        }
+
+        return $this->rule(fn () => $this->directory->setOrganizationStatus($id, $request->boolean('active'), $this->actorId($request)));
+    }
+
+    /** DELETE a deactivated, hand made hospital with nothing attached, and its accounts. */
+    public function destroyOrganization(Request $request, int $id): JsonResponse
+    {
+        if ($denied = $this->denyUnlessSuperAdmin($request)) {
+            return $denied;
+        }
+
+        return $this->rule(fn () => $this->directory->deleteOrganization($id, $this->actorId($request)));
+    }
+
+    /** Runs a hospital write, mapping refused rules and an unreachable customer-service to responses. */
+    private function rule(callable $write): JsonResponse
+    {
+        try {
+            return response()->json($write());
+        } catch (HospitalRuleException $e) {
+            return response()->json(['code' => $e->ruleCode, 'message' => $e->getMessage()] + $e->data, $e->status);
+        } catch (CustomerServiceUnavailableException $e) {
+            return response()->json(['message' => self::UNAVAILABLE], 502);
+        }
+    }
+
+    private function actorId(Request $request): int
+    {
+        return (int) ($request->user()->emp_id ?? $request->user()->id ?? 0);
     }
 
     public function show(Request $request, int $id): JsonResponse

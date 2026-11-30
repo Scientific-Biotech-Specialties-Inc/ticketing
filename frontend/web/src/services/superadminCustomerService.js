@@ -40,11 +40,16 @@ export const createCustomerItem = async (payload) => {
   return response.data;
 };
 
-/** One page of hospitals (one row per hospital). Params: search, branch_id, page, per_page. */
-export const listDirectory = async (params = {}) => {
+/**
+ * One page of hospitals (one row per hospital). Params: search, branch_id, page, per_page, and
+ * status ('active' default, 'inactive' for deactivated hospitals, 'all').
+ */
+export const listDirectory = async ({ status, ...params } = {}) => {
   const clean = Object.fromEntries(
     Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '' && v !== 'all')
   );
+  // "all" is a real status value here, unlike the branch filter's "all".
+  if (status) clean.status = status;
   const response = await ticketClient.get('/superadmin/customers/directory', { params: clean });
   return {
     rows: response.data?.data || [],
@@ -104,6 +109,26 @@ export const deleteContract = async (contractId) => {
 /** Replace the full set of items a manual contract covers. */
 export const setContractItems = async (contractId, machineIds) => {
   const response = await ticketClient.put(`/superadmin/contracts/${contractId}/items`, { machine_ids: machineIds });
+  clearOrganizationDetailCache();
+  return response.data;
+};
+
+/**
+ * Deactivate (active=false, a soft delete) or reactivate a hospital. CMS hospitals answer 409
+ * cms_hospital when deactivated.
+ */
+export const setOrganizationStatus = async (organizationId, active) => {
+  const response = await ticketClient.patch(`/superadmin/customers/organizations/${organizationId}/status`, { active });
+  clearOrganizationDetailCache();
+  return response.data;
+};
+
+/**
+ * Permanently delete a deactivated, hand made hospital with no items, contracts or tickets, along
+ * with its logins. Refusals answer 409 with `code` and `delete_blockers`.
+ */
+export const deleteOrganization = async (organizationId) => {
+  const response = await ticketClient.delete(`/superadmin/customers/organizations/${organizationId}`);
   clearOrganizationDetailCache();
   return response.data;
 };

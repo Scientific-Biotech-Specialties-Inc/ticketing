@@ -2459,11 +2459,28 @@ class TicketService
     /**
      * Discard an unassigned open ticket.
      */
-    public function destroyTicket(int $ticketId, $user): array
+    /**
+     * Cancel a ticket (status Cancelled, stored as "Discarded"). Customers cancel their own open
+     * tickets; Customer Service and admins cancel duplicates, spam or tickets raised in error and
+     * must say why, so the cancellation stays out of resolution metrics with a recorded reason.
+     */
+    public function destroyTicket(int $ticketId, $user, ?string $reason = null): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+
+        $reason = trim((string) $reason);
+        $isClient = $user instanceof \App\Models\Client;
+        if (!$isClient && RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'A reason is required to cancel a ticket.',
+                    'errors' => ['reason' => ['A reason is required to cancel a ticket.']],
+                ],
+            ];
         }
 
         $currentState = $this->stateMachine->resolveState($ticket);
@@ -2486,7 +2503,8 @@ class TicketService
             return ['status' => 403, 'data' => ['message' => 'You do not have permission to discard this ticket.']];
         }
 
-        return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, [], $user);
+        $context = $reason !== '' ? ['reason' => $reason] : [];
+        return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, $context, $user);
     }
 
     /**

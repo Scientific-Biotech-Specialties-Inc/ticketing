@@ -41,6 +41,7 @@ import {
   MessageCircle,
   Search,
   PlayCircle,
+  Ban,
 } from 'lucide-react';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { formatProperSentenceCase } from '@/utils/titleCaseUtils';
@@ -98,6 +99,13 @@ import useLiveTicket from '@/hooks/useLiveTicket';
 import { priorityColors } from '@/constants/employeeTickets';
 import { getPriorityBadgeProps } from '@/utils/priorityColor';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
@@ -265,6 +273,112 @@ export function ResolveRemarksDialog({ onConfirm, onCancel, isSaving = false, er
                 <Loader2 className="w-4 h-4 animate-spin" /> Resolving...
               </span>
             ) : 'Yes, Resolve'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const CANCEL_TICKET_REASONS = ['Duplicate ticket', 'Spam or test ticket', 'Raised in error', 'Other'];
+
+/**
+ * Confirmation before CS cancels a ticket from the Incoming modal. A reason is required:
+ * a cancelled ticket is not counted as resolved, and the reason shows on the timeline.
+ */
+export function CancelTicketDialog({ onConfirm, onCancel, isSaving = false, error = '' }) {
+  useLockBodyScroll(true);
+  const [preset, setPreset] = useState('');
+  const [details, setDetails] = useState('');
+  const isOther = preset === 'Other';
+  const trimmedDetails = details.trim();
+  const reason = isOther
+    ? trimmedDetails
+    : [preset, trimmedDetails].filter(Boolean).join(': ');
+  const invalid = !preset || (isOther && trimmedDetails.length < 3);
+
+  return (
+    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cancel-ticket-title"
+        className="bg-card border border-border rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain shadow-modal p-6 animate-in fade-in zoom-in-95 duration-200"
+      >
+        <div className="flex flex-col items-center text-center">
+          <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center mb-4 text-destructive">
+            <Ban className="w-6 h-6" />
+          </div>
+          <h4 id="cancel-ticket-title" className="text-lg font-bold text-slate-dark mb-2">
+            Cancel this ticket?
+          </h4>
+          <p className="text-sm text-slate-muted mb-4 leading-relaxed">
+            The ticket is closed without any work being done and is not counted as resolved. This cannot be undone.
+          </p>
+        </div>
+
+        <fieldset className="mb-4">
+          <legend className="block text-xs font-medium text-slate-dark mb-2">
+            Reason <span className="text-destructive">*</span>
+          </legend>
+          <div className="flex flex-col gap-2">
+            {CANCEL_TICKET_REASONS.map((option) => (
+              <label key={option} className="flex items-center gap-2 text-sm text-slate-dark cursor-pointer">
+                <input
+                  type="radio"
+                  name="cancel-ticket-reason"
+                  value={option}
+                  checked={preset === option}
+                  onChange={() => setPreset(option)}
+                  className="accent-primary"
+                />
+                {option}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <label htmlFor="cancel-ticket-details" className="block text-xs font-medium text-slate-dark mb-2">
+          {isOther ? <>Details <span className="text-destructive">*</span></> : 'Details (optional)'}
+        </label>
+        <textarea
+          id="cancel-ticket-details"
+          rows={3}
+          maxLength={400}
+          value={details}
+          onChange={(e) => setDetails(e.target.value)}
+          placeholder={isOther ? 'Explain why this ticket is being cancelled...' : 'e.g. duplicate of TKT-00123'}
+          className="w-full rounded-xl border border-border bg-card p-3 text-sm text-slate-dark outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+        />
+        <div className="flex items-center justify-between mt-1 mb-4">
+          <span className="text-xs text-destructive">
+            {isOther && details.length > 0 && trimmedDetails.length < 3 ? 'Details are required (at least 3 characters).' : ''}
+          </span>
+          <span className="text-[11px] text-slate-muted">{details.length}/400</span>
+        </div>
+
+        {error && (
+          <p className="mb-4 text-xs font-medium text-destructive bg-destructive/10 border border-destructive/20 rounded-lg p-2">
+            {error}
+          </p>
+        )}
+
+        <div className="flex gap-3 w-full">
+          <Button type="button" variant="outline" onClick={onCancel} disabled={isSaving} className="flex-1">
+            Go Back
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => { if (!invalid) onConfirm(reason); }}
+            disabled={isSaving || invalid}
+            className="flex-1"
+          >
+            {isSaving ? (
+              <span className="flex items-center gap-1.5">
+                <Loader2 className="w-4 h-4 animate-spin" /> Cancelling...
+              </span>
+            ) : 'Yes, Cancel Ticket'}
           </Button>
         </div>
       </div>
@@ -2640,7 +2754,7 @@ const isTeamLeadOrManager = (emp) => {
 /* ─────────────────────────────────────────────
    ASSIGN MODAL
 ───────────────────────────────────────────── */
-export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onRouted, onEscalated, excludeEmployeeIds = [], lockedDepartment = '' }) {
+export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onCancelTicket, onRouted, onEscalated, excludeEmployeeIds = [], lockedDepartment = '' }) {
   const { user } = useAuth() || {};
   // A department manager (Service or IT) only sees and picks staff from their own department.
   const lockedDept = String(lockedDepartment || '').trim();
@@ -2666,6 +2780,14 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [closeError, setCloseError] = useState('');
+  // Cancel (duplicate, spam, raised in error) follows the same matrix rule, for the Cancelled target.
+  const canCancelTicket = !lockedDept
+    && typeof onCancelTicket === 'function'
+    && Array.isArray(ticket?.allowed_transitions)
+    && ticket.allowed_transitions.includes('Cancelled');
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
   const [showEscalateModal, setShowEscalateModal] = useState(false);
   const [isEscalating, setIsEscalating] = useState(false);
   const [escalateError, setEscalateError] = useState('');
@@ -3629,17 +3751,6 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
           )}
           <div className="flex flex-wrap justify-end gap-3 px-6 py-4 border-t border-border shrink-0 bg-card">
             <div className="mr-auto flex items-center gap-2.5 flex-wrap">
-              {canCloseWithoutAssigning && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => { setCloseError(''); setShowCloseConfirm(true); }}
-                  disabled={isSaving || isClosing || isEscalating}
-                  className="text-destructive border-destructive/40 hover:bg-destructive/10"
-                >
-                  Close Ticket
-                </Button>
-              )}
               <Button
                 type="button"
                 variant="outline"
@@ -3662,28 +3773,58 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                   </span>
                 </span>
               )}
-              {canEscalateInAssign && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => { setEscalateError(''); setShowEscalateModal(true); }}
-                  disabled={isSaving || isClosing || isEscalating}
-                  className="border-[#B42318] text-[#B42318] hover:bg-red-50"
-                  title="Escalate this ticket to the team lead"
-                >
-                  <ArrowUpRight className="w-4 h-4 mr-1.5" />
-                  Escalate
-                </Button>
-              )}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onClose}
-              disabled={isSaving || isClosing || isEscalating}
-            >
-              Cancel
-            </Button>
+            {/* Less frequent actions share one menu so Assign stays the clear primary action.
+                Escalate comes first; the two actions that end the ticket sit below a divider. */}
+            {(canEscalateInAssign || canCloseWithoutAssigning || canCancelTicket) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSaving || isClosing || isEscalating || isCancelling}
+                    data-testid="assign-more-actions"
+                  >
+                    More actions
+                    <ChevronDown className="w-4 h-4 ml-1.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="top" className="min-w-[200px]">
+                  {canEscalateInAssign && (
+                    <DropdownMenuItem
+                      onSelect={() => { setEscalateError(''); setShowEscalateModal(true); }}
+                      title="Escalate this ticket to the team lead"
+                      data-testid="assign-escalate"
+                    >
+                      <ArrowUpRight className="w-4 h-4 mr-2" />
+                      Escalate
+                    </DropdownMenuItem>
+                  )}
+                  {canEscalateInAssign && (canCloseWithoutAssigning || canCancelTicket) && <DropdownMenuSeparator />}
+                  {canCloseWithoutAssigning && (
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => { setCloseError(''); setShowCloseConfirm(true); }}
+                      data-testid="assign-close-ticket"
+                    >
+                      <CheckCircle2 className="w-4 h-4 mr-2" />
+                      Close Ticket
+                    </DropdownMenuItem>
+                  )}
+                  {canCancelTicket && (
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => { setCancelError(''); setShowCancelConfirm(true); }}
+                      title="Cancel a duplicate, spam or mistaken ticket without assigning it"
+                      data-testid="assign-cancel-ticket"
+                    >
+                      <Ban className="w-4 h-4 mr-2" />
+                      Cancel Ticket
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             <Button
               type="button"
               variant="default"
@@ -3710,6 +3851,25 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
           onConfirm={handleConfirm}
           onCancel={() => setShowConfirm(false)}
           isSaving={isSaving}
+        />
+      )}
+      {showCancelConfirm && (
+        <CancelTicketDialog
+          isSaving={isCancelling}
+          error={cancelError}
+          onCancel={() => { setShowCancelConfirm(false); setCancelError(''); }}
+          onConfirm={async (reason) => {
+            setIsCancelling(true);
+            setCancelError('');
+            try {
+              await onCancelTicket(ticket, reason);
+              setShowCancelConfirm(false);
+            } catch (err) {
+              setCancelError(err?.response?.data?.message || 'Failed to cancel the ticket. Please try again.');
+            } finally {
+              setIsCancelling(false);
+            }
+          }}
         />
       )}
       {showCloseConfirm && (

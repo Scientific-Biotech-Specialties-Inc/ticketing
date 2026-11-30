@@ -156,15 +156,19 @@ class CustomerDirectoryClient
     /**
      * One page of hospitals sorted by name; ids (when not null) limits the page to those hospitals.
      *
+     * status (active, inactive, all) narrows by soft delete state; customer-service defaults to all
+     * for an ids lookup and to active otherwise.
+     *
      * @param  array<int, int>|null  $ids
-     * @return array{data:array<int, array{id:int, name:string, primary_email:?string, user_count:int, client_ids:array<int,int>}>, meta:array}
+     * @return array{data:array<int, array{id:int, name:string, primary_email:?string, user_count:int, client_ids:array<int,int>, is_active?:bool, deactivated_at?:?string}>, meta:array}
      */
-    public function hospitalDirectory(?string $search, ?array $ids, int $page, int $perPage): array
+    public function hospitalDirectory(?string $search, ?array $ids, int $page, int $perPage, ?string $status = null): array
     {
         $payload = array_filter([
             'search' => $search !== null && trim($search) !== '' ? trim($search) : null,
             'page' => $page,
             'per_page' => $perPage,
+            'status' => $status,
         ], fn ($v) => $v !== null);
         if ($ids !== null) {
             $payload['ids'] = array_values(array_map('intval', $ids));
@@ -210,6 +214,69 @@ class CustomerDirectoryClient
             'organization_id' => $response->json('organization_id') !== null ? (int) $response->json('organization_id') : null,
             'is_last_active' => (bool) $response->json('is_last_active'),
         ];
+    }
+
+    /**
+     * Soft deletes (active=false) or restores a hospital.
+     *
+     * @return array{id:int, is_active:bool, deactivated_at:?string}|null  null when the hospital does not exist
+     */
+    public function setOrganizationStatus(int $organizationId, bool $active): ?array
+    {
+        $response = $this->sendAllowing(
+            fn (PendingRequest $http) => $http->patch($this->url("/api/internal/organizations/{$organizationId}/status"), ['active' => $active]),
+            [404]
+        );
+        if ($response->status() === 404) {
+            return null;
+        }
+
+        return [
+            'id' => (int) $response->json('id'),
+            'is_active' => (bool) $response->json('is_active'),
+            'deactivated_at' => $response->json('deactivated_at'),
+        ];
+    }
+
+    /**
+     * Permanently removes a deactivated hospital and its accounts.
+     *
+     * @return array{status:string, deleted_accounts:int}  status: deleted, not_found, hospital_active, hospital_in_use
+     */
+    public function deleteOrganization(int $organizationId): array
+    {
+        $response = $this->sendAllowing(
+            fn (PendingRequest $http) => $http->delete($this->url("/api/internal/organizations/{$organizationId}")),
+            [404, 409]
+        );
+
+        return match ($response->status()) {
+            404 => ['status' => 'not_found', 'deleted_accounts' => 0],
+            409 => ['status' => (string) $response->json('code', 'hospital_in_use'), 'deleted_accounts' => 0],
+            default => ['status' => 'deleted', 'deleted_accounts' => (int) $response->json('deleted_accounts', 0)],
+        };
+    }
+
+    /** Like send(), but the listed statuses come back to the caller instead of failing. */
+    private function sendAllowing(callable $call, array $allowedStatuses): Response
+    {
+        $http = Http::acceptJson()
+            ->timeout((int) config('services.customer.timeout', 10))
+            ->withHeaders(['X-Internal-Secret' => (string) config('services.internal.secret', '')]);
+
+        try {
+            $response = $call($http);
+        } catch (\Throwable $e) {
+            Log::error('customer-service unreachable', ['error' => $e->getMessage()]);
+            throw new CustomerServiceUnavailableException('Customer service is unreachable.', 0, $e);
+        }
+
+        if (!$response->successful() && !in_array($response->status(), $allowedStatuses, true)) {
+            Log::error('customer-service request failed', ['status' => $response->status(), 'body' => mb_substr($response->body(), 0, 500)]);
+            throw new CustomerServiceUnavailableException('Customer service request failed.', $response->status());
+        }
+
+        return $response;
     }
 
     private function get(string $path, array $query): Response

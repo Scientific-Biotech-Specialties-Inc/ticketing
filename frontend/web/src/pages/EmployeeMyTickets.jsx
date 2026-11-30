@@ -443,7 +443,7 @@ export default function EmployeeMyTickets({ roleContext }) {
   const handleConfirmDiscard = async () => {
     if (!confirmDiscard) return;
 
-    setLoadingText('Discarding ticket...');
+    setLoadingText('Cancelling ticket...');
     setModalLoading(true);
     try {
       const ticketId = confirmDiscard.ticket_ID || parseInt(String(confirmDiscard.id || '').replace(/\D/g, ''), 10);
@@ -453,11 +453,11 @@ export default function EmployeeMyTickets({ roleContext }) {
       });
       setConfirmDiscard(null);
       setSelectedTicket(null);
-      window.alert('Ticket discarded successfully.');
+      window.alert('Ticket cancelled successfully.');
       loadTickets({ forceRefresh: true });
     } catch (err) {
-      console.error('Failed to discard ticket:', err);
-      window.alert(err?.response?.data?.message || 'Failed to discard ticket.');
+      console.error('Failed to cancel ticket.', err);
+      window.alert(err?.response?.data?.message || 'Failed to cancel ticket.');
     } finally {
       setModalLoading(false);
     }
@@ -860,9 +860,9 @@ export default function EmployeeMyTickets({ roleContext }) {
         <ConfirmationModal
           isOpen={!!confirmDiscard}
           onClose={() => setConfirmDiscard(null)}
-          title="Discard this ticket?"
-          description={`This will mark ${confirmDiscard.id} as Discarded.`}
-          confirmLabel="Discard"
+          title="Cancel this ticket?"
+          description={`${confirmDiscard.id} will be cancelled. This cannot be undone.`}
+          confirmLabel="Cancel Ticket"
           badgeVariant="destructive"
           onConfirm={handleConfirmDiscard}
         />

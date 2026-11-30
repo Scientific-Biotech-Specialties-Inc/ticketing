@@ -54,6 +54,19 @@ class ProvisionController extends Controller
             ], 200);
         }
 
+        // A deactivated (soft deleted) hospital takes no new logins when it is named explicitly.
+        // Resolution by name is left alone: that is the CMS and CRMS syncs, whose data is the
+        // source of truth for the customers they send.
+        if (!empty($validated['organization_id'])) {
+            $chosen = CustomerOrganization::find($validated['organization_id']);
+            if ($chosen && !$chosen->isActive()) {
+                return response()->json([
+                    'code' => 'hospital_inactive',
+                    'message' => 'This hospital is deactivated. Reactivate it before adding accounts.',
+                ], 409);
+            }
+        }
+
         // Generate a temporary password
         $temporaryPassword = Str::random(12);
 

@@ -1665,6 +1665,8 @@ class SuperAdminConfigController extends Controller
                     }
                 },
             ],
+            'reassignmentLimitEnabled' => 'sometimes|boolean',
+            'maxReassignmentRequests' => 'sometimes|required|integer|min:1|max:100',
         ], [
             'reopenEnabled.boolean' => 'The reopen enabled setting must be true or false.',
             'autoCloseEnabled.boolean' => 'The auto-close enabled setting must be true or false.',

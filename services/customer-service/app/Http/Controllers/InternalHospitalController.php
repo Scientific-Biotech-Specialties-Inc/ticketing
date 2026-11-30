@@ -50,6 +50,7 @@ class InternalHospitalController extends Controller
             'ids.*' => 'integer|min:1',
             'page' => 'nullable|integer|min:1',
             'per_page' => 'nullable|integer|min:1|max:100',
+            'status' => 'nullable|in:active,inactive,all',
         ]);
         if ($validator->fails()) {
             return $this->invalid($validator->errors()->toArray());
@@ -62,7 +63,36 @@ class InternalHospitalController extends Controller
             is_array($ids) ? $ids : null,
             (int) $request->input('page', 1),
             (int) $request->input('per_page', 10),
+            $request->input('status'),
         ));
+    }
+
+    /** PATCH /api/internal/organizations/{id}/status  { active: bool } */
+    public function organizationStatus(Request $request, int $id): JsonResponse
+    {
+        $validator = Validator::make($request->all(), ['active' => 'required|boolean']);
+        if ($validator->fails()) {
+            return $this->invalid($validator->errors()->toArray());
+        }
+
+        $result = $this->hospitals->setOrganizationStatus($id, $request->boolean('active'));
+
+        return $result === null
+            ? response()->json(['message' => 'Hospital not found.'], 404)
+            : response()->json($result);
+    }
+
+    /** DELETE /api/internal/organizations/{id} : only a deactivated hospital; removes its accounts too. */
+    public function destroyOrganization(int $id): JsonResponse
+    {
+        $result = $this->hospitals->deleteOrganization($id);
+
+        return match ($result['status']) {
+            'deleted' => response()->json($result),
+            'not_found' => response()->json(['message' => 'Hospital not found.'], 404),
+            'active' => response()->json(['code' => 'hospital_active', 'message' => 'Deactivate the hospital before deleting it.'], 409),
+            default => response()->json(['code' => 'hospital_in_use', 'message' => 'The hospital still has records that point at its accounts.'], 409),
+        };
     }
 
     /** PATCH /api/internal/customers/{id}/status  { active: bool } */

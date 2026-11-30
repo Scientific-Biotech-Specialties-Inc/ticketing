@@ -40,7 +40,9 @@ class InternalCustomerDirectoryController extends Controller
 
         $compact = $this->compact($key);
 
+        // Deactivated hospitals are soft deleted, so the "Choose a hospital" picker never offers them.
         $rows = CustomerOrganization::query()
+            ->active()
             ->whereRaw("REPLACE(normalized_name, ' ', '') LIKE ?", ['%' . $compact . '%'])
             ->withCount('clients')
             // Exact match first, then names that start with the search, then the rest.
@@ -76,7 +78,7 @@ class InternalCustomerDirectoryController extends Controller
         }
 
         $email = mb_strtolower(trim((string) $request->query('email')));
-        $client = Client::query()->whereRaw('LOWER(email) = ?', [$email])->first();
+        $client = Client::query()->with('organization:id,deactivated_at')->whereRaw('LOWER(email) = ?', [$email])->first();
 
         $organization = null;
         if ($request->filled('organization_id')) {
@@ -96,8 +98,9 @@ class InternalCustomerDirectoryController extends Controller
                 'email' => $client->email,
                 'status' => $client->status ? 'active' : 'inactive',
                 'organization_id' => $client->organization_id,
+                'organization_active' => $client->organization ? $client->organization->isActive() : true,
             ] : null,
-            'organization' => $organization ? ['id' => $organization->id, 'name' => $organization->name] : null,
+            'organization' => $organization ? ['id' => $organization->id, 'name' => $organization->name, 'is_active' => $organization->isActive()] : null,
             'organization_accounts' => $accounts->map(fn (Client $c) => [
                 'client_id' => $c->id,
                 'email' => $c->email,

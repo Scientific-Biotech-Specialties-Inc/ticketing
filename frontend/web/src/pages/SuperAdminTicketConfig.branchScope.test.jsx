@@ -199,8 +199,9 @@ describe('Ticket Categories tab', () => {
     render(<SuperAdminTicketConfig />);
 
     const row = (await screen.findByText('Makati Network')).closest('tr');
-    fireEvent.click(within(row).getByRole('button', { name: 'Actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    // The row menu is a Radix dropdown: it opens on pointer down and its entries are menu items.
+    fireEvent.pointerDown(within(row).getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Activate' }));
 
     await waitFor(() => expect(ticketService.updateSuperAdminTicketCategory).toHaveBeenCalledWith(11, {
       name: 'Makati Network',

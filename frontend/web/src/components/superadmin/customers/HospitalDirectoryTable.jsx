@@ -69,6 +69,7 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [status, setStatus] = useState('active');
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), SEARCH_DEBOUNCE_MS);
@@ -77,13 +78,13 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [branchScope, debouncedSearch, pageSize]);
+  }, [branchScope, debouncedSearch, pageSize, status]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setFailed(false);
-    listDirectory({ search: debouncedSearch, branch_id: branchScope, page: currentPage, per_page: pageSize })
+    listDirectory({ search: debouncedSearch, branch_id: branchScope, status, page: currentPage, per_page: pageSize })
       .then(({ rows: data, meta }) => {
         if (cancelled) return;
         setRows(data);
@@ -101,7 +102,7 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
     return () => {
       cancelled = true;
     };
-  }, [branchScope, debouncedSearch, currentPage, pageSize, reloadKey, retryKey]);
+  }, [branchScope, debouncedSearch, status, currentPage, pageSize, reloadKey, retryKey]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -141,7 +142,18 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-muted-slate">
-            <span>Rows per page:</span>
+            <span>Status:</span>
+            <select
+              aria-label="Hospital status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-dark-slate focus:outline-none"
+            >
+              <option value="active">Active</option>
+              <option value="inactive">Deactivated</option>
+              <option value="all">All</option>
+            </select>
+            <span className="ml-2">Rows per page:</span>
             <select
               aria-label="Rows per page"
               value={pageSize}
@@ -176,7 +188,11 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
             <Building2 className="w-12 h-12 text-slate-300 mx-auto mb-4" />
             <h3 className="text-base font-semibold text-dark-slate">No Hospitals Found</h3>
             <p className="text-xs text-muted-slate max-w-md mx-auto mt-2">
-              {searchTerm.trim() ? 'No hospital or login email matches your search.' : 'No hospitals in this scope yet.'}
+              {searchTerm.trim()
+                ? 'No hospital or login email matches your search.'
+                : status === 'inactive'
+                  ? 'No deactivated hospitals in this scope.'
+                  : 'No hospitals in this scope yet.'}
             </p>
           </div>
         ) : (
@@ -199,7 +215,10 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
                   onClick={() => onOpen?.(row)}
                 >
                   <TableCell>
-                    <div className="font-semibold text-sm text-dark-slate">{row.name}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-dark-slate">{row.name}</span>
+                      {row.is_active === false && <Badge variant="medium-muted" size="sm">Deactivated</Badge>}
+                    </div>
                     <div className="text-xs text-muted-slate truncate max-w-[240px]" title={row.primary_email || ''}>
                       {row.primary_email || '—'}
                     </div>

@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Exceptions\CustomerServiceUnavailableException;
+use App\Exceptions\HospitalRuleException;
 use App\Support\ContractStatus;
+use App\Support\MachineSource;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -38,7 +40,7 @@ class CustomerDirectoryService
      *
      * @throws CustomerServiceUnavailableException
      */
-    public function directory(?string $search, ?string $branchId, int $page, int $perPage): array
+    public function directory(?string $search, ?string $branchId, int $page, int $perPage, string $status = 'active'): array
     {
         $ids = null;
         if ($branchId !== null && $branchId !== '' && $branchId !== 'all') {
@@ -58,7 +60,7 @@ class CustomerDirectoryService
             }
         }
 
-        $result = $this->directory->hospitalDirectory($search, $ids, $page, $perPage);
+        $result = $this->directory->hospitalDirectory($search, $ids, $page, $perPage, $status);
         $hospitals = $result['data'];
 
         foreach ($hospitals as $hospital) {
@@ -86,8 +88,112 @@ class CustomerDirectoryService
         }
 
         $row = $this->row($hospital, $this->itemStats((array) $hospital['client_ids']));
+        $usage = $this->usage($organizationId, array_map('intval', (array) $hospital['client_ids']));
 
-        return ['id' => $row['organization_id']] + $row;
+        return ['id' => $row['organization_id']] + $row + [
+            'is_cms' => $usage['is_cms'],
+            // Why the hospital cannot be deleted right now (empty when it can).
+            'delete_blockers' => $this->deleteBlockers($row['is_active'], $usage),
+        ];
+    }
+
+    /**
+     * Soft deletes (active=false) or restores a hospital. A hospital with CMS items or contracts
+     * is managed by the CMS and cannot be deactivated here; restoring is always allowed.
+     *
+     * @return array{organization_id:int, is_active:bool, deactivated_at:?string}
+     *
+     * @throws HospitalRuleException
+     * @throws CustomerServiceUnavailableException
+     */
+    public function setOrganizationStatus(int $organizationId, bool $active, int $actorId): array
+    {
+        $hospital = $this->hospital($organizationId);
+        if ($hospital === null) {
+            throw new HospitalRuleException(404, 'not_found', 'Hospital not found.');
+        }
+
+        $clientIds = array_map('intval', (array) $hospital['client_ids']);
+        if (!$active && $this->usage($organizationId, $clientIds)['is_cms']) {
+            throw new HospitalRuleException(409, 'cms_hospital', 'This hospital is managed by the CMS and cannot be deactivated here.');
+        }
+
+        $result = $this->directory->setOrganizationStatus($organizationId, $active);
+        if ($result === null) {
+            throw new HospitalRuleException(404, 'not_found', 'Hospital not found.');
+        }
+
+        $this->hospitalScope->forget($clientIds);
+        $this->audit($actorId, 'config_update', (string) $hospital['name'], ($active ? 'Reactivated' : 'Deactivated') . " hospital '{$hospital['name']}'");
+
+        return [
+            'organization_id' => $organizationId,
+            'is_active' => $result['is_active'],
+            'deactivated_at' => $result['deactivated_at'],
+        ];
+    }
+
+    /**
+     * Permanently deletes a hospital and its accounts. Allowed only for a deactivated, hand made
+     * hospital with nothing attached: no items besides seeded starter software, no contracts and no
+     * tickets. Removing an account cascades to its machines, so the item check is what keeps real
+     * items safe.
+     *
+     * @return array{deleted_accounts:int}
+     *
+     * @throws HospitalRuleException
+     * @throws CustomerServiceUnavailableException
+     */
+    public function deleteOrganization(int $organizationId, int $actorId): array
+    {
+        $hospital = $this->hospital($organizationId);
+        if ($hospital === null) {
+            throw new HospitalRuleException(404, 'not_found', 'Hospital not found.');
+        }
+
+        $clientIds = array_map('intval', (array) $hospital['client_ids']);
+        $usage = $this->usage($organizationId, $clientIds);
+        $blockers = $this->deleteBlockers((bool) ($hospital['is_active'] ?? true), $usage);
+        if ($blockers !== []) {
+            $first = $blockers[0];
+            throw new HospitalRuleException(409, $first['code'], $first['message'], ['delete_blockers' => $blockers]);
+        }
+
+        $result = $this->directory->deleteOrganization($organizationId);
+        if ($result['status'] === 'not_found') {
+            throw new HospitalRuleException(404, 'not_found', 'Hospital not found.');
+        }
+        if ($result['status'] !== 'deleted') {
+            throw new HospitalRuleException(409, $result['status'], $result['status'] === 'hospital_active'
+                ? 'Deactivate the hospital before deleting it.'
+                : 'The hospital still has records that point at its accounts.');
+        }
+
+        // Unsent ticket drafts of the removed accounts have no owner left.
+        if ($clientIds !== []) {
+            DB::table('ticket_drafts')->whereIn('client_id', $clientIds)->delete();
+        }
+        $this->hospitalScope->forget($clientIds);
+        try {
+            Cache::forget(self::MEMBERS_CACHE_PREFIX . $organizationId);
+        } catch (\Throwable $ignored) {
+        }
+
+        $this->audit($actorId, 'config_delete', (string) $hospital['name'], "Deleted hospital '{$hospital['name']}' and {$result['deleted_accounts']} account(s)");
+
+        return ['deleted_accounts' => $result['deleted_accounts']];
+    }
+
+    /**
+     * True when the hospital exists and is not deactivated. Unknown hospitals answer false.
+     *
+     * @throws CustomerServiceUnavailableException
+     */
+    public function isHospitalActive(int $organizationId): bool
+    {
+        $hospital = $this->hospital($organizationId);
+
+        return $hospital !== null && (bool) ($hospital['is_active'] ?? true);
     }
 
     /**
@@ -283,6 +389,80 @@ class CustomerDirectoryService
 
     // ── internals ────────────────────────────────────────────────────────────
 
+    /**
+     * What is attached to a hospital: CMS ownership and the item, contract and ticket counts that
+     * decide whether it may be deleted. Seeded starter software is not an item here.
+     *
+     * @param  array<int, int>  $clientIds
+     * @return array{is_cms:bool, items:int, contracts:int, tickets:int}
+     */
+    private function usage(int $organizationId, array $clientIds): array
+    {
+        $ids = $clientIds ?: [0];
+
+        $machineIds = DB::table('machines')->whereIn('client_ID', $ids)->pluck('machine_ID')->all();
+        $coveringIds = DB::table('machines')->whereIn('client_ID', $ids)->whereNotNull('contract_id')
+            ->distinct()->pluck('contract_id')->all();
+        $contracts = DB::table('contracts')
+            ->where(fn ($q) => $q->where('organization_id', $organizationId)->orWhereIn('id', $coveringIds ?: [0]));
+
+        $cmsItems = DB::table('machines')->whereIn('client_ID', $ids)->where('source', MachineSource::CMS)->exists();
+        $cmsContracts = (clone $contracts)->where('source', \App\Models\Contract::SOURCE_CMS)->exists();
+
+        return [
+            'is_cms' => $cmsItems || $cmsContracts,
+            'items' => DB::table('machines')->whereIn('client_ID', $ids)->where('source', '<>', MachineSource::SEED)->count(),
+            'contracts' => (clone $contracts)->count(),
+            'tickets' => DB::table('tickets')
+                ->where(fn ($q) => $q->whereIn('created_by', $ids)->orWhereIn('machine_ID', $machineIds ?: [0]))
+                ->count(),
+        ];
+    }
+
+    /**
+     * Reasons a hospital cannot be deleted, most important first.
+     *
+     * @return array<int, array{code:string, message:string}>
+     */
+    private function deleteBlockers(bool $isActive, array $usage): array
+    {
+        $blockers = [];
+        if ($usage['is_cms']) {
+            $blockers[] = ['code' => 'cms_hospital', 'message' => 'This hospital is managed by the CMS and cannot be deleted here.'];
+        }
+        if ($isActive) {
+            $blockers[] = ['code' => 'hospital_active', 'message' => 'Deactivate the hospital before deleting it.'];
+        }
+        if ($usage['tickets'] > 0) {
+            $blockers[] = ['code' => 'hospital_has_tickets', 'message' => "Has {$usage['tickets']} ticket(s), so it can only be deactivated."];
+        }
+        if ($usage['items'] > 0) {
+            $blockers[] = ['code' => 'hospital_has_items', 'message' => "Has {$usage['items']} item(s). Delete or move them first."];
+        }
+        if ($usage['contracts'] > 0) {
+            $blockers[] = ['code' => 'hospital_has_contracts', 'message' => "Has {$usage['contracts']} contract(s). Delete them first."];
+        }
+
+        return $blockers;
+    }
+
+    /** A Super Admin History entry for a hospital change. */
+    private function audit(int $actorId, string $actionType, string $target, string $text): void
+    {
+        try {
+            DB::table('ticket_audit_logs')->insert([
+                'ticket_ID' => null,
+                'action_type' => $actionType,
+                'action_by_ID' => $actorId,
+                'actor_type' => 'superadmin',
+                'details' => json_encode(['module' => 'Customers', 'target' => $target, 'text' => $text]),
+                'created_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Hospital audit entry failed', ['target' => $target, 'error' => $e->getMessage()]);
+        }
+    }
+
     /** The machines that count as hospital items (seeded starter software excluded), contracts left joined. */
     private function itemQuery()
     {
@@ -411,6 +591,8 @@ class CustomerDirectoryService
             'user_count' => (int) ($hospital['user_count'] ?? count((array) $hospital['client_ids'])),
             'equipment_count' => array_sum($counts),
             'health' => ['worst' => ContractStatus::worst($counts), 'counts' => $counts],
+            'is_active' => (bool) ($hospital['is_active'] ?? true),
+            'deactivated_at' => $hospital['deactivated_at'] ?? null,
         ];
     }
 

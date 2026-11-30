@@ -37,6 +37,7 @@ trait CreatesCustomerTables
         }
 
         $this->hospitalsMigration()->up();
+        (require base_path('database/migrations/2026_11_30_000001_add_deactivated_at_to_customer_organizations_table.php'))->up();
     }
 
     protected function hospitalsMigration(): object

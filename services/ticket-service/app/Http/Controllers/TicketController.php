@@ -364,7 +364,7 @@ class TicketController extends Controller
     }
 
     /**
-     * Discard an open, unassigned ticket.
+     * Cancel a ticket. Customer Service and admins must send a reason.
      */
     public function destroy(Request $request, int $ticketId)
     {
@@ -373,7 +373,11 @@ class TicketController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
-        $result = $this->ticketService->destroyTicket($ticketId, $user);
+        $validated = $request->validate([
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        $result = $this->ticketService->destroyTicket($ticketId, $user, $validated['reason'] ?? null);
         return response()->json($result['data'], $result['status']);
     }
 

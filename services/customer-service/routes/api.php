@@ -30,6 +30,8 @@ Route::middleware('internal.secret')->prefix('/internal')->group(function () {
     Route::patch('/customers/{id}/status', [InternalHospitalController::class, 'status'])->whereNumber('id');
     Route::post('/organizations/for-clients', [InternalHospitalController::class, 'forClients']);
     Route::post('/organizations/directory', [InternalHospitalController::class, 'directory']);
+    Route::patch('/organizations/{id}/status', [InternalHospitalController::class, 'organizationStatus'])->whereNumber('id');
+    Route::delete('/organizations/{id}', [InternalHospitalController::class, 'destroyOrganization'])->whereNumber('id');
 });
 
 Route::get('/encryption-key', [AuthController::class, 'getEncryptionKey']);

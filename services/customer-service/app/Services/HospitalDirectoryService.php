@@ -66,19 +66,33 @@ class HospitalDirectoryService
         return $rows;
     }
 
+    public const STATUS_ACTIVE = 'active';
+    public const STATUS_INACTIVE = 'inactive';
+    public const STATUS_ALL = 'all';
+
     /**
      * One page of hospitals sorted by name. search matches the hospital name or any account email.
      * ids, when given (even empty), limits the result to those hospitals.
      *
+     * status narrows by soft delete state. Without it, a lookup by ids returns every state (callers
+     * asking for a known hospital must still find a deactivated one) and a listing returns active only.
+     *
      * @param  array<int, int>|null  $ids
      * @return array{data:array<int, array>, meta:array{total:int, page:int, per_page:int, last_page:int}}
      */
-    public function directory(?string $search, ?array $ids, int $page, int $perPage): array
+    public function directory(?string $search, ?array $ids, int $page, int $perPage, ?string $status = null): array
     {
         $query = CustomerOrganization::query();
 
         if ($ids !== null) {
             $query->whereIn('id', array_values(array_unique(array_map('intval', $ids))) ?: [0]);
+        }
+
+        $status ??= $ids !== null ? self::STATUS_ALL : self::STATUS_ACTIVE;
+        if ($status === self::STATUS_ACTIVE) {
+            $query->whereNull('deactivated_at');
+        } elseif ($status === self::STATUS_INACTIVE) {
+            $query->whereNotNull('deactivated_at');
         }
 
         $search = trim((string) $search);
@@ -99,7 +113,7 @@ class HospitalDirectoryService
 
         $organizations = $query->orderBy('name')->orderBy('id')
             ->forPage($page, $perPage)
-            ->get(['id', 'name']);
+            ->get(['id', 'name', 'deactivated_at']);
 
         $accounts = $organizations->isEmpty()
             ? collect()
@@ -121,10 +135,83 @@ class HospitalDirectoryService
                     'primary_email' => $this->primaryEmail($members),
                     'user_count' => $members->count(),
                     'client_ids' => $members->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
+                    'is_active' => $o->isActive(),
+                    'deactivated_at' => $o->deactivated_at?->toIso8601String(),
                 ];
             })->values()->all(),
             'meta' => ['total' => $total, 'page' => $page, 'per_page' => $perPage, 'last_page' => $lastPage],
         ];
+    }
+
+    /**
+     * Soft deletes (active=false) or restores a hospital. Its accounts are not touched.
+     *
+     * @return array{id:int, is_active:bool, deactivated_at:?string}|null  null when the hospital does not exist
+     */
+    public function setOrganizationStatus(int $organizationId, bool $active): ?array
+    {
+        $organization = CustomerOrganization::query()->find($organizationId);
+        if (!$organization) {
+            return null;
+        }
+
+        if ($active !== $organization->isActive()) {
+            $organization->forceFill(['deactivated_at' => $active ? null : now()])->save();
+
+            Log::info('Hospital status changed', ['organization_id' => $organization->id, 'active' => $active]);
+        }
+
+        return [
+            'id' => (int) $organization->id,
+            'is_active' => $organization->isActive(),
+            'deactivated_at' => $organization->deactivated_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * Permanently removes a deactivated hospital and every one of its accounts.
+     *
+     * The caller (ticket-service) must first confirm the accounts have no tickets, items or
+     * contracts: removing an account also removes the rows that cascade from it there. A hospital
+     * that is still active is refused, so it can never be removed in one careless step, and a
+     * database refusal (a row still pointing at an account) leaves everything in place.
+     *
+     * @return array{status:string, deleted_accounts?:int}  status: deleted, not_found, active, in_use
+     */
+    public function deleteOrganization(int $organizationId): array
+    {
+        $organization = CustomerOrganization::query()->find($organizationId);
+        if (!$organization) {
+            return ['status' => 'not_found'];
+        }
+        if ($organization->isActive()) {
+            return ['status' => 'active'];
+        }
+
+        try {
+            $deleted = DB::transaction(function () use ($organization) {
+                $clients = Client::query()->where('organization_id', $organization->id)->lockForUpdate()->get();
+
+                foreach ($clients as $client) {
+                    $client->tokens()->delete();
+                    RefreshToken::where('client_id', $client->id)->delete();
+                    DB::table('clients_credentials')->where('client_id', $client->id)->delete();
+                    $client->delete();
+                }
+
+                $organization->delete();
+
+                return $clients->count();
+            });
+        } catch (\Illuminate\Database\QueryException $e) {
+            Log::warning('Hospital delete refused by the database', ['organization_id' => $organizationId, 'error' => $e->getMessage()]);
+
+            return ['status' => 'in_use'];
+        }
+
+        Log::info('Hospital deleted', ['organization_id' => $organizationId, 'deleted_accounts' => $deleted]);
+
+        return ['status' => 'deleted', 'deleted_accounts' => $deleted];
     }
 
     /**

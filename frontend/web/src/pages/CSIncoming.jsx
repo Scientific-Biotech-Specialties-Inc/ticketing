@@ -30,6 +30,7 @@ import {
   updateTicket,
   getCSFilterOptions,
   closeTicket,
+  cancelTicket,
   CS_TICKET_REFRESH_EVENT,
 } from '@/services/ticketService';
 import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
@@ -726,6 +727,16 @@ export default function CSIncoming() {
     setTimeout(() => setCloseNotice(''), 5000);
   };
 
+  const handleCancelTicket = async (ticket, reason) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+    await cancelTicket(ticketId, reason);
+    setTickets((prev) => prev.filter((t) => (t.ticket_ID || t.id) !== (ticket.ticket_ID || ticket.id)));
+    loadLiveData({ forceRefresh: true, source: 'poll' });
+    setModal(null);
+    setCloseNotice(`Ticket ${ticket.ticket_number || ticket.id} was cancelled.`);
+    setTimeout(() => setCloseNotice(''), 5000);
+  };
+
   return (
     <div className="space-y-6 w-full min-w-0 max-w-full">
       {closeNotice && (
@@ -1115,6 +1126,7 @@ export default function CSIncoming() {
           onClose={() => setModal(null)}
           onSave={handleSave}
           onCloseTicket={handleCloseWithoutAssigning}
+          onCancelTicket={handleCancelTicket}
           onEscalated={(escalatedTicket, meta) => {
             const targetId = escalatedTicket.ticket_ID || Number(String(escalatedTicket.id || '').replace(/\D/g, ''));
             setTickets((prev) =>

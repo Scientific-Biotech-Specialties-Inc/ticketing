@@ -13,6 +13,8 @@ const api = {
   getOrganizationUsers: vi.fn(),
   setAccountStatus: vi.fn(),
   deleteContract: vi.fn(),
+  setOrganizationStatus: vi.fn(),
+  deleteOrganization: vi.fn(),
 };
 vi.mock('@/services/superadminCustomerService', () => ({
   listDirectory: (...a) => api.listDirectory(...a),
@@ -22,6 +24,8 @@ vi.mock('@/services/superadminCustomerService', () => ({
   getOrganizationUsers: (...a) => api.getOrganizationUsers(...a),
   setAccountStatus: (...a) => api.setAccountStatus(...a),
   deleteContract: (...a) => api.deleteContract(...a),
+  setOrganizationStatus: (...a) => api.setOrganizationStatus(...a),
+  deleteOrganization: (...a) => api.deleteOrganization(...a),
   createContract: vi.fn(),
   updateContract: vi.fn(),
   setContractItems: vi.fn(),
@@ -146,6 +150,104 @@ describe('CustomerDetailModal', () => {
     expect(field).toHaveValue("St. Luke's Medical Center");
     expect(field).toHaveAttribute('readonly');
     expect(screen.queryByRole('combobox', { name: 'Customer Name' })).not.toBeInTheDocument();
+  });
+});
+
+describe('CustomerDetailModal hospital actions', () => {
+  const lastButton = (name) => {
+    const buttons = screen.getAllByRole('button', { name });
+    return buttons[buttons.length - 1];
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.getOrganizationEquipment.mockResolvedValue({ data: [], directoryAvailable: true });
+    api.getOrganizationContracts.mockResolvedValue([]);
+    api.getOrganizationUsers.mockResolvedValue([]);
+    api.setOrganizationStatus.mockResolvedValue({ organization_id: 7, is_active: false });
+    api.deleteOrganization.mockResolvedValue({ deleted_accounts: 3 });
+  });
+
+  it('deactivates an active hand made hospital after confirmation', async () => {
+    api.getOrganization.mockResolvedValue({ ...ROW, is_active: true, is_cms: false, delete_blockers: [{ code: 'hospital_active', message: 'Deactivate first.' }] });
+    const onChanged = vi.fn();
+    render(<CustomerDetailModal organization={ROW} open onClose={() => {}} onChanged={onChanged} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Deactivate/ }));
+    expect(await screen.findByText(/will be hidden from hospital pickers/)).toBeInTheDocument();
+    fireEvent.click(lastButton('Deactivate'));
+
+    await waitFor(() => expect(api.setOrganizationStatus).toHaveBeenCalledWith(7, false));
+    expect(onChanged).toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Delete/ })).not.toBeInTheDocument();
+  });
+
+  it('offers no deactivate or delete for a CMS hospital', async () => {
+    api.getOrganization.mockResolvedValue({ ...ROW, is_active: true, is_cms: true, delete_blockers: [] });
+    render(<CustomerDetailModal organization={ROW} open onClose={() => {}} />);
+
+    expect(await screen.findByText('Managed by CMS')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Deactivate/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Delete$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create User/ })).toBeInTheDocument();
+  });
+
+  it('a deactivated hospital with tickets can be reactivated but not deleted, and says why', async () => {
+    api.getOrganization.mockResolvedValue({
+      ...ROW, is_active: false, is_cms: false,
+      delete_blockers: [{ code: 'hospital_has_tickets', message: 'Has 4 ticket(s), so it can only be deactivated.' }],
+    });
+    render(<CustomerDetailModal organization={ROW} open onClose={() => {}} />);
+
+    expect(await screen.findByText(/Can't be deleted: Has 4 ticket\(s\)/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Delete$/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Create User/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Reactivate/ }));
+    fireEvent.click(lastButton('Reactivate'));
+    await waitFor(() => expect(api.setOrganizationStatus).toHaveBeenCalledWith(7, true));
+  });
+
+  it('deletes a deactivated hospital with nothing attached and closes', async () => {
+    api.getOrganization.mockResolvedValue({ ...ROW, is_active: false, is_cms: false, delete_blockers: [] });
+    const onClose = vi.fn();
+    const onChanged = vi.fn();
+    render(<CustomerDetailModal organization={ROW} open onClose={onClose} onChanged={onChanged} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Delete$/ }));
+    expect(await screen.findByText("St. Luke's Medical Center and its 3 logins will be deleted. This cannot be undone.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Hospital' }));
+
+    await waitFor(() => expect(api.deleteOrganization).toHaveBeenCalledWith(7));
+    expect(onClose).toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('shows the server message when an action is refused', async () => {
+    api.getOrganization.mockResolvedValue({ ...ROW, is_active: true, is_cms: false, delete_blockers: [] });
+    api.setOrganizationStatus.mockRejectedValueOnce({ response: { data: { message: 'This hospital is managed by the CMS and cannot be deactivated here.' } } });
+    render(<CustomerDetailModal organization={ROW} open onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Deactivate/ }));
+    fireEvent.click(lastButton('Deactivate'));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('This hospital is managed by the CMS and cannot be deactivated here.', 'UPDATE FAILED'));
+  });
+});
+
+describe('HospitalDirectoryTable status filter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.listDirectory.mockResolvedValue({ rows: [{ ...ROW, is_active: false }], meta: { total: 1, page: 1, per_page: 10 } });
+  });
+
+  it('asks for active hospitals by default, can switch to deactivated, and badges them', async () => {
+    render(<HospitalDirectoryTable branchScope="" />);
+    expect(await screen.findByText('Deactivated')).toBeInTheDocument();
+    expect(api.listDirectory).toHaveBeenCalledWith(expect.objectContaining({ status: 'active' }));
+
+    fireEvent.change(screen.getByLabelText('Hospital status'), { target: { value: 'inactive' } });
+    await waitFor(() => expect(api.listDirectory).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'inactive', page: 1 })));
   });
 });
 

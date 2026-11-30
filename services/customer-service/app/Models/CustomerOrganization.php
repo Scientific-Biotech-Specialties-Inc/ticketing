@@ -18,9 +18,22 @@ class CustomerOrganization extends Model
 
     protected $fillable = ['name', 'normalized_name'];
 
+    protected $casts = ['deactivated_at' => 'datetime'];
+
     public function clients(): HasMany
     {
         return $this->hasMany(Client::class, 'organization_id');
+    }
+
+    /** Active hospitals have no deactivated_at; a deactivated one is a soft deleted hospital. */
+    public function isActive(): bool
+    {
+        return $this->deactivated_at === null;
+    }
+
+    public function scopeActive($query)
+    {
+        return $query->whereNull('deactivated_at');
     }
 
     /** The hospital whose normalized name matches, or null. */

@@ -159,6 +159,30 @@ class SuperAdminCustomerTest extends TestCase
         Http::assertNotSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/api/customers/provision'));
     }
 
+    public function test_a_deactivated_hospital_takes_no_new_account_or_item(): void
+    {
+        $this->lookup['organization'] = ['id' => 7, 'name' => 'Makati Med', 'is_active' => false];
+
+        $this->asSuper()->postJson('/api/superadmin/customers', $this->body(['organization_id' => 7, 'organization_name' => null]))
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'hospital_inactive');
+
+        $this->assertDatabaseMissing('machines', ['serial_number' => "SAC-SN-{$this->uid}"]);
+        Http::assertNotSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/api/customers/provision'));
+    }
+
+    public function test_attaching_through_an_account_of_a_deactivated_hospital_is_refused(): void
+    {
+        $this->lookup['email_match'] = ['client_id' => $this->existing->id, 'client_name' => 'Existing', 'email' => $this->existing->email,
+            'status' => 'active', 'organization_id' => 7, 'organization_active' => false];
+
+        $this->asSuper()->postJson('/api/superadmin/customers', $this->body([
+            'email' => $this->existing->email, 'mode' => 'attach', 'attach_client_id' => $this->existing->id,
+        ]))->assertStatus(409)->assertJsonPath('code', 'hospital_inactive');
+
+        $this->assertDatabaseMissing('machines', ['serial_number' => "SAC-SN-{$this->uid}"]);
+    }
+
     public function test_attach_to_a_different_account_is_a_mismatch(): void
     {
         $this->lookup['email_match'] = ['client_id' => $this->existing->id, 'client_name' => 'Existing', 'email' => $this->existing->email, 'status' => 'active', 'organization_id' => 7];

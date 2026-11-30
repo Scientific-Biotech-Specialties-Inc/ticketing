@@ -10,7 +10,17 @@ export function ticketStatusLabel(ticket, fallback = '') {
   if (custom && custom.name) {
     return { text: custom.name, color: custom.color_code || null, isCustom: true };
   }
-  return { text: ticket?.status || fallback, color: null, isCustom: false };
+  return { text: displayStatusName(ticket?.status || fallback), color: null, isCustom: false };
+}
+
+/**
+ * The status name shown on screen. The database still stores the cancelled status as
+ * "Discarded" (reports and filters match on it), but every screen and the Transition Matrix
+ * call it "Cancelled".
+ */
+export function displayStatusName(status) {
+  if (status === 'Discarded' || status === 'Discarded by Customer') return 'Cancelled';
+  return status;
 }
 
 /** Inline badge colors for a custom status: tinted background, colored text and border. */

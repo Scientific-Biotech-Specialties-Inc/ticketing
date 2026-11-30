@@ -847,6 +847,10 @@ class TicketStateMachine
                 $updateFields['ticket_status_ID'] = self::STATUS_ID_DISCARDED;
                 $updateFields['in_progress_owner'] = null;
                 $auditAction = 'cancel';
+                // Why it was cancelled (Duplicate, Spam, ...); the timeline shows it.
+                if (!empty($context['reason'])) {
+                    $auditDetails['reason'] = $context['reason'];
+                }
                 break;
 
             case self::STATE_ESCALATED:

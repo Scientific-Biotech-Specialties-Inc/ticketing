@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { UserPlus } from 'lucide-react';
+import { UserPlus, Archive, ArchiveRestore, Trash2, Lock } from 'lucide-react';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { getOrganization } from '@/services/superadminCustomerService';
+import { useToast } from '@/context/ToastContext';
+import { getOrganization, setOrganizationStatus, deleteOrganization } from '@/services/superadminCustomerService';
 import { BranchCell } from './HospitalDirectoryTable';
 import EquipmentTab from './EquipmentTab';
 import ContractsTab from './ContractsTab';
@@ -17,18 +20,50 @@ const TABS = [
   { id: 'users', label: 'Emails / Users' },
 ];
 
+/** Confirmation copy for each hospital action. */
+export function hospitalActionCopy(action, name, userCount = 0) {
+  if (action === 'deactivate') {
+    return {
+      title: 'Deactivate this hospital?',
+      description: `${name} will be hidden from hospital pickers and no new items, logins or contracts can be added. Its logins, items, tickets and reports stay as they are, and you can reactivate it at any time.`,
+      confirmLabel: 'Deactivate',
+      variant: 'warning',
+    };
+  }
+  if (action === 'reactivate') {
+    return {
+      title: 'Reactivate this hospital?',
+      description: `${name} will appear in hospital pickers again and can take new items, logins and contracts.`,
+      confirmLabel: 'Reactivate',
+      variant: 'primary',
+    };
+  }
+  return {
+    title: 'Delete this hospital permanently?',
+    description: `${name} and its ${userCount} login${userCount === 1 ? '' : 's'} will be deleted. This cannot be undone.`,
+    confirmLabel: 'Delete Hospital',
+    variant: 'destructive',
+  };
+}
+
 /**
- * Centered modal for one hospital: header (name, branch, + Create User) and the Equipment,
- * Contracts and Emails / Users tabs. The header and tab bar stay fixed while the tab body
- * scrolls. Any change reloads the modal and tells the directory.
+ * Centered modal for one hospital: header (name, branch, + Create User, hospital actions) and the
+ * Equipment, Contracts and Emails / Users tabs. The header and tab bar stay fixed while the tab
+ * body scrolls. Any change reloads the modal and tells the directory.
+ *
+ * Hospital actions: an active hand made hospital can be deactivated (soft delete); a deactivated
+ * one can be reactivated, or deleted when nothing is attached. CMS hospitals offer neither.
  */
 export default function CustomerDetailModal({ organization, open, onClose, onChanged, branches = [], defaultBranchSlug = '' }) {
+  const toast = useToast();
   const organizationId = organization?.organization_id;
   const [header, setHeader] = useState(organization);
   const [headerLoading, setHeaderLoading] = useState(false);
   const [tab, setTab] = useState('equipment');
   const [reloadKey, setReloadKey] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [acting, setActing] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -62,6 +97,40 @@ export default function CustomerDetailModal({ organization, open, onClose, onCha
   };
 
   const name = header?.name || organization?.name || '';
+  const isActive = header?.is_active !== false;
+  // Only the drawer's own header call carries is_cms and delete_blockers; the directory row does not.
+  const actionsReady = Array.isArray(header?.delete_blockers);
+  const isCms = header?.is_cms === true;
+  const deleteBlocker = (header?.delete_blockers || []).find((b) => b.code !== 'hospital_active');
+
+  const runAction = async () => {
+    if (!pendingAction || !organizationId) return;
+    setActing(true);
+    try {
+      if (pendingAction === 'delete') {
+        await deleteOrganization(organizationId);
+        toast.success(`${name} was deleted.`, 'HOSPITAL DELETED');
+        setPendingAction(null);
+        onChanged?.();
+        onClose?.();
+        return;
+      }
+      const activate = pendingAction === 'reactivate';
+      await setOrganizationStatus(organizationId, activate);
+      toast.success(
+        activate ? `${name} is active again.` : `${name} was deactivated.`,
+        activate ? 'REACTIVATED' : 'DEACTIVATED'
+      );
+      setPendingAction(null);
+      changed();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Could not update the hospital. Please try again.', 'UPDATE FAILED');
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const copy = pendingAction ? hospitalActionCopy(pendingAction, name, header?.user_count || 0) : null;
 
   return (
     <>
@@ -70,7 +139,13 @@ export default function CustomerDetailModal({ organization, open, onClose, onCha
           <DialogHeader className="space-y-0 gap-2 text-left border-b border-slate-100 px-6 py-4 pr-16">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 space-y-2">
-                <DialogTitle>{name || <Skeleton className="h-6 w-48" />}</DialogTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogTitle>{name || <Skeleton className="h-6 w-48" />}</DialogTitle>
+                  {!isActive && <Badge variant="medium-muted" size="sm">Deactivated</Badge>}
+                  {isCms && (
+                    <span className="flex items-center gap-2 text-xs text-muted-slate"><Lock className="w-4 h-4" />Managed by CMS</span>
+                  )}
+                </div>
                 <DialogDescription asChild>
                   <div className="flex flex-wrap items-center gap-2">
                     {headerLoading && !header?.branch ? (
@@ -81,11 +156,51 @@ export default function CustomerDetailModal({ organization, open, onClose, onCha
                   </div>
                 </DialogDescription>
               </div>
-              <Button size="sm" onClick={() => setCreateOpen(true)} className="h-8 px-4 gap-2 text-xs" disabled={!organizationId}>
-                <UserPlus className="w-4 h-4" />
-                Create User
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {actionsReady && !isCms && isActive && (
+                  <Button variant="outline" size="sm" onClick={() => setPendingAction('deactivate')} className="h-8 px-4 gap-2 text-xs">
+                    <Archive className="w-4 h-4" />
+                    Deactivate
+                  </Button>
+                )}
+                {actionsReady && !isActive && (
+                  <>
+                    <Button variant="outline" size="sm" onClick={() => setPendingAction('reactivate')} className="h-8 px-4 gap-2 text-xs">
+                      <ArchiveRestore className="w-4 h-4" />
+                      Reactivate
+                    </Button>
+                    {!isCms && (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => setPendingAction('delete')}
+                        disabled={!!deleteBlocker}
+                        title={deleteBlocker?.message || 'Delete this hospital permanently'}
+                        className="h-8 px-4 gap-2 text-xs"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        Delete
+                      </Button>
+                    )}
+                  </>
+                )}
+                {isActive && (
+                  <Button size="sm" onClick={() => setCreateOpen(true)} className="h-8 px-4 gap-2 text-xs" disabled={!organizationId}>
+                    <UserPlus className="w-4 h-4" />
+                    Create User
+                  </Button>
+                )}
+              </div>
             </div>
+
+            {actionsReady && !isActive && (
+              <p className="flex items-center gap-2 text-xs text-muted-slate" role="note">
+                <Lock className="w-4 h-4 shrink-0" />
+                {deleteBlocker
+                  ? `Deactivated: no new items, logins or contracts. Can't be deleted: ${deleteBlocker.message}`
+                  : 'Deactivated: no new items, logins or contracts. Nothing is attached, so it can be deleted.'}
+              </p>
+            )}
 
             <div role="tablist" aria-label="Hospital sections" className="flex gap-4 border-b border-slate-100 -mb-4 pt-2">
               {TABS.map((t) => (
@@ -122,6 +237,18 @@ export default function CustomerDetailModal({ organization, open, onClose, onCha
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmationModal
+        isOpen={!!pendingAction}
+        onClose={() => !acting && setPendingAction(null)}
+        onConfirm={runAction}
+        title={copy?.title || ''}
+        description={copy?.description || ''}
+        confirmLabel={copy?.confirmLabel || 'Confirm'}
+        cancelLabel="Cancel"
+        variant={copy?.variant || 'primary'}
+        loading={acting}
+      />
 
       <CreateUserModal
         isOpen={createOpen}

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import * as ticketService from '@/services/ticketService';
 import CSIncoming from './CSIncoming';
+import { chooseMoreAction } from '@/components/assignModalTestUtils';
 
 /**
  * Spec 0037 (AC-14 to AC-16): the Incoming queue asks the server for one filtered page,
@@ -174,8 +175,8 @@ describe('CSIncoming server driven queue (spec 0037)', () => {
 
     fireEvent.click(await screen.findByText('Stalled MRI repair'));
 
-    const escalateBtn = await screen.findByRole('button', { name: 'Escalate' });
-    fireEvent.click(escalateBtn);
+    await screen.findByTestId('assign-more-actions');
+    await chooseMoreAction('assign-escalate');
 
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {

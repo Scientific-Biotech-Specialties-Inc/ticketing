@@ -116,6 +116,10 @@ class TicketConfigurationController extends Controller
             'autoCloseWindowDays' => 2,
             // Locks a ticket's chat thread (read-only, Archive tab) once the ticket is Closed.
             'archiveOnClosureEnabled' => true,
+            // Caps how many reassignment requests one employee may submit for the same ticket.
+            // Disabled means unlimited requests.
+            'reassignmentLimitEnabled' => false,
+            'maxReassignmentRequests' => 3,
         ],
         'file_limits' => [
             'maxFileSizeMB' => 15,
@@ -825,6 +829,8 @@ class TicketConfigurationController extends Controller
                     ],
                     'autoCloseEnabled' => 'sometimes|boolean',
                     'archiveOnClosureEnabled' => 'sometimes|boolean',
+                    'reassignmentLimitEnabled' => 'sometimes|boolean',
+                    'maxReassignmentRequests' => 'sometimes|required|integer|min:1|max:100',
                     'autoCloseWindowDays' => [
                         'sometimes',
                         'required',
@@ -849,6 +855,10 @@ class TicketConfigurationController extends Controller
                     'reopenEnabled.boolean' => 'The reopen enabled setting must be true or false.',
                     'autoCloseEnabled.boolean' => 'The auto-close enabled setting must be true or false.',
                     'archiveOnClosureEnabled.boolean' => 'The message archival setting must be true or false.',
+                    'reassignmentLimitEnabled.boolean' => 'The reassignment limit setting must be true or false.',
+                    'maxReassignmentRequests.integer' => 'The reassignment request limit must be a whole number.',
+                    'maxReassignmentRequests.min' => 'The reassignment request limit must be at least 1.',
+                    'maxReassignmentRequests.max' => 'The reassignment request limit cannot exceed 100.',
                 ]);
 
                 if ($validator->fails()) {
@@ -883,12 +893,22 @@ class TicketConfigurationController extends Controller
                     ? (bool) $validated['archiveOnClosureEnabled']
                     : (bool) ($current['archiveOnClosureEnabled'] ?? true);
 
+                $reassignmentLimitEnabled = array_key_exists('reassignmentLimitEnabled', $validated)
+                    ? (bool) $validated['reassignmentLimitEnabled']
+                    : (bool) ($current['reassignmentLimitEnabled'] ?? false);
+
+                $maxReassignmentRequests = array_key_exists('maxReassignmentRequests', $validated)
+                    ? (int) $validated['maxReassignmentRequests']
+                    : (int) ($current['maxReassignmentRequests'] ?? 3);
+
                 $value = [
                     'reopenEnabled' => $reopenEnabled,
                     'reopenWindowDays' => $reopenWindowDays,
                     'autoCloseEnabled' => $autoCloseEnabled,
                     'autoCloseWindowDays' => $autoCloseWindowDays,
                     'archiveOnClosureEnabled' => $archiveOnClosureEnabled,
+                    'reassignmentLimitEnabled' => $reassignmentLimitEnabled,
+                    'maxReassignmentRequests' => max(1, $maxReassignmentRequests),
                 ];
 
                 $record = TicketConfiguration::setByKey('windows', $value);
@@ -900,7 +920,10 @@ class TicketConfigurationController extends Controller
                 $reopenText = $reopenEnabled ? "Enabled ({$reopenWindowDays} days)" : "Disabled";
                 $autoCloseText = $autoCloseEnabled ? "Enabled ({$autoCloseWindowDays} days)" : "Disabled";
                 $archiveText = $archiveOnClosureEnabled ? 'Enabled' : 'Disabled';
-                $auditText = "Updated ticket lifecycle windows: Customer Reopen is {$reopenText}, Auto-Close is {$autoCloseText}, Message Archival on Closure is {$archiveText}. Changes apply only to subsequent lifecycle actions.";
+                $reassignText = $reassignmentLimitEnabled
+                    ? "Limited ({$value['maxReassignmentRequests']} per employee per ticket)"
+                    : 'Unlimited';
+                $auditText = "Updated ticket lifecycle windows: Customer Reopen is {$reopenText}, Auto-Close is {$autoCloseText}, Message Archival on Closure is {$archiveText}, Reassignment Requests are {$reassignText}. Changes apply only to subsequent lifecycle actions.";
 
                 $this->logAudit(
                     $request,

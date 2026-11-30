@@ -44,6 +44,12 @@ class EmployeeReassignmentService
             return $blocked;
         }
 
+        // Super Admin can cap how many times one employee asks to be taken off the same ticket.
+        $limitBlocked = app(ReassignmentRequestLimit::class)->blockedResponse($ticketId, $empId);
+        if ($limitBlocked !== null) {
+            return $limitBlocked;
+        }
+
         DB::transaction(function () use ($ticketId, $empId, $reason) {
             DB::table('reassignment_requests')
                 ->where('ticket_id', $ticketId)

@@ -46,6 +46,9 @@ class ContractService
         $machineIds = array_values(array_unique(array_map('intval', (array) ($input['machine_ids'] ?? []))));
         // Also confirms the hospital exists.
         $this->assertItemsInHospital($organizationId, $machineIds);
+        if ($this->directory && !$this->directory->isHospitalActive($organizationId)) {
+            throw new ContractRuleException(409, 'hospital_inactive', 'This hospital is deactivated. Reactivate it before adding contracts.');
+        }
 
         try {
             $contractId = DB::transaction(function () use ($input, $code, $organizationId, $machineIds) {

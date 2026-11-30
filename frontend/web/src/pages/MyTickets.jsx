@@ -641,7 +641,7 @@ export default function MyTickets({ mode = 'all' }) {
       localStorage.setItem('customer_created_tickets', JSON.stringify(updatedList));
       setTickets(updatedList);
       setSelectedTicket(null);
-      showSuccess('Ticket discarded', 'Ticket discarded successfully.');
+      showSuccess('Ticket cancelled', 'Ticket cancelled successfully.');
       return;
     }
 
@@ -649,11 +649,11 @@ export default function MyTickets({ mode = 'all' }) {
       const ticketId = ticket.ticket_ID || parseInt(String(ticket.id || '').replace(/\D/g, ''), 10);
       await discardCustomerTicket(ticketId);
       setSelectedTicket(null);
-      showSuccess('Ticket discarded', 'Ticket discarded successfully.');
+      showSuccess('Ticket cancelled', 'Ticket cancelled successfully.');
       loadTickets({ forceRefresh: true });
     } catch (err) {
-      console.error('Failed to discard ticket:', err);
-      showError('Error', err?.response?.data?.message || 'Failed to discard ticket.');
+      console.error('Failed to cancel ticket.', err);
+      showError('Error', err?.response?.data?.message || 'Failed to cancel ticket.');
     }
   };
 
@@ -847,6 +847,16 @@ export default function MyTickets({ mode = 'all' }) {
     const s = (t.status || '').trim();
     const hasAssignee = !!(t.assigned_to || t.assigned_employee || t.assigned_to_emp_id);
     return s === 'Open' && !hasAssignee;
+  };
+
+  // A customer can cancel only a ticket nobody has picked up yet. When the server sent the
+  // matrix result it decides; otherwise fall back to the same Open and unassigned rule.
+  const canCancelTicket = (t) => {
+    if (!t) return false;
+    if (Array.isArray(t.allowed_transitions)) {
+      return t.allowed_transitions.includes('Cancelled') && canEditTicket(t);
+    }
+    return canEditTicket(t);
   };
 
   const handleEditTicket = async (ticket) => {
@@ -1051,7 +1061,7 @@ export default function MyTickets({ mode = 'all' }) {
 
   const handleDeleteTicket = (ticket) => {
     setOpenMenuId(null);
-    showConfirm('Discard this ticket?', `This will mark ${ticket.id} as Discarded.`, () => handleConfirmDiscard(ticket), { confirmText: 'Discard', confirmClassName: 'bg-red-600 hover:bg-red-700' });
+    showConfirm('Cancel this ticket?', `${ticket.id} will be cancelled and removed from your open tickets. This cannot be undone.`, () => handleConfirmDiscard(ticket), { confirmText: 'Cancel Ticket', confirmClassName: 'bg-red-600 hover:bg-red-700' });
   };
 
   const handleReopenTicket = async (ticketId, reason) => {
@@ -1380,12 +1390,6 @@ export default function MyTickets({ mode = 'all' }) {
                                 >
                                   Reopen
                                 </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  destructive
-                                  onClick={() => handleDeleteTicket(ticket)}
-                                >
-                                  Delete
-                                </DropdownMenuItem>
                               </>
                             ) : (
                               <>
@@ -1394,12 +1398,14 @@ export default function MyTickets({ mode = 'all' }) {
                                     Edit
                                   </DropdownMenuItem>
                                 )}
-                                <DropdownMenuItem
-                                  destructive
-                                  onClick={() => handleDeleteTicket(ticket)}
-                                >
-                                  Discard
-                                </DropdownMenuItem>
+                                {canCancelTicket(ticket) && (
+                                  <DropdownMenuItem
+                                    destructive
+                                    onClick={() => handleDeleteTicket(ticket)}
+                                  >
+                                    Cancel Ticket
+                                  </DropdownMenuItem>
+                                )}
                               </>
                             )}
                           </DropdownMenuContent>
@@ -1555,7 +1561,7 @@ export default function MyTickets({ mode = 'all' }) {
       <CustomerTicketDetailModal
         ticket={selectedTicket}
         onClose={() => setSelectedTicket(null)}
-        onDiscard={(ticket) => showConfirm('Discard this ticket?', `This will mark ${ticket.id} as Discarded.`, () => handleConfirmDiscard(ticket), { confirmText: 'Discard', confirmClassName: 'bg-red-600 hover:bg-red-700' })}
+        onDiscard={(ticket) => showConfirm('Cancel this ticket?', `${ticket.id} will be cancelled and removed from your open tickets. This cannot be undone.`, () => handleConfirmDiscard(ticket), { confirmText: 'Cancel Ticket', confirmClassName: 'bg-red-600 hover:bg-red-700' })}
         onReopen={(ticketId, reason) => handleReopenTicket(ticketId, reason)}
         onResolve={(ticketId) => handleCloseTicket(ticketId)}
         customerName={effectiveUser?.name || effectiveUser?.first_name ? `${effectiveUser.first_name}${effectiveUser.last_name ? ' ' + effectiveUser.last_name : ''}` : 'Customer'}

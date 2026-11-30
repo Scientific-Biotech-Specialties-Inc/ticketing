@@ -424,10 +424,14 @@ export const saveCustomerTicketDetail = (ticket = {}) => {
   writeJsonStore(CUSTOMER_TICKET_DETAILS_KEY, details);
 };
 
-export const discardCustomerTicket = async (ticketId) => {
-  const response = await ticketClient.delete(`/tickets/${ticketId}`);
+/** Cancels a ticket. Customer Service and admins must pass a reason; customers may omit it. */
+export const discardCustomerTicket = async (ticketId, reason = '') => {
+  const trimmed = String(reason || '').trim();
+  const response = await ticketClient.delete(`/tickets/${ticketId}`, trimmed ? { data: { reason: trimmed } } : undefined);
   return response.data;
 };
+
+export const cancelTicket = discardCustomerTicket;
 
 // Spec 3.1: last recorded CMS equipment sync state. Never calls the CMS itself.
 export const getCmsSyncStatus = async () => {

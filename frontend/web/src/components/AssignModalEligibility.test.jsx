@@ -4,6 +4,7 @@ import { render as rtlRender, screen, fireEvent, waitFor } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { AssignModal } from './CSModals';
 import * as ticketService from '@/services/ticketService';
+import { chooseMoreAction } from './assignModalTestUtils';
 
 const render = (ui, options) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>, options);
 
@@ -360,8 +361,8 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
       />
     );
 
-    const escalateBtn = await screen.findByRole('button', { name: 'Escalate' });
-    fireEvent.click(escalateBtn);
+    await screen.findByTestId('assign-more-actions');
+    await chooseMoreAction('assign-escalate');
 
     expect(await screen.findByRole('heading', { name: 'Escalate Ticket' })).toBeInTheDocument();
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
@@ -410,7 +411,8 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
       />
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Escalate' }));
+    await screen.findByTestId('assign-more-actions');
+    await chooseMoreAction('assign-escalate');
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
       target: { value: 'Needs immediate lead intervention.' },
@@ -436,7 +438,7 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     );
 
     await waitFor(() => expect(ticketService.getEligibleEmployees).toHaveBeenCalled());
-    expect(screen.queryByRole('button', { name: 'Escalate' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('assign-more-actions')).not.toBeInTheDocument();
     expect(screen.getByTestId('assign-escalated-badge')).toBeInTheDocument();
 
     rerender(
@@ -452,6 +454,6 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
         />
       </MemoryRouter>
     );
-    expect(screen.queryByRole('button', { name: 'Escalate' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('assign-more-actions')).not.toBeInTheDocument();
   });
 });

@@ -221,6 +221,8 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/superadmin/customers/organizations/{id}/equipment', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'equipment'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
     Route::get('/superadmin/customers/organizations/{id}/contracts', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'contracts'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
     Route::get('/superadmin/customers/organizations/{id}/users', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'users'])->whereNumber('id')->middleware(['no-cache', 'throttle:120,1']);
+    Route::patch('/superadmin/customers/organizations/{id}/status', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'setOrganizationStatus'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
+    Route::delete('/superadmin/customers/organizations/{id}', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'destroyOrganization'])->whereNumber('id')->middleware(['no-cache', 'throttle:30,1']);
     Route::patch('/superadmin/customers/accounts/{clientId}/status', [\App\Http\Controllers\SuperAdminCustomerDirectoryController::class, 'setAccountStatus'])->whereNumber('clientId')->middleware(['no-cache', 'throttle:30,1']);
 
     // Super Admin manual contracts (CMS contracts are read only).

@@ -79,6 +79,16 @@ class SuperAdminCustomerService
         $lookup = $this->directory->lookup($email, $organizationId, $organizationName);
         $match = $lookup['email_match'];
 
+        // A deactivated (soft deleted) hospital takes no new items or accounts, whether it was
+        // picked, typed by name, or reached through an existing account's email.
+        $hospitalInactive = ($lookup['organization']['is_active'] ?? true) === false
+            || ($input['mode'] === 'attach' && ($match['organization_active'] ?? true) === false);
+        if ($hospitalInactive) {
+            throw new CustomerItemConflictException('hospital_inactive', 'This hospital is deactivated. Reactivate it before adding items or accounts.', [
+                'organization' => $lookup['organization'],
+            ]);
+        }
+
         if ($input['mode'] === 'attach') {
             if (!$match || (int) $match['client_id'] !== (int) $input['attach_client_id']) {
                 throw new CustomerItemConflictException('attach_mismatch', 'This email no longer belongs to the selected account.', [
