@@ -162,8 +162,8 @@ class VerifyEmployeeJwt
         // True when the rejection is a definite answer rather than a failed attempt to ask.
         $rejectionIsDefinitive = true;
         if (!$verified) {
-            $authUrl = env('AUTH_SERVICE_URL', env('CUSTOMER_SERVICE_URL', 'http://auth-service:8000'));
-            $secret = env('INTERNAL_SERVICE_SECRET', env('INTERNAL_TOKEN', ''));
+            $authUrl = env('AUTH_SERVICE_URL') ?: (env('CUSTOMER_SERVICE_URL') ?: 'http://auth-service:8000');
+            $secret = env('INTERNAL_SERVICE_SECRET') ?: env('INTERNAL_TOKEN', '');
             if (!empty($authUrl) && !empty($secret)) {
                 try {
                     $client = \Illuminate\Support\Facades\Http::timeout(self::REMOTE_VERIFY_TIMEOUT_SECONDS)

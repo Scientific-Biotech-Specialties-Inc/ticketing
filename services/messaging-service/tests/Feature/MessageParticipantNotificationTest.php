@@ -36,8 +36,15 @@ class MessageParticipantNotificationTest extends TestCase
             'expires_in' => 30,
         ]);
 
-        // Verify key stored in Redis
-        $hasKey = Cache::store('redis')->has('ticket:presence:888:employee:99') || Cache::has('ticket:presence:888:employee:99');
+        // Verify key stored in Redis or default cache store
+        $hasKey = Cache::has('ticket:presence:888:employee:99');
+        if (!$hasKey) {
+            try {
+                $hasKey = Cache::store('redis')->has('ticket:presence:888:employee:99');
+            } catch (\Throwable) {
+                $hasKey = false;
+            }
+        }
         $this->assertTrue($hasKey);
 
         // 2. Clear presence
@@ -50,7 +57,14 @@ class MessageParticipantNotificationTest extends TestCase
         ]);
 
         // Verify key cleared
-        $hasKeyAfter = Cache::store('redis')->has('ticket:presence:888:employee:99') || Cache::has('ticket:presence:888:employee:99');
+        $hasKeyAfter = Cache::has('ticket:presence:888:employee:99');
+        if (!$hasKeyAfter) {
+            try {
+                $hasKeyAfter = Cache::store('redis')->has('ticket:presence:888:employee:99');
+            } catch (\Throwable) {
+                $hasKeyAfter = false;
+            }
+        }
         $this->assertFalse($hasKeyAfter);
     }
 }

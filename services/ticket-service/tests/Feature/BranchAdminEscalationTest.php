@@ -79,7 +79,7 @@ class BranchAdminEscalationTest extends TestCase
     {
         return Employee::create(array_merge([
             'emp_id' => $id, 'first_name' => $first, 'last_name' => $last, 'email' => "{$slug}.baesc@example.com",
-            'is_active' => 1, 'branch_id' => $branchId, 'password_hash' => bcrypt('password'),
+            'is_active' => 1, 'is_ticketing_employee' => 1, 'branch_id' => $branchId, 'password_hash' => bcrypt('password'),
         ], $attrs));
     }
 

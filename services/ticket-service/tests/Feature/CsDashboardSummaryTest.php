@@ -103,7 +103,7 @@ class CsDashboardSummaryTest extends TestCase
         return Employee::create([
             'emp_id' => $id, 'first_name' => 'CSD', 'last_name' => "E{$id}", 'email' => $email, 'role' => $role,
             'department' => 'Customer Service', 'branch_id' => self::BRANCH, 'branch' => 'csd-one-921',
-            'is_active' => 1, 'password_hash' => bcrypt('password'),
+            'is_active' => 1, 'is_ticketing_employee' => 1, 'password_hash' => bcrypt('password'),
         ]);
     }
 

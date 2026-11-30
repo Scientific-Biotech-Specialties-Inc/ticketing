@@ -24,10 +24,6 @@ class EmployeeDashboardTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['database.default' => 'mysql']);
-        config(['database.connections.mysql.database' => 'ticketing_system_test']);
-        DB::purge('mysql');
-        DB::reconnect('mysql');
 
         Cache::flush();
 
@@ -119,6 +115,7 @@ class EmployeeDashboardTest extends TestCase
             'branch_id' => 921,
             'branch' => 'branch-921',
             'is_active' => 1,
+            'is_ticketing_employee' => 1,
             'password_hash' => bcrypt('password'),
         ]);
 
@@ -132,6 +129,7 @@ class EmployeeDashboardTest extends TestCase
             'branch_id' => 921,
             'branch' => 'branch-921',
             'is_active' => 1,
+            'is_ticketing_employee' => 1,
             'password_hash' => bcrypt('password'),
         ]);
     }

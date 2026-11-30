@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\BranchCategoryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Rules every ticket category write has to follow, whichever endpoint it comes from.
@@ -68,9 +69,11 @@ class TicketCategoryRules
             ->orWhere('category_name', $oldName)
             ->update(['category_id' => $categoryId, 'category_name' => $newName, 'updated_at' => now()]);
 
-        DB::table('feedback_questions')
-            ->where('category', $oldName)
-            ->update(['category' => $newName, 'updated_at' => now()]);
+        if (Schema::hasTable('feedback_questions')) {
+            DB::table('feedback_questions')
+                ->where('category', $oldName)
+                ->update(['category' => $newName, 'updated_at' => now()]);
+        }
     }
 
     /**

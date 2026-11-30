@@ -39,6 +39,10 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
     protected function setUpDatabaseSchema(): void
     {
+        if (DB::getDriverName() === 'mysql') {
+            return;
+        }
+
         if (DB::getDriverName() === 'sqlite') {
             DB::statement('PRAGMA foreign_keys = OFF');
         }

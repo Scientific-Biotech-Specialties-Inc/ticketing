@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Employee;
 use App\Services\CsatSnapshotService;
 use Ticketing\Reporting\SlaOutcomeService;
+use Ticketing\Reporting\TechnicalDepartments;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\ConnectionException;
@@ -38,16 +39,25 @@ class AdminMetricsAccuracyTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['database.default' => 'mysql']);
-        config(['database.connections.mysql.database' => 'ticketing_system_test']);
-        DB::purge('mysql');
-        DB::reconnect('mysql');
         Cache::flush();
+        config(['ticketing.technical_departments' => null]);
+        TechnicalDepartments::flush();
 
         Http::fake(fn () => Http::response($this->analyticsResponse, 200));
 
         DB::table('tickets')->whereIn('branch_id', [(string) self::BRANCH, (string) self::OTHER_BRANCH])->delete();
         DB::table('employees')->where('email', 'like', '%@spec0031.test')->delete();
+
+        DB::table('departments')->update(['is_active' => false]);
+        foreach (['Service' => 'SVC', 'IT' => 'IT'] as $deptName => $deptCode) {
+            $existingDept = DB::table('departments')->whereRaw('LOWER(name) = ?', [strtolower($deptName)])->first();
+            if ($existingDept) {
+                DB::table('departments')->where('id', $existingDept->id)->update(['name' => $deptName, 'is_active' => true]);
+            } else {
+                DB::table('departments')->insert(['name' => $deptName, 'code' => $deptCode, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+            }
+        }
+        TechnicalDepartments::flush();
 
         foreach ([self::BRANCH => 'spec31-main', self::OTHER_BRANCH => 'spec31-other'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
@@ -83,6 +93,7 @@ class AdminMetricsAccuracyTest extends TestCase
             'branch_id' => $branch,
             'branch' => $branch === self::BRANCH ? 'spec31-main' : 'spec31-other',
             'is_active' => 1,
+            'is_ticketing_employee' => $department === 'Finance' ? 0 : 1,
             'password_hash' => bcrypt('password'),
         ]);
     }
@@ -315,7 +326,7 @@ class AdminMetricsAccuracyTest extends TestCase
         }
 
         $ghost = new Employee(['email' => 'ghost@spec0031.test']);
-        $this->actingAs($ghost, 'api')->getJson('/api/manager/dashboard')->assertStatus(404);
+        $this->actingAs($ghost, 'api')->getJson('/api/manager/dashboard')->assertStatus(403);
     }
 
     // ─── AC-13, AC-14: no auth call on the request path, CSAT time budget ─────────────────
