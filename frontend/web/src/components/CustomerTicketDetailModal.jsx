@@ -18,6 +18,7 @@ import FilePreviewModal from './FilePreviewModal';
 import FeedbackModal from './feedback/FeedbackModal';
 import TicketFeedbackSection from './feedback/TicketFeedbackSection';
 import TicketActivityTimeline from './TicketActivityTimeline';
+import InternalTicketMessageThread from './InternalTicketMessageThread';
 import SkeletonLoader from './SkeletonLoader';
 import {
   TicketDetailModalShell,
@@ -81,6 +82,8 @@ export default function CustomerTicketDetailModal({
   onDone,
   // Hides every message button (footer and assignee row), e.g. for managers with no chat access.
   hideMessageButton = false,
+  // Shows the conversation thread directly inside a Messages tab (e.g. for Branch Admin escalations).
+  showMessagesTab = false,
   // Extra footer buttons rendered just before the primary action (e.g. a manager's Accept).
   extraActions = null,
 }) {
@@ -96,6 +99,16 @@ export default function CustomerTicketDetailModal({
     const role = String(user?.role || user?.role_name || '').toLowerCase().trim();
     return ['service_manager', 'service manager', 'it_manager', 'it manager', 'cs_manager', 'cs manager'].includes(role);
   }, [user]);
+
+  const isAdminInlineViewer = useMemo(() => {
+    const role = String(user?.role || user?.role_name || '').toLowerCase().replace(/[\s_-]/g, '');
+    const p = String(location.pathname || '').toLowerCase();
+    return ['admin', 'branchadmin', 'superadmin', 'itadmin'].includes(role)
+      || p.startsWith('/admin')
+      || p.startsWith('/superadmin');
+  }, [user, location.pathname]);
+
+  const hasInlineMessagesTab = Boolean(showMessagesTab || isAdminInlineViewer);
 
   const isCSSide = useMemo(() => {
     if (import.meta.env.VITE_APP_MODE === 'employee') return true;
@@ -367,8 +380,9 @@ export default function CustomerTicketDetailModal({
     })) : [];
   }, [effectiveTicket?.proofAttachments, effectiveTicket?.proofFiles, effectiveTicket?.updated_at, effectiveTicket?.last_updated]);
 
-  // Message chat attachments
+  // Message chat attachments & count
   const [messageFiles, setMessageFiles] = useState([]);
+  const [messageCount, setMessageCount] = useState(null);
   const [messageFilesLoading, setMessageFilesLoading] = useState(Boolean(ticketNumericId));
 
   useEffect(() => {
@@ -379,6 +393,7 @@ export default function CustomerTicketDetailModal({
         .then((res) => {
           if (!isMounted) return;
           const msgs = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+          setMessageCount(msgs.length);
           const files = [];
           msgs.forEach((m) => {
             if (Array.isArray(m.attachments)) {
@@ -509,6 +524,10 @@ export default function CustomerTicketDetailModal({
 
   const handleRedirectToMessages = () => {
     if (!effectiveTicket) return;
+    if (hasInlineMessagesTab) {
+      setActiveTab('messages');
+      return;
+    }
     onClose?.();
     const tId = effectiveTicket.ticket_ID || effectiveTicket.id;
     // Router-relative pathname: the employee app is served under a basename (/ticketing), so
@@ -562,6 +581,7 @@ export default function CustomerTicketDetailModal({
     // A null count hides the number while that tab is still loading, so it never flashes a wrong total.
     { id: 'updates', label: 'Updates', count: timelineLoading ? null : updatesCount },
     { id: 'files', label: 'Files', count: messageFilesLoading ? null : filesCount },
+    ...(hasInlineMessagesTab ? [{ id: 'messages', label: 'Messages', count: messageFilesLoading ? null : messageCount }] : []),
   ];
 
   return (
@@ -578,7 +598,25 @@ export default function CustomerTicketDetailModal({
         footer={
           <ModalFooter
             leftContent={
-              hideMessageButton ? null : isStaffView && isManagerViewer ? (
+              hideMessageButton ? null : hasInlineMessagesTab ? (
+                <button
+                  type="button"
+                  onClick={handleRedirectToMessages}
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title="View this ticket's conversation thread"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>View messages</span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
+                </button>
+              ) : isStaffView && isManagerViewer ? (
                 <button
                   type="button"
                   onClick={handleRedirectToMessages}
@@ -979,6 +1017,18 @@ export default function CustomerTicketDetailModal({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {hasInlineMessagesTab && activeTab === 'messages' && (
+          <div id="panel-messages" role="tabpanel" aria-labelledby="tab-messages" className="pt-1 animate-in fade-in duration-150">
+            <InternalTicketMessageThread
+              ticketId={ticketNumericId}
+              ticket={effectiveTicket}
+              isCustomerThread={!effectiveTicket?.is_internal}
+              title="Ticket Conversation"
+              subtitle="Read the conversation history and reply if needed."
+            />
           </div>
         )}
 

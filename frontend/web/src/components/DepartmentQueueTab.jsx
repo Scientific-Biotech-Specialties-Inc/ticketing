@@ -72,7 +72,7 @@ export function useDepartmentQueue() {
  * Wraps a manager ticket page. Department managers get an "All Tickets | Department Queue" switch;
  * everyone else sees the page exactly as before.
  */
-export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extraTabs = [], view: controlledView, onViewChange }) {
+export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extraTabs = [], view: controlledView, onViewChange, onClaimed }) {
   const queue = useDepartmentQueue();
   const [localView, setLocalView] = useState('all');
   const view = controlledView ?? localView;
@@ -119,7 +119,7 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extr
         })}
       </div>
 
-      {activeView === 'department' ? <DepartmentQueuePanel queue={queue} /> : extra ? extra.content : children}
+      {activeView === 'department' ? <DepartmentQueuePanel queue={queue} onClaimed={onClaimed} /> : extra ? extra.content : children}
     </div>
   );
 }
@@ -128,7 +128,11 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extr
  * Spec 0051 (AC-6 to AC-10): tickets routed to the manager's department, with Accept,
  * Assign members, and Return to CS. The first manager to act wins; a late action shows a notice.
  */
-export function DepartmentQueuePanel({ queue }) {
+/**
+ * onClaimed(ticket, message), when given, takes over after a successful Accept (the host page
+ * typically switches to its "My Tickets" view and shows the message there).
+ */
+export function DepartmentQueuePanel({ queue, onClaimed }) {
   const [claimTicket, setClaimTicket] = useState(null);
   const [delegateTicket, setDelegateTicket] = useState(null);
   const [returnTicket, setReturnTicket] = useState(null);
@@ -146,8 +150,15 @@ export function DepartmentQueuePanel({ queue }) {
     setBusy(true);
     try {
       await claimDepartmentTicket(claimTicket.ticket_id);
+      const claimed = claimTicket;
+      const message = `You took ${claimed.ticket_number}. It is now in progress under your name.`;
       setClaimTicket(null);
-      finish(`You took ${claimTicket.ticket_number}. It is now in progress under your name.`);
+      if (onClaimed) {
+        queue.reload({ silent: true });
+        onClaimed(claimed, message);
+        return;
+      }
+      finish(message);
     } catch (err) {
       setClaimTicket(null);
       finish(departmentRoutingErrorMessage(err, 'Failed to accept the ticket.'), 'error');

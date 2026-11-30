@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import ManagerMyTicketsPanel from './ManagerMyTicketsPanel';
+import ManagerMyTicketsPanel, { ManagerMyTicketWorkActions } from './ManagerMyTicketsPanel';
 import * as ticketService from '@/services/ticketService';
 
 vi.mock('@/services/ticketService', () => ({
@@ -52,10 +52,8 @@ describe('ManagerMyTicketsPanel', () => {
     vi.clearAllMocks();
   });
 
-  it('navigates to the manager ticket-update view and supports On Hold, Resume, and Resolve', async () => {
-    const onResolve = vi.fn();
-    const onChanged = vi.fn();
-    const onNotice = vi.fn();
+  it('shows only Update (and escalation) on each row and opens the manager ticket-update view', () => {
+    const onOpen = vi.fn();
 
     render(
       <MemoryRouter initialEntries={['/it-manager/tickets']}>
@@ -67,10 +65,8 @@ describe('ManagerMyTicketsPanel', () => {
                 tickets={[activeTicket, heldTicket]}
                 loading={false}
                 managerBase="/it-manager"
-                onOpen={vi.fn()}
-                onResolve={onResolve}
-                onChanged={onChanged}
-                onNotice={onNotice}
+                onOpen={onOpen}
+                onChanged={vi.fn()}
               />
             }
           />
@@ -79,23 +75,56 @@ describe('ManagerMyTicketsPanel', () => {
       </MemoryRouter>
     );
 
-    const holdButtons = screen.getAllByRole('button', { name: /^On Hold$/i });
-    fireEvent.click(holdButtons[0]);
+    expect(screen.queryByRole('button', { name: /^On Hold$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Resume$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Resolve$/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('manager-my-ticket-15'));
+    expect(onOpen).toHaveBeenCalledWith(activeTicket);
+
+    const updateButtons = screen.getAllByRole('button', { name: /^Update$/i });
+    expect(updateButtons).toHaveLength(2);
+    fireEvent.click(updateButtons[0]);
+    expect(screen.getByTestId('route-probe')).toHaveTextContent('/it-manager/ticket-update');
+  });
+});
+
+describe('ManagerMyTicketWorkActions', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('requests On Hold and resolves a ticket in progress', async () => {
+    const onResolve = vi.fn();
+    const onChanged = vi.fn();
+    const onNotice = vi.fn();
+
+    render(
+      <ManagerMyTicketWorkActions ticket={activeTicket} onResolve={onResolve} onChanged={onChanged} onNotice={onNotice} />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^On Hold$/i }));
     expect(screen.getByTestId('mock-hold-request-modal')).toHaveTextContent('Hold TKT-0015');
     fireEvent.click(screen.getByText('Submit Hold'));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
 
+    fireEvent.click(screen.getByRole('button', { name: /^Resolve$/i }));
+    expect(onResolve).toHaveBeenCalledWith(activeTicket);
+  });
+
+  it('resumes an On Hold ticket after confirmation', async () => {
+    const onChanged = vi.fn();
+
+    render(
+      <ManagerMyTicketWorkActions ticket={heldTicket} onResolve={vi.fn()} onChanged={onChanged} onNotice={vi.fn()} />
+    );
+
+    expect(screen.getByRole('button', { name: /^Resolve$/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /^Resume$/i }));
     expect(screen.getByText('Resume this ticket?')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Resume Ticket' }));
     await waitFor(() => expect(ticketService.resumeTicket).toHaveBeenCalledWith(16));
-
-    const resolveButtons = screen.getAllByRole('button', { name: /^Resolve$/i });
-    fireEvent.click(resolveButtons[0]);
-    expect(onResolve).toHaveBeenCalledWith(activeTicket);
-
-    const updateButtons = screen.getAllByRole('button', { name: /^Update$/i });
-    fireEvent.click(updateButtons[0]);
-    expect(screen.getByTestId('route-probe')).toHaveTextContent('/it-manager/ticket-update');
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 });

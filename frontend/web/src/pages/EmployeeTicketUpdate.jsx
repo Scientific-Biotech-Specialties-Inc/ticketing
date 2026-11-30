@@ -164,9 +164,10 @@ export default function EmployeeTicketUpdate() {
     }
   }, [location.pathname, location.search, location.state]);
 
-  const loadTicketData = useCallback(async ({ forceRefresh = false } = {}) => {
+  // silent keeps the page on screen (no skeleton) for refreshes after an in-place action.
+  const loadTicketData = useCallback(async ({ forceRefresh = false, silent = false } = {}) => {
     if (!numericId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setErrorMessage('');
     try {
       const details = await getTicketDetails(numericId, { forceRefresh });
@@ -200,7 +201,7 @@ export default function EmployeeTicketUpdate() {
 
       // TS040: Automatically load complete customer and support conversation thread
       try {
-        setConversationLoading(true);
+        if (!silent) setConversationLoading(true);
         const msgs = await getTicketMessages(numericId);
         setConversationMessages(Array.isArray(msgs) ? msgs : []);
         setConversationError('');
@@ -234,7 +235,7 @@ export default function EmployeeTicketUpdate() {
 
   useRealtimeRefresh({
     // A ticket.changed event means the cached details are stale (e.g. CS decided a hold request).
-    refresh: () => loadTicketData({ forceRefresh: true }),
+    refresh: () => loadTicketData({ forceRefresh: true, silent: true }),
     channels: [{ name: 'ticket-updates', event: 'ticket.changed' }],
     intervalMs: 30000,
     shouldRefresh: ({ payload }) => {
@@ -452,11 +453,15 @@ export default function EmployeeTicketUpdate() {
 
     try {
       await updateEmployeeTicket(numericId, formData);
+      setShowStatusConfirm(false);
+      if (statusDraft === 'Resolved') {
+        goToListAfterResolve('Resolved');
+        return;
+      }
       setSuccessMessage('Status updated successfully!');
       setRemarks('');
       setAttachedFiles([]);
-      setShowStatusConfirm(false);
-      await loadTicketData();
+      await loadTicketData({ silent: true });
     } catch (err) {
       // Every failed status change opens a modal explaining why.
       const notice = getActionError(err, 'Failed to update status.');
@@ -465,6 +470,18 @@ export default function EmployeeTicketUpdate() {
       setErrorMessage(notice.inline);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // After a resolve, open the list that now holds the ticket: the manager's My Tickets, the
+  // employee's Pending Evaluation tab (external proof awaits CS), or Ticket History (Resolved).
+  const goToListAfterResolve = (targetStatus) => {
+    if (managerRouteBase) {
+      navigate(`${managerRouteBase}/tickets`, { state: { view: 'mine' } });
+    } else if (targetStatus === 'Resolved') {
+      navigate('/employee/progress');
+    } else {
+      navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
     }
   };
 
@@ -497,7 +514,11 @@ export default function EmployeeTicketUpdate() {
       await updateEmployeeTicket(numericId, formData);
       setSuccessMessage('Internal note added successfully!');
       setTimeout(() => setSuccessMessage(''), 4000);
-      await loadTicketData();
+      // Refresh only the notes so the rest of the page stays put.
+      const notes = await getInternalNotes(numericId).catch(() => null);
+      if (Array.isArray(notes)) {
+        setTicket((prev) => (prev ? { ...prev, internalNotes: notes } : prev));
+      }
     } catch (err) {
       // Revert optimistic note
       setTicket((prev) => prev ? {
@@ -1570,7 +1591,7 @@ export default function EmployeeTicketUpdate() {
           onStatusChange={(id, newStatus) =>
             setTicket((prev) => ({ ...prev, status: newStatus }))
           }
-          onProofSubmitted={() => loadTicketData({ forceRefresh: true })}
+          onAfterSubmit={goToListAfterResolve}
         />
       )}
 

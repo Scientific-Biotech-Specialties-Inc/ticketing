@@ -534,6 +534,7 @@ export default function AdminEscalations() {
         <CustomerTicketDetailModal
           ticket={detailTicket}
           isOpen={Boolean(detailTicket)}
+          showMessagesTab={true}
           onClose={() => setDetailTicket(null)}
         />
       )}

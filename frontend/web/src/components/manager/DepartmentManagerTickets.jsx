@@ -29,7 +29,7 @@ import ManagerTicketActions from '@/components/manager/ManagerTicketActions';
 import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import ProofCompletionModal from '@/components/employee/ProofCompletionModal';
-import MyTicketsPanel from '@/components/manager/ManagerMyTicketsPanel';
+import MyTicketsPanel, { ManagerMyTicketWorkActions } from '@/components/manager/ManagerMyTicketsPanel';
 import {
   getManagerTickets,
   getAssignableEmployees,
@@ -341,6 +341,12 @@ export default function DepartmentManagerTickets({
         allLabel="All Tickets"
         view={view}
         onViewChange={setView}
+        onClaimed={(_ticket, text) => {
+          setNotice({ tone: 'success', text: `${text} Find it under My Tickets.` });
+          setView('mine');
+          window.dispatchEvent(new Event('notifications:updated'));
+          loadTickets({ silent: true });
+        }}
         extraTabs={[
           {
             key: 'mine',
@@ -352,9 +358,7 @@ export default function DepartmentManagerTickets({
                 loading={loading}
                 managerBase={routeBase}
                 onOpen={setDetailModalTicket}
-                onResolve={(t) => { setNotice(null); setResolveTarget(t); }}
                 onChanged={() => loadTickets({ silent: true })}
-                onNotice={setNotice}
               />
             ),
           },
@@ -619,10 +623,16 @@ export default function DepartmentManagerTickets({
         <ProofCompletionModal
           ticket={resolveTarget}
           onClose={() => setResolveTarget(null)}
-          onProofSubmitted={() => {
-            setNotice({ tone: 'success', text: `Proof sent for ${resolveTarget.id}. Customer Service will evaluate it and mark it Resolved.` });
+          onProofSubmitted={(_id, targetStatus) => {
+            setNotice({
+              tone: 'success',
+              text: targetStatus === 'Resolved'
+                ? `${resolveTarget.id} is now Resolved.`
+                : `Proof sent for ${resolveTarget.id}. Customer Service will evaluate it and mark it Resolved.`,
+            });
             loadTickets({ silent: true });
           }}
+          onAfterSubmit={() => setView('mine')}
         />
       )}
 
@@ -634,6 +644,21 @@ export default function DepartmentManagerTickets({
           hideMessageButton
           extraActions={
             <>
+              {detailModalTicket.assignedToMe && !detailModalTicket.canAccept && (
+                <ManagerMyTicketWorkActions
+                  ticket={detailModalTicket}
+                  onResolve={(t) => {
+                    setDetailModalTicket(null);
+                    setNotice(null);
+                    setResolveTarget(t);
+                  }}
+                  onNotice={(n) => {
+                    setDetailModalTicket(null);
+                    setNotice(n);
+                  }}
+                  onChanged={() => loadTickets({ silent: true })}
+                />
+              )}
               <ManagerTicketActions
                 ticket={detailModalTicket}
                 onDone={async (text) => {
