@@ -40,7 +40,7 @@ class CustomerDirectoryService
      *
      * @throws CustomerServiceUnavailableException
      */
-    public function directory(?string $search, ?string $branchId, int $page, int $perPage, string $status = 'active'): array
+    public function directory(?string $search, ?string $branchId, int $page, int $perPage, string $status = 'active', string $sort = 'recent'): array
     {
         $ids = null;
         if ($branchId !== null && $branchId !== '' && $branchId !== 'all') {
@@ -60,7 +60,7 @@ class CustomerDirectoryService
             }
         }
 
-        $result = $this->directory->hospitalDirectory($search, $ids, $page, $perPage, $status);
+        $result = $this->directory->hospitalDirectory($search, $ids, $page, $perPage, $status, $sort);
         $hospitals = $result['data'];
 
         foreach ($hospitals as $hospital) {

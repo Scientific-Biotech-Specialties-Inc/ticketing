@@ -166,7 +166,11 @@ export default function EmployeeMachine() {
   const [priorityFilter, setPriorityFilter] = useState('All Priority');
 
   const [typeFilter, setTypeFilter] = useState('all');
-  const [assignedTab, setAssignedTab] = useState('in_progress'); // 'in_progress' | 'pending_evaluation' | 'all'
+  // Start on the tab a redirect asked for, so the page never flashes the default tab first.
+  const [assignedTab, setAssignedTab] = useState(() => {
+    const requested = location.state?.tab || new URLSearchParams(location.search).get('tab');
+    return ['in_progress', 'pending_evaluation', 'all'].includes(requested) ? requested : 'in_progress';
+  }); // 'in_progress' | 'pending_evaluation' | 'all'
 
   // Compute tab counts
   const inProgressCount = useMemo(() => {

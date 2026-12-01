@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Log;
  * Who an escalation goes to, one level at a time:
  *
  *   CS escalates     -> the team lead (manager) of the assignee's department, in the ticket's branch
+ *                       (every team lead of the branch for an unassigned ticket with no department)
  *   team lead        -> the branch admin of the ticket's branch (manual, by the team lead)
  *
  * When the department has no team lead, CS's escalation goes straight to the branch admin.
@@ -61,7 +62,7 @@ class EscalationChain
 
         $departments = [];
         if (!empty($employeeIds)) {
-            $leads = collect($this->sla->resolveManagersForEmployees($employeeIds));
+            $leads = collect($this->sla->resolveManagersForEmployees($employeeIds, $this->sla->ticketBranchId($ticket)));
             $names = DB::table('employees')->whereIn('emp_id', $employeeIds)->pluck('department')
                 ->map(fn ($d) => trim((string) $d))->filter()->unique(fn ($d) => strtolower($d))->values();
             foreach ($names as $name) {
@@ -134,7 +135,9 @@ class EscalationChain
      */
     public function teamLeadIds(object $ticket): array
     {
-        $ids = collect($this->sla->resolveAssigneeDepartmentManagers($ticket))
+        // Team leads of the assignees' departments in the ticket's branch, so an Isabela ticket
+        // never escalates to a Makati team lead even when a Makati employee works it.
+        $ids = collect($this->sla->resolveAssigneeDepartmentManagers($ticket, $this->sla->ticketBranchId($ticket)))
             ->map(fn ($m) => (int) ($m->emp_id ?? 0))
             ->filter()
             ->unique()
@@ -148,24 +151,29 @@ class EscalationChain
         $departmentName = $departmentId > 0
             ? trim((string) DB::table('departments')->where('id', $departmentId)->value('name'))
             : '';
-        if ($departmentName === '') {
-            return [];
-        }
 
-        return $this->teamLeadsForDepartment($ticket, $departmentName)
+        // An incoming ticket with no assignee and no department has no single department to pick a
+        // lead from, so it goes to the team leads of the branch who work tickets (ticketing employees).
+        $leads = $departmentName === ''
+            ? $this->teamLeadsForDepartment($ticket, null)
+            : $this->teamLeadsForDepartment($ticket, $departmentName);
+
+        return $leads
             ->pluck('emp_id')
             ->map(fn ($id) => (int) $id)
             ->all();
     }
 
     /**
-     * Active team leads (managers) of a department in the ticket's branch.
+     * Active team leads (managers) in the ticket's branch: of one department, or, when no department
+     * name is given, of every department but only those flagged as ticketing employees.
      */
-    private function teamLeadsForDepartment(object $ticket, string $departmentName): \Illuminate\Support\Collection
+    private function teamLeadsForDepartment(object $ticket, ?string $departmentName): \Illuminate\Support\Collection
     {
         return $this->inBranch(DB::table('employees'), $this->sla->ticketBranchId($ticket))
             ->where('is_active', 1)
-            ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower(trim($departmentName))])
+            ->when($departmentName !== null, fn ($q) => $q->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower(trim($departmentName))]))
+            ->when($departmentName === null, fn ($q) => \Ticketing\Auth\Access\TicketingAccess::onlyTicketingEmployees($q))
             ->whereNotIn(DB::raw('LOWER(TRIM(COALESCE(role, "")))'), self::ADMIN_ROLES)
             ->where(function ($q) {
                 $q->whereRaw('LOWER(TRIM(COALESCE(position_level, ""))) = ?', ['manager'])
@@ -461,8 +469,8 @@ class EscalationChain
     }
 
     /**
-     * Same rule as the manager's ticket list: an Escalated ticket worked by this employee's
-     * department in their branch, for an active team lead of that department.
+     * Whether this employee is an active team lead of a department currently working the ticket
+     * in their branch (via an open assignment or assigned_to), or named in an escalation record.
      */
     public function managesWorkingDepartment(object $ticket, int $empId): bool
     {
@@ -472,8 +480,44 @@ class EscalationChain
             return false;
         }
         $branchId = (int) ($employee->branch_id ?? 0) ?: 1;
+        $ticketId = (int) $ticket->ticket_ID;
 
-        return in_array((int) $ticket->ticket_ID, $this->participants->ticketIdsForManager($empId, $employee->department, $branchId), true);
+        if (in_array($ticketId, $this->participants->ticketIdsForManager($empId, $employee->department, $branchId), true)) {
+            return true;
+        }
+
+        $dept = strtolower(trim((string) ($employee->department ?? '')));
+        if ($dept === '') {
+            return false;
+        }
+        $ticketWithBranch = property_exists($ticket, 'branch_id')
+            ? $ticket
+            : (DB::table('tickets')->where('ticket_ID', $ticketId)->first(['ticket_ID', 'branch_id', 'assigned_to']) ?? $ticket);
+        if ($this->sla->ticketBranchId($ticketWithBranch) !== $branchId) {
+            return false;
+        }
+
+        $hasOpenDeptAssignee = $this->inBranch(
+            DB::table('ticket_assignments as ta')
+                ->join('employees as ae', 'ae.emp_id', '=', 'ta.employee_ID')
+                ->where('ta.ticket_ID', $ticketId)
+                ->whereNull('ta.completed_at')
+                ->whereRaw('LOWER(TRIM(COALESCE(ae.department, ""))) = ?', [$dept]),
+            $branchId,
+            'ae.'
+        )->exists();
+        if ($hasOpenDeptAssignee) {
+            return true;
+        }
+
+        $assignedTo = (int) ($ticketWithBranch->assigned_to ?? $ticket->assigned_to ?? 0);
+
+        return $assignedTo > 0 && $this->inBranch(
+            DB::table('employees')
+                ->where('emp_id', $assignedTo)
+                ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$dept]),
+            $branchId
+        )->exists();
     }
 
     /**
@@ -649,12 +693,14 @@ class EscalationChain
     }
 
     /** Limit an employees query to one branch; the main branch (id 1) also covers employees with no branch. */
-    private function inBranch($query, int $branchId)
+    private function inBranch($query, int $branchId, string $prefix = '')
     {
-        return $query->where(function ($q) use ($branchId) {
-            $q->where('branch_id', $branchId);
+        $col = $prefix . 'branch_id';
+
+        return $query->where(function ($q) use ($branchId, $col) {
+            $q->where($col, $branchId);
             if ($branchId === 1) {
-                $q->orWhereNull('branch_id')->orWhere('branch_id', 0);
+                $q->orWhereNull($col)->orWhere($col, 0);
             }
         });
     }

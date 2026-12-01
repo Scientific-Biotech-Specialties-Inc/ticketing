@@ -24,7 +24,7 @@ import {
   PauseCircle,
   PlayCircle,
 } from 'lucide-react';
-import { formatDisplayDate } from '@/utils/dateUtils';
+import { formatDisplayDate, getManilaDateString } from '@/utils/dateUtils';
 import { getTicketDetails, updateEmployeeTicket, saveWorkLog, getAssignableEmployees, acceptTicket, getInternalNotes, cancelHoldRequest, resumeTicket } from '@/services/ticketService';
 import { getTicketMessages } from '@/services/messagingService';
 import ProofCompletionModal from '@/components/employee/ProofCompletionModal';
@@ -38,7 +38,7 @@ import ReassignmentDisapprovalBanner from '@/components/employee/ReassignmentDis
 import { isReassignmentDenied, hasPendingReassignment } from '@/utils/reassignmentUtils';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import useMaxFileCount from '@/hooks/useMaxFileCount';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, checkIsTeamLead } from '@/context/AuthContext';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import InternalNotesSection from '@/components/InternalNotesSection';
 import TicketFeedbackSection from '@/components/feedback/TicketFeedbackSection';
@@ -59,6 +59,8 @@ export default function EmployeeTicketUpdate() {
   const location = useLocation();
   const state = location.state;
   const { user } = useAuth();
+  // A team lead decides on reassignment requests; they never ask to be reassigned themself.
+  const isTeamLead = checkIsTeamLead(user);
 
   const queryTicketId = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -116,7 +118,7 @@ export default function EmployeeTicketUpdate() {
   // Work Log state
   const [workLogTask, setWorkLogTask] = useState('');
   const [workLogHours, setWorkLogHours] = useState('');
-  const [workLogDate, setWorkLogDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [workLogDate, setWorkLogDate] = useState(() => getManilaDateString());
   const [isSavingLog, setIsSavingLog] = useState(false);
   const [workLogError, setWorkLogError] = useState('');
   const [workLogSuccess, setWorkLogSuccess] = useState('');
@@ -164,9 +166,10 @@ export default function EmployeeTicketUpdate() {
     }
   }, [location.pathname, location.search, location.state]);
 
-  const loadTicketData = useCallback(async ({ forceRefresh = false } = {}) => {
+  // silent keeps the page on screen (no skeleton) for refreshes after an in-place action.
+  const loadTicketData = useCallback(async ({ forceRefresh = false, silent = false } = {}) => {
     if (!numericId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setErrorMessage('');
     try {
       const details = await getTicketDetails(numericId, { forceRefresh });
@@ -200,7 +203,7 @@ export default function EmployeeTicketUpdate() {
 
       // TS040: Automatically load complete customer and support conversation thread
       try {
-        setConversationLoading(true);
+        if (!silent) setConversationLoading(true);
         const msgs = await getTicketMessages(numericId);
         setConversationMessages(Array.isArray(msgs) ? msgs : []);
         setConversationError('');
@@ -234,7 +237,7 @@ export default function EmployeeTicketUpdate() {
 
   useRealtimeRefresh({
     // A ticket.changed event means the cached details are stale (e.g. CS decided a hold request).
-    refresh: () => loadTicketData({ forceRefresh: true }),
+    refresh: () => loadTicketData({ forceRefresh: true, silent: true }),
     channels: [{ name: 'ticket-updates', event: 'ticket.changed' }],
     intervalMs: 30000,
     shouldRefresh: ({ payload }) => {
@@ -452,11 +455,15 @@ export default function EmployeeTicketUpdate() {
 
     try {
       await updateEmployeeTicket(numericId, formData);
+      setShowStatusConfirm(false);
+      if (statusDraft === 'Resolved') {
+        goToListAfterResolve('Resolved');
+        return;
+      }
       setSuccessMessage('Status updated successfully!');
       setRemarks('');
       setAttachedFiles([]);
-      setShowStatusConfirm(false);
-      await loadTicketData();
+      await loadTicketData({ silent: true });
     } catch (err) {
       // Every failed status change opens a modal explaining why.
       const notice = getActionError(err, 'Failed to update status.');
@@ -465,6 +472,18 @@ export default function EmployeeTicketUpdate() {
       setErrorMessage(notice.inline);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // After a resolve, open the list that now holds the ticket: the manager's My Tickets, the
+  // employee's Pending Evaluation tab (external proof awaits CS), or Ticket History (Resolved).
+  const goToListAfterResolve = (targetStatus) => {
+    if (managerRouteBase) {
+      navigate(`${managerRouteBase}/tickets`, { state: { view: 'mine' } });
+    } else if (targetStatus === 'Resolved') {
+      navigate('/employee/progress');
+    } else {
+      navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
     }
   };
 
@@ -497,7 +516,11 @@ export default function EmployeeTicketUpdate() {
       await updateEmployeeTicket(numericId, formData);
       setSuccessMessage('Internal note added successfully!');
       setTimeout(() => setSuccessMessage(''), 4000);
-      await loadTicketData();
+      // Refresh only the notes so the rest of the page stays put.
+      const notes = await getInternalNotes(numericId).catch(() => null);
+      if (Array.isArray(notes)) {
+        setTicket((prev) => (prev ? { ...prev, internalNotes: notes } : prev));
+      }
     } catch (err) {
       // Revert optimistic note
       setTicket((prev) => prev ? {
@@ -655,7 +678,7 @@ export default function EmployeeTicketUpdate() {
                   Delegate Escalated Ticket
                 </Button>
               )}
-              {isReassignmentDenied(ticket) && (
+              {!isTeamLead && isReassignmentDenied(ticket) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1203,8 +1226,8 @@ export default function EmployeeTicketUpdate() {
               </div>
             )}
 
-            {/* Request Reassignment Card */}
-            {!hasPendingReassignment(ticket) ? (
+            {/* Request Reassignment Card: never for a team lead */}
+            {isTeamLead ? null : !hasPendingReassignment(ticket) ? (
               <div className="rounded-xl border border-border bg-card p-6 shadow-xs flex items-center justify-between flex-wrap gap-4">
                 <div>
                   <h3 className="text-sm font-bold text-foreground">Request Reassignment</h3>
@@ -1373,7 +1396,7 @@ export default function EmployeeTicketUpdate() {
                   {savedWorkLogs.map((log, i) => (
                     <div key={i} className="bg-muted/40 border border-border rounded-lg p-3">
                       <div className="flex justify-between items-center text-xs text-muted-foreground mb-1">
-                        <span className="font-bold text-primary">{log.log_date}</span>
+                        <span className="font-bold text-primary">{String(log.log_date || '').slice(0, 10)}</span>
                         <span>{log.hours_spent}h</span>
                       </div>
                       <p className="text-sm text-foreground">{log.task_description}</p>
@@ -1403,18 +1426,23 @@ export default function EmployeeTicketUpdate() {
                       const res = await saveWorkLog(payload);
                       // Show the saved log in place instead of reloading the page
                       // (loadTicketData swaps the whole view for the skeleton).
-                      const savedLog = res?.work_log || { ...payload, created_at: new Date().toISOString() };
+                      const rawLog = res?.work_log || { ...payload, created_at: new Date().toISOString() };
+                      const savedLog = {
+                        ...rawLog,
+                        log_date: String(rawLog.log_date || payload.log_date || '').slice(0, 10),
+                      };
                       setSavedWorkLogs((prev) => [savedLog, ...prev].sort((a, b) => (
                         String(b.log_date || '').localeCompare(String(a.log_date || ''))
                         || String(b.created_at || '').localeCompare(String(a.created_at || ''))
                       )));
                       setWorkLogTask('');
                       setWorkLogHours('');
-                      setWorkLogDate(new Date().toISOString().split('T')[0]);
+                      setWorkLogDate(getManilaDateString());
                       setWorkLogSuccess('Work log saved successfully.');
                       setTimeout(() => setWorkLogSuccess(''), 3000);
                     } catch (err) {
-                      setWorkLogError(err?.response?.data?.message || 'Failed to save work log.');
+                      const fieldError = err?.response?.data?.errors ? Object.values(err.response.data.errors).flat()[0] : null;
+                      setWorkLogError(fieldError || err?.response?.data?.message || 'Failed to save work log.');
                     } finally {
                       setIsSavingLog(false);
                     }
@@ -1453,6 +1481,7 @@ export default function EmployeeTicketUpdate() {
                       <input
                         type="date"
                         value={workLogDate}
+                        max={getManilaDateString()}
                         onChange={(e) => setWorkLogDate(e.target.value)}
                         disabled={isSavingLog}
                         className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent disabled:opacity-50"
@@ -1570,7 +1599,7 @@ export default function EmployeeTicketUpdate() {
           onStatusChange={(id, newStatus) =>
             setTicket((prev) => ({ ...prev, status: newStatus }))
           }
-          onProofSubmitted={() => loadTicketData({ forceRefresh: true })}
+          onAfterSubmit={goToListAfterResolve}
         />
       )}
 

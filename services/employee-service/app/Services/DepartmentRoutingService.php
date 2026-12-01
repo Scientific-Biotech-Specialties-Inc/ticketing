@@ -76,8 +76,11 @@ class DepartmentRoutingService
      * The Ticketing Access "handles tickets" switch is the single setting for a department working
      * tickets: it controls both whose staff can be assigned and which departments CS can route to.
      * Departments link to that list by name, case and space insensitive.
+     *
+     * With a ticket, manager counts (and so "routable") only cover the ticket's branch, because
+     * routing only reaches the department's team leads in that branch.
      */
-    public function assignableDepartments(): array
+    public function assignableDepartments(?object $ticket = null): array
     {
         $enabled = TicketingAccess::enabledDepartmentKeys();
         if (empty($enabled)) {
@@ -92,7 +95,10 @@ class DepartmentRoutingService
             ->reject(fn ($d) => $this->isNonRoutable($d->name))
             ->values();
 
-        $counts = $this->resolver->managerCounts($departments->pluck('name')->all());
+        $counts = $this->resolver->managerCounts(
+            $departments->pluck('name')->all(),
+            $ticket ? $this->resolver->ticketBranchId($ticket) : null
+        );
 
         return $departments->map(function ($d) use ($counts) {
             $managerCount = $counts[$this->resolver->normalize((string) $d->name)] ?? 0;
@@ -124,9 +130,10 @@ class DepartmentRoutingService
             return $this->error(422, 'This department does not accept routed tickets.', 'DEPARTMENT_NOT_ROUTABLE');
         }
 
-        $managers = $this->resolver->managersFor($department);
+        // Only the department's team leads in the ticket's own branch receive it.
+        $managers = $this->resolver->managersFor($department, $this->resolver->ticketBranchId($ticket));
         if ($managers->isEmpty()) {
-            return $this->error(422, "{$department->name} has no active manager to receive this ticket.", 'DEPARTMENT_HAS_NO_MANAGER');
+            return $this->error(422, "{$department->name} has no active manager in this ticket's branch to receive it.", 'DEPARTMENT_HAS_NO_MANAGER');
         }
 
         if ($ticket->problem_category_ID === null) {
@@ -147,8 +154,22 @@ class DepartmentRoutingService
         $removedMemberIds = [];
         $priorityChanged = false;
 
-        DB::transaction(function () use ($ticketId, $department, $managerIds, $note, $priorityId, $actorId, &$previousRoute, &$removedMemberIds, &$priorityChanged) {
+        $conflict = null;
+
+        DB::transaction(function () use ($ticketId, $department, $managerIds, $note, $priorityId, $actorId, $input, &$previousRoute, &$removedMemberIds, &$priorityChanged, &$conflict) {
             $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticket) {
+                $conflict = $this->error(404, 'Ticket not found.');
+                return;
+            }
+
+            $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, $actorId, $ticket, $input['expected_updated_at'] ?? null);
+            if ($lockConflict !== null) {
+                $conflict = $lockConflict;
+                return;
+            }
+
             $previousRoute = $this->waitingRoute($ticket);
 
             $open = $this->openRows($ticketId);
@@ -221,7 +242,19 @@ class DepartmentRoutingService
                 'manager_ids' => $managerIds,
                 'note' => $note,
             ]);
+
+            try {
+                app(SLAService::class)->recordFirstResponse($ticketId, now());
+            } catch (\Throwable $e) {
+                Log::warning("Failed to record first response in route: " . $e->getMessage());
+            }
+
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         $context = $this->ticketContext($ticket);
@@ -585,7 +618,7 @@ class DepartmentRoutingService
                 }
 
                 $department = DB::table('departments')->where('id', $route->department_id)->first();
-                if ($department && $this->resolver->managersFor($department)->isNotEmpty()) {
+                if ($department && $this->resolver->managersFor($department, $this->resolver->ticketBranchId($ticket))->isNotEmpty()) {
                     return null;
                 }
 

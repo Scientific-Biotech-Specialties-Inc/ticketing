@@ -177,24 +177,33 @@ class GeminiService
                 $systemInstruction .= "INSTRUCTION: Directly cite or summarize the approved steps from the sources above to resolve the user's issue.";
             }
 
-            // The customer's own items, so the reply names which one the problem is about.
+            // The customer's own items, so the reply names which one the problem is about. Gemini only
+            // sees per chat reference numbers (1, 2, 3...), never database primary keys, so it cannot
+            // echo internal record ids to the customer. The numbers are mapped back after parsing.
+            $refToMachineId = [];
             if (!empty($assets)) {
-                $systemInstruction .= "\n\n=== CUSTOMER'S REGISTERED EQUIPMENT AND SOFTWARE (id: name, type) ===\n";
-                foreach ($assets as $asset) {
-                    $systemInstruction .= "{$asset['machine_ID']}: {$asset['name']} ({$asset['asset_type']}"
+                $systemInstruction .= "\n\n=== CUSTOMER'S REGISTERED EQUIPMENT AND SOFTWARE (ref: name, type) ===\n";
+                foreach (array_values($assets) as $idx => $asset) {
+                    $ref = $idx + 1;
+                    $refToMachineId[$ref] = (int) $asset['machine_ID'];
+                    $systemInstruction .= "{$ref}: {$asset['name']} ({$asset['asset_type']}"
                         . (!empty($asset['serial_number']) ? ", serial {$asset['serial_number']}" : '') . ")\n";
                 }
                 $systemInstruction .= "=== END CUSTOMER ITEMS ===\n" .
+                    "The ref numbers are internal. NEVER show a ref number or any id to the customer; refer to items only by name and serial number.\n" .
                     "Work out which ONE of these items the customer's problem is about. Whenever you append the JSON block, also include:\n" .
-                    '  "asset_id": <the id from this list, or null if you cannot tell>,' . "\n" .
-                    '  "asset_candidates": [<ids from this list that could match, when more than one fits>],' . "\n" .
+                    '  "asset_id": <the ref from this list, or null if you cannot tell>,' . "\n" .
+                    '  "asset_candidates": [<refs from this list that could match, when more than one fits>],' . "\n" .
                     '  "asset_mentioned": "<the equipment or software name the customer typed, or null>"' . "\n" .
-                    "Never invent an id. If the customer names equipment or software that is NOT in this list, tell them it is not registered to their account, " .
+                    "Never invent a ref. If the customer names equipment or software that is NOT in this list, tell them it is not registered to their account, " .
                     "and append the JSON block with \"escalate\": false and asset_mentioned set to what they named.";
 
-                if (!empty($knownAsset['machine_ID'])) {
-                    $systemInstruction .= "\n\nThe customer has ALREADY identified their item: {$knownAsset['machine_ID']}: {$knownAsset['name']}. " .
-                        "Do NOT ask which equipment, machine or software they are using again. Use asset_id {$knownAsset['machine_ID']} in any JSON block.";
+                $knownRef = !empty($knownAsset['machine_ID'])
+                    ? array_search((int) $knownAsset['machine_ID'], $refToMachineId, true)
+                    : false;
+                if ($knownRef !== false) {
+                    $systemInstruction .= "\n\nThe customer has ALREADY identified their item: {$knownAsset['name']}. " .
+                        "Do NOT ask which equipment, machine or software they are using again. Use asset_id {$knownRef} in any JSON block.";
                 } else {
                     $systemInstruction .= "\nIf the customer already named their equipment or software earlier in the conversation, do not ask for it again.";
                 }
@@ -277,6 +286,8 @@ class GeminiService
             }
 
             $parsed = $this->parseResponse($rawText, $messages);
+            $parsed['asset_hints'] = $this->mapAssetRefsToIds($parsed['asset_hints'] ?? [], $refToMachineId);
+            $parsed['content'] = $this->stripRecordIds($parsed['content'] ?? '');
             $parsed['rag_matched'] = $ragResult['matched'];
             $parsed['rag_sources'] = array_map(fn ($c) => [
                 'title' => $c['article_title'],
@@ -372,6 +383,44 @@ class GeminiService
             'ticket_data' => $ticketData,
             'asset_hints' => $assetHints,
         ];
+    }
+
+    /**
+     * Translate the per chat reference numbers Gemini returns back to real machine ids.
+     * A ref that is not in the map becomes null (or is dropped from the candidates), so a
+     * made up number can never resolve to another record.
+     *
+     * @param  array<int, int>  $refToMachineId
+     */
+    protected function mapAssetRefsToIds(array $hints, array $refToMachineId): array
+    {
+        if (empty($hints)) {
+            return $hints;
+        }
+
+        $resolve = fn ($ref) => is_numeric($ref) ? ($refToMachineId[(int) $ref] ?? null) : null;
+
+        $hints['asset_id'] = isset($hints['asset_id']) ? $resolve($hints['asset_id']) : null;
+        $hints['asset_candidates'] = array_values(array_filter(
+            array_map($resolve, (array) ($hints['asset_candidates'] ?? [])),
+            fn ($id) => $id !== null
+        ));
+
+        return $hints;
+    }
+
+    /**
+     * Remove internal record ids from customer facing text, e.g. "Heart Monitor (ID: 25, Serial: X)"
+     * becomes "Heart Monitor (Serial: X)". Older chat history can still contain real ids, so the
+     * model may repeat them even though the prompt no longer supplies any.
+     */
+    protected function stripRecordIds(string $text): string
+    {
+        $text = preg_replace('/\(\s*(?:machine\s+|asset\s+|item\s+|ref\s+)?(?:ID|ref)\s*[:#]?\s*\d+\s*\)/i', '', $text);
+        $text = preg_replace('/\b(?:machine\s+|asset\s+|item\s+|ref\s+)?(?:ID|ref)\s*[:#]\s*\d+\s*[,;]\s*/i', '', $text);
+        $text = preg_replace('/[ \t]{2,}/', ' ', $text);
+
+        return trim($text);
     }
 
     /**

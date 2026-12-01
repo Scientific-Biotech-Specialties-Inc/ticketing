@@ -278,15 +278,17 @@ export default function MyTickets({ mode = 'all' }) {
       });
       setTickets(uniqueTickets);
 
-      // Prefetch feedback for completed tickets if authenticated
-      if (tokenStore.getToken()) {
-        const completed = uniqueTickets.filter((t) => t.status === 'Closed' || t.status === 'Resolved').slice(0, 5);
-        completed.forEach((t) => {
-          const tId = t.id || t.ticket_ID;
-          if (tId && typeof fetchFeedbackForTicket === 'function') {
-            fetchFeedbackForTicket(tId).catch(() => {});
-          }
-        });
+      // Load the feedback state of every closed customer ticket: a closed ticket stays in My Tickets
+      // until its feedback is in, so an unchecked ticket would wrongly look like it still needs it.
+      // Re-filter once the answers are back.
+      if (tokenStore.getToken() && typeof fetchFeedbackForTicket === 'function') {
+        const closed = uniqueTickets
+          .filter((t) => t.status === 'Closed' && !(t.is_internal || t.ticket_type === 'Internal'))
+          .slice(0, 50);
+        if (closed.length > 0) {
+          Promise.allSettled(closed.map((t) => fetchFeedbackForTicket(t.ticket_ID || t.id)))
+            .then(() => setFeedbackVersion((v) => v + 1));
+        }
       }
     } catch (err) {
       if (err?.response?.status !== 401) {
@@ -501,7 +503,15 @@ export default function MyTickets({ mode = 'all' }) {
 
       return true;
     });
-  }, [filters, isHistory, tickets]);
+  }, [filters, isHistory, tickets, feedbackVersion]);
+
+  // Closed customer tickets still waiting for the customer's feedback (shown in the banner).
+  const pendingFeedbackTickets = useMemo(() => (
+    tickets.filter((t) => t.status === 'Closed'
+      && !(t.is_internal || t.ticket_type === 'Internal')
+      && !hasFeedbackBeenSubmitted(t.id)
+      && !hasFeedbackBeenSubmitted(t.ticket_ID))
+  ), [tickets, feedbackVersion]);
 
   const [page, setPage] = useState(1);
   const itemsPerPage = 10;
@@ -1127,6 +1137,39 @@ export default function MyTickets({ mode = 'all' }) {
           )
         }
       />
+
+      {!isHistory && pendingFeedbackTickets.length > 0 && (
+        <div
+          role="status"
+          data-testid="feedback-pending-banner"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-brand-primary/20 bg-brand-primary/5 p-4"
+        >
+          <div className="flex items-start gap-2">
+            <MessageCircle size={16} className="text-brand-primary shrink-0 mt-0.5" />
+            <div className="text-sm">
+              <p className="font-semibold text-dark-slate">
+                {pendingFeedbackTickets.length === 1
+                  ? `Ticket ${pendingFeedbackTickets[0].id || pendingFeedbackTickets[0].ticket_number} is closed`
+                  : `${pendingFeedbackTickets.length} closed tickets are waiting for your feedback`}
+              </p>
+              <p className="text-muted-slate">
+                Tell us how we did. Once you submit your feedback, the ticket moves to your Ticket History.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              const t = pendingFeedbackTickets[0];
+              const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
+              navigate(`/history/${ticketId}?feedback=1`, { state: { ticket: t, backPath: '/my-tickets' } });
+            }}
+          >
+            Submit Feedback
+          </Button>
+        </div>
+      )}
 
       {!isHistory && (
         <div className="flex border-b border-gray-200 gap-2">

@@ -26,7 +26,12 @@ class DepartmentRoutingController extends Controller
             return response()->json(['message' => 'Only Customer Service can route tickets to a department.'], 403);
         }
 
-        return response()->json(['departments' => $this->routing->assignableDepartments()]);
+        // With ticket_id the list reflects that ticket's branch (its team leads only).
+        $ticket = $request->filled('ticket_id')
+            ? \Illuminate\Support\Facades\DB::table('tickets')->where('ticket_ID', (int) $request->query('ticket_id'))->first()
+            : null;
+
+        return response()->json(['departments' => $this->routing->assignableDepartments($ticket)]);
     }
 
     /**
@@ -50,6 +55,7 @@ class DepartmentRoutingController extends Controller
             'department_id' => ['required', 'integer'],
             'priority_ID' => ['nullable', 'integer', 'exists:ticket_priorities,priority_ID'],
             'note' => ['nullable', 'string', 'max:500'],
+            'expected_updated_at' => ['nullable', 'string', 'max:64'],
         ]);
 
         $actor = $this->resolver->employeeForUser($user);

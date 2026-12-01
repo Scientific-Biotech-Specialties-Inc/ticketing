@@ -41,12 +41,34 @@ describe('EscalationRowActions', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows the With Branch Admin badge once the ticket moved up', () => {
-    render(
-      <EscalationRowActions ticket={ticket({ can_escalate_to_branch_admin: false, escalated_to_branch_admin: true })} />
+  it('shows no badge or button once the ticket moved up to the branch admin', () => {
+    const { container } = render(
+      <EscalationRowActions ticket={ticket({ can_escalate_to_branch_admin: false, escalated_to_branch_admin: true, escalation_timer: null })} />
     );
-    expect(screen.getByText('With Branch Admin')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /escalate/i })).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText('With Branch Admin')).not.toBeInTheDocument();
+  });
+
+  it('hides Acknowledge in escalateOnly mode but keeps Escalate', () => {
+    render(<EscalationRowActions ticket={ticket()} escalateOnly />);
+    expect(screen.getByRole('button', { name: /^escalate$/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /acknowledge/i })).not.toBeInTheDocument();
+  });
+
+  it('hides Escalate in acknowledgeOnly mode but keeps Acknowledge', () => {
+    render(<EscalationRowActions ticket={ticket()} acknowledgeOnly />);
+    expect(screen.queryByRole('button', { name: /^escalate/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /acknowledge/i })).toBeInTheDocument();
+  });
+
+  it('renders nothing in acknowledgeOnly mode when only Escalate would apply', () => {
+    const { container } = render(
+      <EscalationRowActions
+        ticket={ticket({ can_escalate_to_branch_admin: false, no_branch_admin: true, escalation_timer: null })}
+        acknowledgeOnly
+      />
+    );
+    expect(container).toBeEmptyDOMElement();
   });
 
   it('shows a disabled Escalate when the branch has no branch admin', () => {

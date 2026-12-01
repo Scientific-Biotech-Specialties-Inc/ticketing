@@ -699,6 +699,8 @@ class TicketStateMachine
         $actor = null
     ): array {
         $ticketId = is_numeric($ticket) ? (int)$ticket : (int)$ticket->ticket_ID;
+        // Notifications are stored with second precision, so compare from the start of this second.
+        $transitionStartedAt = now()->startOfSecond();
         $ticketRecord = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
 
         if (!$ticketRecord) {
@@ -1001,10 +1003,12 @@ class TicketStateMachine
                 $reason = $context['reason'] ?? null;
                 if ($reason) {
                     $isStaff = in_array(strtolower($actorType), ['employee', 'admin', 'superadmin', 'cs', 'customerservice'], true);
-                    if ($isStaff && $actorId > 0) {
+                    // An approved hold request carries the requesting employee's reason: the note is theirs.
+                    $noteAuthorId = (int) ($context['hold_reason_author_id'] ?? 0) ?: $actorId;
+                    if ($isStaff && $noteAuthorId > 0) {
                         DB::table('internal_notes')->insert([
                             'ticket_id' => $ticketId,
-                            'employee_id' => $actorId,
+                            'employee_id' => $noteAuthorId,
                             'note' => 'Hold reason: ' . $reason,
                             'created_at' => now(),
                             'updated_at' => now(),
@@ -1095,6 +1099,13 @@ class TicketStateMachine
             ]);
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast ticket change for ticket {$ticketId}: " . $e->getMessage());
+        }
+
+        // Tell the customer about a status they can see, unless the action already did.
+        try {
+            app(CustomerStatusNotifier::class)->scheduleFor($ticketId, $currentState, $resolvedTargetState, (string) $actorType, $transitionStartedAt);
+        } catch (\Throwable $e) {
+            Log::warning("Failed to schedule the customer status notification for ticket {$ticketId}: " . $e->getMessage());
         }
 
         // Tell PRS about tickets it raised. Queued, so a port-forwarded PRS that is slow or down

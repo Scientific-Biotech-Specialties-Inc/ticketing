@@ -22,7 +22,7 @@ class WorkLog extends Model
 
     protected $casts = [
         'hours_spent' => 'decimal:2',
-        'log_date' => 'date',
+        'log_date' => 'date:Y-m-d',
     ];
 
     public function employee()

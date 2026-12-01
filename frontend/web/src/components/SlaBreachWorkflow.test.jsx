@@ -5,6 +5,7 @@ import CustomerTicketDetailModal from './CustomerTicketDetailModal';
 import TicketInfoModal from './employee/TicketInfoModal';
 import { renderTicketSlaBadge, TicketSummary } from './CSModals';
 import NotificationItem from './notifications/NotificationItem';
+import { useAuth } from '@/context/AuthContext';
 
 // Mock dependencies
 const mockNavigate = vi.fn();
@@ -65,6 +66,9 @@ describe('SLA Breach Alert & Status Workflow Tests', () => {
     department: 'Facilities',
     sla_status: 'Breached',
     resolution_due_at: '2026-10-22T08:00:00Z',
+    response_due_at: '2026-10-22T02:00:00Z',
+    first_response_at: '2026-10-22T01:30:00Z',
+    response_sla_status: 'MET',
     due_at: '2026-10-22T08:00:00Z',
     assigned: [
       { id: 6, name: 'David Kim', department: 'Facilities', status: 'active' },
@@ -84,6 +88,48 @@ describe('SLA Breach Alert & Status Workflow Tests', () => {
     expect(screen.getByText("We're running behind our target")).toBeInTheDocument();
     expect(screen.getByText(/Expected fix was/i)).toBeInTheDocument();
     expect(screen.queryByText(/On track/i)).not.toBeInTheDocument();
+    expect(screen.getByText('SLA Due Date')).toBeInTheDocument();
+    expect(screen.getByText('SLA Due Date').closest('div')).toHaveTextContent(/Oct 22, 4:00 PM PHT/i);
+    expect(screen.getByText('Response SLA')).toBeInTheDocument();
+    expect(screen.getByText('Response SLA').closest('div')).toHaveTextContent(/Responded Oct 22, 9:30 AM PHT \(Met\)/i);
+  });
+
+  it('hides internal SLA cards and breach jargon for customers, and avoids fake "today" fallback', () => {
+    useAuth.mockReturnValue({
+      user: { id: 1, name: 'Metro General Hospital', role: 'customer' },
+    });
+
+    try {
+      const { rerender } = render(
+        <CustomerTicketDetailModal
+          ticket={breachedTicket}
+          onClose={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('Taking longer than expected')).toBeInTheDocument();
+      expect(screen.queryByText('SLA Due Date')).not.toBeInTheDocument();
+      expect(screen.queryByText('Response SLA')).not.toBeInTheDocument();
+      expect(screen.queryByText('SLA Breached')).not.toBeInTheDocument();
+
+      rerender(
+        <CustomerTicketDetailModal
+          ticket={{
+            ...breachedTicket,
+            sla_status: 'On Track',
+            resolution_due_at: null,
+            due_at: null,
+          }}
+          onClose={vi.fn()}
+        />
+      );
+      expect(screen.getByText('On track')).toBeInTheDocument();
+      expect(screen.queryByText(/expected by today/i)).not.toBeInTheDocument();
+    } finally {
+      useAuth.mockReturnValue({
+        user: { id: 6, emp_id: 6, name: 'David Kim', role: 'technician' },
+      });
+    }
   });
 
   it('covers AC-12: displays prominent Breached badge and resolution target in Employee TicketInfoModal', () => {

@@ -89,7 +89,10 @@ import {
   formatRelativePHT,
   getAssigneeInfo,
   getAllAssignees,
+  resolveTicketSlaDueDate,
+  formatTicketResponseSla,
 } from './ticket-modal';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 import CustomerTicketDetailModal from './CustomerTicketDetailModal';
 import HoldRequestDecisionCard from './ticket-modal/HoldRequestDecisionCard';
 import ManagerReassignmentCard from './ticket-modal/ManagerReassignmentCard';
@@ -184,6 +187,8 @@ const performTicketEscalation = async ({ ticket, managers = [], departments = []
     ticketId,
     statusId: 5, // Escalated
     escalation_reason: reason,
+    // Only the people CS picked in the escalation dialog are notified.
+    escalation_recipient_ids: managers.map((m) => Number(m.id)).filter(Boolean),
     assignedByEmail: userEmail,
   });
 
@@ -990,7 +995,7 @@ const getMessagesPath = () => {
   return '/cs/messages';
 };
 
-export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, onCloseTicket, onCancelTicket, readOnly = false, isLoadingDetails = false, onManagerReassignmentSeen }) {
+export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, onCloseTicket, onCancelTicket, readOnly = false, triageLockNotice = '', isLoadingDetails = false, onManagerReassignmentSeen }) {
   // Follow the backend while the summary is open so assignee/status changes made elsewhere
   // (another CS agent, the employee accepting) show up without closing and reopening it.
   const { ticket: liveTicket, refresh: refreshLiveTicket } = useLiveTicket(ticketProp);
@@ -1050,9 +1055,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const [currentHoldReason, setCurrentHoldReason] = useState(ticket?.hold_reason || '');
 
   // Dynamic SLA Due Date & SLA Status states
-  const [currentSlaDueDate, setCurrentSlaDueDate] = useState(
-    ticket?.resolution_due_at || ticket?.due_at || ticket?.sla_due_date || ticket?.sla?.resolution?.target || null
-  );
+  const [currentSlaDueDate, setCurrentSlaDueDate] = useState(resolveTicketSlaDueDate(ticket));
   const [currentSlaStatus, setCurrentSlaStatus] = useState(
     ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null)
   );
@@ -1118,7 +1121,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     setCurrentPriority(ticket?.priority || 'Low');
     setCurrentStatus(ticket?.status || 'Pending');
     setCurrentHoldReason(ticket?.hold_reason || '');
-    setCurrentSlaDueDate(ticket?.resolution_due_at || ticket?.due_at || ticket?.sla_due_date || ticket?.sla?.resolution?.target || null);
+    setCurrentSlaDueDate(resolveTicketSlaDueDate(ticket));
     setCurrentSlaStatus(ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null));
     setCurrentLastReminder(ticket?.last_reminder_sent_at || null);
 
@@ -1140,6 +1143,14 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   useEffect(() => {
     if (ticket?.status) setCurrentStatus(ticket.status);
   }, [ticket?.status]);
+
+  // Reflect live SLA updates fetched by useLiveTicket or broadcast events.
+  useEffect(() => {
+    const nextDue = resolveTicketSlaDueDate(ticket);
+    if (nextDue) setCurrentSlaDueDate(nextDue);
+    const nextStatus = ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null);
+    if (nextStatus) setCurrentSlaStatus(nextStatus);
+  }, [ticket?.resolution_due_at, ticket?.due_at, ticket?.sla_due_date, ticket?.sla_due_at, ticket?.sla_status, ticket?.slaStatus, ticket?.status]);
 
   // Live label changes arrive with the ticket changed broadcast (custom_status on the ticket).
   useEffect(() => {
@@ -2138,6 +2149,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         }
       >
         {/* Alerts & Notifications */}
+        {triageLockNotice && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs p-3 rounded-xl flex items-center gap-2 shadow-xs" data-testid="triage-lock-banner">
+            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{triageLockNotice}</span>
+          </div>
+        )}
+
         {actionSuccessNotice && (
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-xl flex items-center justify-between gap-2 shadow-xs">
             <div className="flex items-center gap-2">
@@ -2370,6 +2388,12 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         {/* 6. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            <EscalationTimerPanel
+              ticketId={cleanTicketId}
+              enabled={Boolean(cleanTicketId && !ticket?.isMock)}
+              showSkeleton={currentStatus === 'Escalated' || Boolean(ticket?.escalation_timer)}
+            />
+
             {/* FieldGrid: 2-column layout */}
             <FieldGrid
               requestor={ticket.customer || ticket.requestor || ticket.created_by_name || 'Customer One (St. Jude Medical Center)'}
@@ -2387,6 +2411,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
               }
               slaDueDate={currentSlaDueDate ? formatPHT(currentSlaDueDate) : (ticket.date ? `Filed ${formatPHT(ticket.date)}` : '—')}
               slaStatusBadge={renderTicketSlaBadge(currentSlaStatus, currentSlaDueDate)}
+              responseSla={formatTicketResponseSla(ticket)}
               dateFiled={ticket.date || ticket.date_created || ticket.created_at ? formatPHT(ticket.date || ticket.date_created || ticket.created_at) : null}
             />
 
@@ -2919,7 +2944,11 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     lockedDept || (['it', 'service'].includes(String(ticket?.department || '').trim().toLowerCase()) ? ticket.department : '')
   );
   const [deptAutoNotice, setDeptAutoNotice] = useState('');
-  const [selectedEmployees, setSelectedEmployees] = useState(ticket?.assigned || []);
+  // Employees hidden from the list (the manager themself) are never pre-selected either: they could
+  // not be removed from the selection, and the eligibility check would reject them on save.
+  const [selectedEmployees, setSelectedEmployees] = useState(() =>
+    (ticket?.assigned || []).filter((id) => !(excludeEmployeeIds || []).some((x) => String(x) === String(id)))
+  );
   const [showConfirm, setShowConfirm] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [previewFile, setPreviewFile] = useState(null);
@@ -2948,7 +2977,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     setRouteDepartmentsLoading(true);
     setRouteDepartmentsError('');
     try {
-      const list = await getAssignableDepartments();
+      const list = await getAssignableDepartments({ ticketId: ticket?.ticket_ID || ticket?.id });
       setRouteDepartments(Array.isArray(list) ? list : []);
       setDepartmentRoutingAvailable(true);
     } catch (err) {
@@ -2962,7 +2991,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     } finally {
       setRouteDepartmentsLoading(false);
     }
-  }, [lockedDept]);
+  }, [lockedDept, ticket?.ticket_ID, ticket?.id]);
 
   useEffect(() => {
     loadRouteDepartments();
@@ -3134,11 +3163,17 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     }
 
     if (eligibleEmployeesList.length > 0) {
-      const disqualified = selectedEmployees.some(
+      const disqualified = selectedEmployees.filter(
         (id) => !eligibleEmployeesList.some((e) => Number(e.id) === Number(id))
       );
-      if (disqualified) {
-        setValidationError('One or more selected employees do not meet the category eligibility rules. Please select only eligible personnel.');
+      if (disqualified.length > 0) {
+        // Name who is blocking the save (for example a pre-selected assignee who is now on leave).
+        const names = disqualified.map((id) => {
+          const emp = ineligibleEmployeesList.find((e) => Number(e.id) === Number(id))
+            || employees.find((e) => Number(e.id) === Number(id));
+          return emp?.name || `Employee #${id}`;
+        });
+        setValidationError(`Not eligible for this ticket: ${names.join(', ')}. Remove them and select only eligible personnel.`);
         return;
       }
     }
@@ -3203,6 +3238,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
         departmentId: selectedDepartmentId,
         priorityId: priorityIds[priority],
         note: routeNote.trim(),
+        expectedUpdatedAt: ticket?.updated_at ?? ticket?.last_updated ?? ticket?.lastUpdate ?? null,
       });
       await onRouted?.(result);
       onClose();

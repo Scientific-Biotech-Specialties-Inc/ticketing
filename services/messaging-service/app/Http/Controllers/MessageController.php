@@ -221,7 +221,7 @@ class MessageController extends Controller
             $role = strtolower($user->role ?? '');
             $isCS = str_contains($dept, 'customer service') || str_contains($dept, 'support') || $dept === 'cs' || str_contains($role, 'cs');
             $cleanRole = str_replace([' ', '_', '-'], '', $role);
-            $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin']);
+            $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin', 'branchadmin']);
 
             $empId = (int) $user->emp_id;
             $isRequester = ((int) $ticketRecord->requested_by === $empId);
@@ -497,7 +497,7 @@ class MessageController extends Controller
 
             $isCS = str_contains($dept, 'customer service') || str_contains($dept, 'support') || $dept === 'cs' || str_contains($role, 'cs');
             $cleanRole = str_replace([' ', '_', '-'], '', $role);
-            $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin']);
+            $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin', 'branchadmin']);
 
             $isRequester = ((int)$ticketRecord->requested_by === (int)$senderId);
             $isAssigned = ((int)$ticketRecord->assigned_to === (int)$senderId);
@@ -518,7 +518,9 @@ class MessageController extends Controller
                     $senderRole = 'Customer Support';
                 } elseif ($isAdmin) {
                     $senderType = 'employee';
-                    $senderRole = in_array($cleanRole, ['superadmin', 'super_admin']) ? 'Super Admin' : 'IT Admin';
+                    $senderRole = in_array($cleanRole, ['superadmin', 'super_admin'])
+                        ? 'Super Admin'
+                        : ($cleanRole === 'branchadmin' ? 'Branch Admin' : 'IT Admin');
                 } elseif ($isAssigned) {
                     $internalMode = $messagingConfig['internal']['mode'] ?? 'requestor_cs_delegated';
                     if ($internalMode === 'requestor_cs_only') {
@@ -546,6 +548,8 @@ class MessageController extends Controller
                     $senderType = 'employee';
                     if (in_array($cleanRole, ['superadmin', 'super_admin'])) {
                         $senderRole = 'Super Admin';
+                    } elseif ($cleanRole === 'branchadmin') {
+                        $senderRole = 'Branch Admin';
                     } elseif (in_array($cleanRole, ['admin', 'itadmin', 'it_admin'])) {
                         $senderRole = 'IT Admin';
                     } elseif (!empty($rawRole)) {
@@ -1160,7 +1164,7 @@ class MessageController extends Controller
                 $role = strtolower($user->role ?? '');
                 $isCS = str_contains($dept, 'customer service') || str_contains($dept, 'support') || $dept === 'cs' || str_contains($role, 'cs');
                 $cleanRole = str_replace([' ', '_', '-'], '', $role);
-                $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin']);
+                $isAdmin = in_array($cleanRole, ['superadmin', 'super_admin', 'admin', 'itadmin', 'it_admin', 'branchadmin']);
                 $empId = (int) $user->emp_id;
                 $isRequester = ((int) $ticketRecord->requested_by === $empId);
                 if (!$isCS && !$isAdmin && !$isRequester && $this->isEmployeeAssignedToTicket($empId, $ticketRecord)) {

@@ -86,6 +86,7 @@ class AuthController extends Controller
         if (!$result['success']) {
             return response()->json([
                 'message' => $result['message'],
+                'code' => $result['code'] ?? null,
                 'user' => null,
                 'token' => null,
                 'is_first_login' => false,
@@ -302,6 +303,9 @@ class AuthController extends Controller
         if ($request->has('department') && !empty($request->query('department'))) {
             $query->where('department', $request->query('department'));
         }
+
+        // CS staff only see employees of their own branch.
+        \App\Support\CsBranchStaffScope::apply($query, $user);
 
         $employees = $query->orderBy('first_name')->get();
 

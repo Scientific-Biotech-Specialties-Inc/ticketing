@@ -366,8 +366,9 @@ class SlaLinkAndCsFilterTest extends TestCase
     {
         $t = $this->queueFixtures();
 
+        // Finished tickets (here the closed one) are left out of Incoming: they belong in History.
         $this->assertSame(
-            $this->sorted([$t['open'], $t['pending'], $t['reopened'], $t['closed'], $t['onhold']]),
+            $this->sorted([$t['open'], $t['pending'], $t['reopened'], $t['onhold']]),
             $this->ids(['scope' => 'incoming'])
         );
         $this->assertSame(

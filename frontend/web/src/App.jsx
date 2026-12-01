@@ -490,6 +490,7 @@ function App() {
                 <Route path="reports" element={<AdminReports />} />
                 <Route path="ticketing-employees" element={<AdminTicketingEmployees />} />
                 <Route path="escalations" element={<AdminEscalations />} />
+                <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
                 <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />

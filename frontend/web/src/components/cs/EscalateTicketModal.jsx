@@ -87,20 +87,38 @@ export default function EscalateTicketModal({
   // Same rules the server uses when escalating: team leads first, or the branch admin when there are none.
   const { preview, loading: loadingManagers, error: previewError } = useEscalationPreview(cleanTicketId, null, isOpen);
 
+  // The team leads CS ticked; a branch admin first step has no choice to make.
+  const [selectedLeadIds, setSelectedLeadIds] = useState([]);
+
   useEffect(() => {
     setEscalationReason('');
     setValidationError('');
+    setSelectedLeadIds([]);
   }, [isOpen]);
 
   if (!isOpen || !ticket) return null;
 
-  const recipients = firstStepRecipients(preview);
-  const hasRecipients = recipients.length > 0;
+  const firstStep = firstStepRecipients(preview);
+  const hasRecipients = firstStep.length > 0;
+  const picksTeamLeads = preview?.first_level === 'team_lead';
+  const recipients = picksTeamLeads
+    ? firstStep.filter((p) => selectedLeadIds.includes(Number(p.id)))
+    : firstStep;
+
+  const toggleTeamLead = (person) => {
+    const id = Number(person.id);
+    setValidationError('');
+    setSelectedLeadIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   const handleConfirm = async (e) => {
     e.preventDefault();
     if (!hasRecipients) {
-      setValidationError('Nobody can receive this escalation: there is no team lead, branch admin or superadmin for it.');
+      setValidationError('Nobody can receive this escalation: there is no team lead or branch admin for it.');
+      return;
+    }
+    if (recipients.length === 0) {
+      setValidationError('Select at least one team lead to escalate to.');
       return;
     }
     if (!escalationReason.trim()) {
@@ -165,8 +183,8 @@ export default function EscalateTicketModal({
               Escalation Routing
             </span>
             <p className="text-xs text-slate-600 leading-relaxed">
-              The ticket goes to the team lead of each assigned employee&apos;s department. With no team lead, it goes
-              straight to the branch admin. A team lead can pass it on to the branch admin later.
+              The ticket goes to the team lead of each assigned employee&apos;s department. An unassigned ticket goes
+              to every team lead in its branch. With no team lead, it goes straight to the branch admin. A team lead can pass it on to the branch admin later.
             </p>
           </div>
 
@@ -174,7 +192,13 @@ export default function EscalateTicketModal({
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
               Escalation Recipients
             </label>
-            <EscalationChainPreview preview={preview} loading={loadingManagers} error={previewError} />
+            <EscalationChainPreview
+              preview={preview}
+              loading={loadingManagers}
+              error={previewError}
+              selectedIds={picksTeamLeads ? selectedLeadIds : null}
+              onToggleTeamLead={picksTeamLeads ? toggleTeamLead : null}
+            />
           </div>
 
           {hasRecipients && (
@@ -214,7 +238,7 @@ export default function EscalateTicketModal({
           <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 flex items-start gap-2.5 text-xs text-blue-900">
             <Clock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              Upon confirmation, the ticket moves to <strong>Escalated</strong> and everyone in the first step above is notified. The assigned employees keep the ticket.
+              Upon confirmation, the ticket moves to <strong>Escalated</strong> and the people you selected above are notified. The assigned employees keep the ticket.
             </p>
           </div>
 
@@ -231,7 +255,7 @@ export default function EscalateTicketModal({
             </Button>
             <Button
               type="submit"
-              disabled={isEscalating || !hasRecipients || loadingManagers}
+              disabled={isEscalating || recipients.length === 0 || loadingManagers}
               className="bg-[#252578] hover:bg-[#1e1e60] text-white px-5 flex items-center gap-1.5"
             >
               {isEscalating ? (

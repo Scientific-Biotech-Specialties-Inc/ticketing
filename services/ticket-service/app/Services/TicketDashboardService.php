@@ -523,6 +523,9 @@ class TicketDashboardService
                 $query->where('t.is_internal', false);
             }
 
+            // The viewer's branch limit goes on before the tab counts so they only count this branch.
+            app(CsBranchScope::class)->apply($query, $filters['branch_scope'] ?? CsBranchScope::ALL);
+
             // Spec 0037 (AC-14, AC-16): the CS queue tabs. No scope keeps the old
             // behaviour (every ticket), which CS History, the manager pages, and
             // Messaging rely on.
@@ -782,6 +785,9 @@ class TicketDashboardService
                     'slaStatus' => $slaMetrics['status'],
                     'resolution_due_at' => $slaMetrics['due_at'],
                     'due_at' => $slaMetrics['due_at'],
+                    'response_due_at' => $row->response_due_at ? Carbon::parse($row->response_due_at)->toIso8601String() : null,
+                    'first_response_at' => $row->first_response_at ? Carbon::parse($row->first_response_at)->toIso8601String() : null,
+                    'response_sla_status' => $row->response_sla_status ?? ($this->slaService->evaluateSlaStatusForTicket($row)['response_sla_status'] ?? null),
                     'time_remaining_minutes' => $slaMetrics['time_remaining_minutes'],
                     'is_breached' => $slaMetrics['is_breached'],
                     'is_at_risk' => $slaMetrics['is_at_risk'],
@@ -931,13 +937,16 @@ class TicketDashboardService
     /**
      * Spec 0037: the Incoming tab's membership, formerly computed in CSIncoming.jsx.
      * Excludes tickets with a pending reassignment, accepted tickets unless Reopened,
-     * and Pending Evaluation tickets unless Reopened.
+     * Pending Evaluation tickets unless Reopened, In Progress tickets (someone is working them),
+     * and finished tickets (Resolved, Closed, Discarded, Cancelled), which belong in History.
+     * These are the same statuses the Incoming page hides, so the tab counts match the list.
      */
     public function applyIncomingScope($query): void
     {
         $query->whereRaw("NOT {$this->pendingReassignSql()}")
             ->whereRaw("NOT ({$this->acceptedAssignmentSql()} AND ts.status_name NOT IN ('Reopened', 'Reopen'))")
-            ->where('ts.status_name', '!=', 'Pending Evaluation');
+            ->where('ts.status_name', '!=', 'Pending Evaluation')
+            ->whereNotIn('ts.status_name', ['In Progress', 'Resolved', 'Closed', 'Discarded', 'Discarded by Customer', 'Cancelled']);
     }
 
     /**

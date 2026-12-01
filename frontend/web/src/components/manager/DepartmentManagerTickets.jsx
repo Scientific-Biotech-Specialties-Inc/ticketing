@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
-  RefreshCw,
   UserCheck,
   UserPlus,
   ArrowLeft,
@@ -29,7 +28,8 @@ import ManagerTicketActions from '@/components/manager/ManagerTicketActions';
 import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import ProofCompletionModal from '@/components/employee/ProofCompletionModal';
-import MyTicketsPanel from '@/components/manager/ManagerMyTicketsPanel';
+import MyTicketsPanel, { ManagerMyTicketWorkActions } from '@/components/manager/ManagerMyTicketsPanel';
+import ManagerReassignmentDecision from '@/components/manager/ManagerReassignmentDecision';
 import {
   getManagerTickets,
   getAssignableEmployees,
@@ -56,6 +56,9 @@ export default function DepartmentManagerTickets({
   subjectColumnLabel = 'Subject & Equipment',
   emptyTitle,
   emptyDescription,
+  // Hide the row's Escalate button (rows keep Assign/Reassign and Acknowledge; the ticket modal
+  // still offers escalation).
+  hideRowEscalate = false,
 }) {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -64,7 +67,6 @@ export default function DepartmentManagerTickets({
   const [tickets, setTickets] = useState([]);
   const [serverTime, setServerTime] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -95,7 +97,6 @@ export default function DepartmentManagerTickets({
 
   const loadTickets = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
-    setRefreshing(true);
     setLoadError('');
     try {
       const data = await getManagerTickets();
@@ -109,7 +110,6 @@ export default function DepartmentManagerTickets({
       setLoadError(err?.response?.data?.message || 'Failed to load your department tickets. Please refresh.');
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   }, []);
 
@@ -299,27 +299,15 @@ export default function DepartmentManagerTickets({
         title={title}
         subtitle={subtitle}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate(`${routeBase}/dashboard`)}
-              className="text-xs gap-1.5 cursor-pointer text-[#252578] border-[#252578]/30 hover:bg-[#252578]/5"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>SLA Dashboard</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => loadTickets({ silent: false })}
-              disabled={refreshing}
-              className="text-xs gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5', refreshing && 'animate-spin')} />
-              <span>Refresh</span>
-            </Button>
-          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate(`${routeBase}/dashboard`)}
+            className="text-xs gap-1.5 cursor-pointer text-[#252578] border-[#252578]/30 hover:bg-[#252578]/5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>SLA Dashboard</span>
+          </Button>
         }
       />
 
@@ -341,6 +329,12 @@ export default function DepartmentManagerTickets({
         allLabel="All Tickets"
         view={view}
         onViewChange={setView}
+        onClaimed={(_ticket, text) => {
+          setNotice({ tone: 'success', text: `${text} Find it under My Tickets.` });
+          setView('mine');
+          window.dispatchEvent(new Event('notifications:updated'));
+          loadTickets({ silent: true });
+        }}
         extraTabs={[
           {
             key: 'mine',
@@ -352,9 +346,7 @@ export default function DepartmentManagerTickets({
                 loading={loading}
                 managerBase={routeBase}
                 onOpen={setDetailModalTicket}
-                onResolve={(t) => { setNotice(null); setResolveTarget(t); }}
                 onChanged={() => loadTickets({ silent: true })}
-                onNotice={setNotice}
               />
             ),
           },
@@ -506,6 +498,18 @@ export default function DepartmentManagerTickets({
                             {t.escalation_timer && (
                               <EscalationCountdownBadge timer={t.escalation_timer} serverTime={serverTime} className="text-[10px]" />
                             )}
+                            {t.reassignmentRequested && (
+                              <span
+                                data-testid="pending-reassignment-badge"
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-warning/15 text-warning w-fit"
+                                title={[
+                                  t.reassignmentRequestedBy ? `Requested by ${t.reassignmentRequestedBy}` : '',
+                                  t.reassignmentReason ? `Reason: ${t.reassignmentReason}` : '',
+                                ].filter(Boolean).join('. ')}
+                              >
+                                Pending Reassignment
+                              </span>
+                            )}
                           </div>
                         </TableCell>
 
@@ -563,7 +567,11 @@ export default function DepartmentManagerTickets({
                               {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
                               <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
                             </Button>
-                            <EscalationRowActions ticket={t} onChanged={() => loadTickets({ silent: true })} />
+                            <EscalationRowActions
+                              ticket={t}
+                              onChanged={() => loadTickets({ silent: true })}
+                              acknowledgeOnly={hideRowEscalate}
+                            />
                           </div>
                         </TableCell>
                       </TableRow>
@@ -619,10 +627,16 @@ export default function DepartmentManagerTickets({
         <ProofCompletionModal
           ticket={resolveTarget}
           onClose={() => setResolveTarget(null)}
-          onProofSubmitted={() => {
-            setNotice({ tone: 'success', text: `Proof sent for ${resolveTarget.id}. Customer Service will evaluate it and mark it Resolved.` });
+          onProofSubmitted={(_id, targetStatus) => {
+            setNotice({
+              tone: 'success',
+              text: targetStatus === 'Resolved'
+                ? `${resolveTarget.id} is now Resolved.`
+                : `Proof sent for ${resolveTarget.id}. Customer Service will evaluate it and mark it Resolved.`,
+            });
             loadTickets({ silent: true });
           }}
+          onAfterSubmit={() => setView('mine')}
         />
       )}
 
@@ -632,8 +646,41 @@ export default function DepartmentManagerTickets({
           isOpen={Boolean(detailModalTicket)}
           onClose={() => setDetailModalTicket(null)}
           hideMessageButton
-          extraActions={
+          // Like the CS ticket modal: a pending reassignment request from the team lead's staff is
+          // approved or rejected right here, at the top of the Details tab.
+          decisionPanel={
+            <ManagerReassignmentDecision
+              ticket={detailModalTicket}
+              staff={assignableStaff}
+              department={managerDepartment}
+              managerId={managerId}
+              onDone={async (result) => {
+                setDetailModalTicket(null);
+                setNotice(result);
+                window.dispatchEvent(new Event('notifications:updated'));
+                await loadTickets({ silent: true });
+              }}
+            />
+          }
+          // While a reassignment request waits on the team lead, the only choices are in the decision
+          // card (approve and reassign, reject, or take it myself): no other footer actions.
+          extraActions={detailModalTicket.can_respond_reassignment ? null : (
             <>
+              {detailModalTicket.assignedToMe && !detailModalTicket.canAccept && (
+                <ManagerMyTicketWorkActions
+                  ticket={detailModalTicket}
+                  onResolve={(t) => {
+                    setDetailModalTicket(null);
+                    setNotice(null);
+                    setResolveTarget(t);
+                  }}
+                  onNotice={(n) => {
+                    setDetailModalTicket(null);
+                    setNotice(n);
+                  }}
+                  onChanged={() => loadTickets({ silent: true })}
+                />
+              )}
               <ManagerTicketActions
                 ticket={detailModalTicket}
                 onDone={async (text) => {
@@ -667,10 +714,11 @@ export default function DepartmentManagerTickets({
                 </Button>
               ) : null}
             </>
-          }
+          )}
           assignLabel="Edit & reassign"
           onAssign={
-            detailModalTicket.assignedToMe && !detailModalTicket.canReassign && !detailModalTicket.canAccept
+            detailModalTicket.can_respond_reassignment
+              || (detailModalTicket.assignedToMe && !detailModalTicket.canReassign && !detailModalTicket.canAccept)
               ? undefined
               : () => {
                   const t = detailModalTicket;

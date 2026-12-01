@@ -1724,9 +1724,11 @@ class SLAService
      * departments it covers; otherwise the department's highest ranked active manager is used.
      * Assignees themselves are never returned as their own escalation manager.
      *
+     * @param  int|null  $branchId  look for managers in this branch instead of each assignee's own
+     *                              branch (the escalation chain passes the ticket's branch)
      * @return array<int, object> employee rows, unique by emp_id
      */
-    public function resolveAssigneeDepartmentManagers($ticket): array
+    public function resolveAssigneeDepartmentManagers($ticket, ?int $branchId = null): array
     {
         $ticketId = (int) ($ticket->ticket_ID ?? 0);
 
@@ -1741,7 +1743,7 @@ class SLAService
         if (!empty($ticket->assigned_to)) {
             $assigneeIds[] = (int) $ticket->assigned_to;
         }
-        return $this->resolveManagersForEmployees($assigneeIds);
+        return $this->resolveManagersForEmployees($assigneeIds, $branchId);
     }
 
     /**
@@ -1750,9 +1752,11 @@ class SLAService
      * employees CS is about to assign.
      *
      * @param  int[]  $assigneeIds
+     * @param  int|null  $branchId  look for managers in this branch instead of each employee's own
+     *                              branch, so a ticket's escalation stays inside the ticket's branch
      * @return array<int, object> employee rows, unique by emp_id
      */
-    public function resolveManagersForEmployees(array $assigneeIds): array
+    public function resolveManagersForEmployees(array $assigneeIds, ?int $branchId = null): array
     {
         $assigneeIds = array_values(array_unique(array_filter(array_map('intval', $assigneeIds))));
         if (empty($assigneeIds)) {
@@ -1764,7 +1768,7 @@ class SLAService
         $departmentBranches = DB::table('employees')
             ->whereIn('emp_id', $assigneeIds)
             ->get(['department', 'branch_id'])
-            ->map(fn ($e) => ['department' => trim((string) $e->department), 'branch_id' => $this->employeeBranchId($e)])
+            ->map(fn ($e) => ['department' => trim((string) $e->department), 'branch_id' => $branchId ?? $this->employeeBranchId($e)])
             ->filter(fn ($p) => $p['department'] !== '')
             ->unique(fn ($p) => strtolower($p['department']) . '|' . $p['branch_id'])
             ->values()

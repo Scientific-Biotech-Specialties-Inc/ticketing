@@ -55,6 +55,7 @@ export default function ProofCompletionModal({
   onClose,
   onStatusChange,
   onProofSubmitted,
+  onAfterSubmit,
 }) {
   useLockBodyScroll(Boolean(ticket));
   const navigate = useNavigate();
@@ -68,6 +69,8 @@ export default function ProofCompletionModal({
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [showReimbursementPrompt, setShowReimbursementPrompt] = useState(false);
   const [showSermsModal, setShowSermsModal] = useState(false);
+  // Set once the proof is saved: the modal hides at once so it never flashes while the page redirects.
+  const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     setProofFiles([]);
@@ -119,10 +122,20 @@ export default function ProofCompletionModal({
     return null;
   };
 
-  // Back to the employee queue. External proof lands in Pending Evaluation, so open that tab.
-  const goToQueue = () => {
+  // Leave for the list that now holds the ticket. Callers (e.g. the manager queue) can choose the
+  // destination with onAfterSubmit; employees go to Pending Evaluation (external proof awaits CS)
+  // or to Ticket History (an internal ticket is Resolved right away).
+  const goToQueue = (targetStatus = isInternal ? 'Resolved' : 'Pending Evaluation') => {
     onClose();
-    navigate('/employee/machine', isInternal ? undefined : { state: { tab: 'pending_evaluation' } });
+    if (typeof onAfterSubmit === 'function') {
+      onAfterSubmit(targetStatus);
+      return;
+    }
+    if (targetStatus === 'Resolved') {
+      navigate('/employee/progress');
+    } else {
+      navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
+    }
   };
 
   const handleProofSubmit = (e) => {
@@ -166,6 +179,10 @@ export default function ProofCompletionModal({
     try {
       await updateEmployeeTicket(numericId, formData);
 
+      // Hide the modal before anything else re-renders, then go straight to the right list.
+      setSubmitted(true);
+      setShowConfirmModal(false);
+
       if (typeof onStatusChange === 'function') {
         onStatusChange(ticket.id, targetStatus);
       }
@@ -173,18 +190,7 @@ export default function ProofCompletionModal({
         onProofSubmitted(ticket.id, targetStatus);
       }
 
-      setErrorMessage('');
-      setProofFiles([]);
-      setShowConfirmModal(false);
-
-      // External tickets now await CS evaluation: go straight to that tab.
-      if (!isInternal) {
-        goToQueue();
-        return;
-      }
-
-      setSuccessMessage(`Proof of completion submitted successfully! Status updated to ${targetStatus}.`);
-      onClose();
+      goToQueue(targetStatus);
     } catch (err) {
       setShowConfirmModal(false);
       // Every failed submission opens a modal explaining why; the inline text stays as a reminder.
@@ -227,6 +233,8 @@ export default function ProofCompletionModal({
     setProofFiles((prev) => [...prev, ...newFiles]);
     e.target.value = null;
   };
+
+  if (submitted) return null;
 
   return (
     <>
@@ -288,7 +296,7 @@ export default function ProofCompletionModal({
 
                   <button
                     type="button"
-                    onClick={goToQueue}
+                    onClick={() => goToQueue()}
                     className="w-full sm:w-auto inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold transition-colors cursor-pointer"
                   >
                     No Expenses / Back to Queue

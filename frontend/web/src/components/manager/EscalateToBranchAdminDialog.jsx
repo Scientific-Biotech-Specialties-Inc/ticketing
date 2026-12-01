@@ -59,10 +59,11 @@ export default function EscalateToBranchAdminDialog({ ticket, onClose, onEscalat
           The branch admin of this ticket&apos;s branch is notified and can step in. If they return it to you, you can escalate it again.
         </p>
         <label htmlFor="branch-admin-escalation-reason" className="text-xs font-medium text-dark-slate">
-          Reason
+          Reason <span className="text-red-500" aria-hidden="true">*</span>
         </label>
         <Textarea
           id="branch-admin-escalation-reason"
+          aria-required="true"
           value={reason}
           maxLength={MAX_REASON}
           rows={4}

@@ -1523,6 +1523,9 @@ class TicketService
             'sla' => $this->slaLabel($ticket->created_at, $ticket),
             'sla_status' => $this->slaLabel($ticket->created_at, $ticket),
             'resolution_due_at' => (!empty($ticket->resolution_due_at)) ? Carbon::parse($ticket->resolution_due_at)->toIso8601String() : null,
+            'response_due_at' => (!empty($ticket->response_due_at)) ? Carbon::parse($ticket->response_due_at)->toIso8601String() : null,
+            'first_response_at' => (!empty($ticket->first_response_at)) ? Carbon::parse($ticket->first_response_at)->toIso8601String() : null,
+            'response_sla_status' => $ticket->response_sla_status ?? ($this->slaService->evaluateSlaStatusForTicket($ticket)['response_sla_status'] ?? null),
             'sla_metrics' => $this->slaService->computeTicketSlaMetrics($ticket),
             // Managers the ticket is escalated to, by hand or automatically on an SLA breach.
             'escalated_to' => $isCustomer ? [] : $this->escalatedTo($ticket),
@@ -1575,6 +1578,7 @@ class TicketService
             'reassignmentDenyReason' => $actualDenyReason,
             // Spec 0048 (AC-9, AC-12, AC-15): staff only; omitted entirely for customers below.
             ...($isCustomer ? [] : app(HoldRequestService::class)->detailsFor($ticket)),
+            'triage_lock' => $isCustomer ? null : app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->activeLockFor((int) $ticket->ticket_ID),
             'proofRejected' => (bool)$ticket->proof_rejected,
             'rejectionReason' => $ticket->rejection_reason,
             'resolved_at' => $resolvedAtIso,
@@ -1742,6 +1746,20 @@ class TicketService
                     'code' => 'NO_ESCALATION_RECIPIENT',
                 ],
             ];
+        }
+
+        // When CS picked specific team leads, at least one of them must be a valid first-step recipient.
+        if ($statusToSet === 5 && !empty($validated['escalation_recipient_ids'])) {
+            $picked = array_map('intval', $validated['escalation_recipient_ids']);
+            if (empty(array_intersect($picked, app(EscalationChain::class)->firstStep($ticket)['ids']))) {
+                return [
+                    'status' => 422,
+                    'data' => [
+                        'message' => 'None of the selected people can receive this escalation. Reload the dialog and pick from the listed team leads.',
+                        'code' => 'INVALID_ESCALATION_RECIPIENT',
+                    ],
+                ];
+            }
         }
 
         $isReopenAttempt = ($statusToSet === 8) || ($statusToSet === 2 && in_array((int)$ticket->ticket_status_ID, [3, 4], true));
@@ -2157,6 +2175,13 @@ class TicketService
             try {
                 $freshTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first() ?? $ticket;
                 $step = app(EscalationChain::class)->firstStep($freshTicket);
+                // CS may narrow the first step to the team leads it picked (never anyone outside it).
+                if (!empty($validated['escalation_recipient_ids'])) {
+                    $picked = array_values(array_intersect($step['ids'], array_map('intval', $validated['escalation_recipient_ids'])));
+                    if (!empty($picked)) {
+                        $step['ids'] = $picked;
+                    }
+                }
                 $escalationLevel = $step['level'];
                 $escalationManagerIds = $step['ids'];
             } catch (\Throwable $e) {
@@ -2628,6 +2653,10 @@ class TicketService
             if (!empty($options['hold_request_id'])) {
                 $holdContext['hold_request_id'] = (int) $options['hold_request_id'];
                 $holdContext['hold_request_note'] = $options['hold_request_note'] ?? null;
+                // The reason is the requesting employee's words, so its staff note is theirs, not the approver's.
+                if (!empty($options['hold_reason_author_id'])) {
+                    $holdContext['hold_reason_author_id'] = (int) $options['hold_reason_author_id'];
+                }
             }
             if (!empty($options['custom_status_id'])) {
                 $customId = (int) $options['custom_status_id'];
@@ -2847,7 +2876,7 @@ class TicketService
     /**
      * Close a resolved ticket.
      */
-    public function closeTicket(int $ticketId, $user, ?string $remarks = null): array
+    public function closeTicket(int $ticketId, $user, ?string $remarks = null, ?string $expectedUpdatedAt = null): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
@@ -2884,6 +2913,17 @@ class TicketService
                     ],
                 ];
             }
+
+            if ($isCsOrAdmin && $empId > 0) {
+                $conflict = DB::transaction(function () use ($ticketId, $empId, $expectedUpdatedAt) {
+                    $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                    return app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                        ->mutationConflict($ticketId, $empId, $locked, $expectedUpdatedAt);
+                });
+                if ($conflict !== null) {
+                    return $conflict;
+                }
+            }
         }
 
         // Spec 0038 AC-32: proof review gate.
@@ -2899,6 +2939,10 @@ class TicketService
                 $context['reason'] = $remarks;
             }
             $result = $this->stateMachine->applyTransition($ticketId, 'close', $context, $user);
+
+            if ((int) ($result['status'] ?? 500) < 300) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+            }
 
             // Keep the remarks next to the ticket's other staff notes.
             if ($remarks !== '' && !($user instanceof \App\Models\Client) && !empty($user->emp_id)
@@ -3255,7 +3299,7 @@ class TicketService
         }
 
         $slaRecalc = null;
-        DB::transaction(function () use (
+        $lockConflict = DB::transaction(function () use (
             $ticketId,
             $newCategory,
             $newPriority,
@@ -3266,8 +3310,16 @@ class TicketService
             $reassignmentNeeded,
             $newMachine,
             $oldMachine,
+            $validated,
             &$slaRecalc
         ) {
+            $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            $conflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, (int) $actorId, $locked, $validated['expected_updated_at'] ?? null);
+            if ($conflict !== null) {
+                return $conflict;
+            }
+
             // The ticket number is never touched here (AC-7): it is fixed at creation.
             DB::table('tickets')->where('ticket_ID', $ticketId)->update([
                 'problem_category_ID' => $newCategory,
@@ -3298,7 +3350,13 @@ class TicketService
                 ]),
                 'created_at' => now(),
             ]);
+
+            return null;
         });
+
+        if ($lockConflict !== null) {
+            return $lockConflict;
+        }
 
         $department = $resolver->resolve($newCategory);
 
@@ -3403,7 +3461,7 @@ class TicketService
      * Customer Service and admins must give a reason (at least 3 characters), recorded in the
      * audit log and timeline, the same rule the DELETE endpoint applies.
      */
-    public function cancelTicket(int $ticketId, $user, ?string $reason = null): array
+    public function cancelTicket(int $ticketId, $user, ?string $reason = null, ?string $expectedUpdatedAt = null): array
     {
         // Customers go through the discard path so the same-hospital and never-delegated
         // checks apply on this endpoint too.
@@ -3419,6 +3477,18 @@ class TicketService
             return $denied;
         }
 
+        $empId = (int) ($user->emp_id ?? 0);
+        if (RoleHelper::isCsOrAdmin($user) && $empId > 0) {
+            $conflict = DB::transaction(function () use ($ticketId, $empId, $expectedUpdatedAt) {
+                $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                return app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                    ->mutationConflict($ticketId, $empId, $locked, $expectedUpdatedAt);
+            });
+            if ($conflict !== null) {
+                return $conflict;
+            }
+        }
+
         $reason = trim((string) $reason);
         if (RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
             return [
@@ -3431,7 +3501,24 @@ class TicketService
         }
 
         $context = $reason !== '' ? ['reason' => $reason] : [];
-        return $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        try {
+            $result = $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        } catch (\App\Exceptions\InvalidTicketTransitionException $e) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => $e->getMessage(),
+                    'code' => 'INVALID_TICKET_TRANSITION',
+                    'from_status' => $e->fromStatus,
+                    'to_status' => $e->toStatus,
+                    'allowed_statuses' => $e->allowedStatuses,
+                ],
+            ];
+        }
+        if ((int) ($result['status'] ?? 500) < 300) {
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+        }
+        return $result;
     }
 
     /**

@@ -579,6 +579,9 @@ class EmployeeDirectoryController extends Controller
             $query->where('department', $department);
         }
 
+        // CS staff only see employees of their own branch.
+        \App\Support\CsBranchStaffScope::apply($query, self::resolveOptionalUser($request));
+
         $ticket = null;
         if ($ticketId) {
             $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
@@ -681,6 +684,9 @@ class EmployeeDirectoryController extends Controller
         if ($requestedBy) {
             $query->where('emp_id', '!=', $requestedBy);
         }
+
+        // CS staff only see employees of their own branch.
+        \App\Support\CsBranchStaffScope::apply($query, $actor);
 
         $employees = $query->orderByDesc('is_active')->orderBy('first_name')->get();
         $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());

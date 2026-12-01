@@ -173,6 +173,27 @@ class InternalHospitalEndpointsTest extends TestCase
         $this->assertSame([], $scoped->json('data'));
     }
 
+    public function test_directory_sorts_by_recently_added_and_by_name_both_ways(): void
+    {
+        DB::table('customer_organizations')->insert([
+            'name' => 'Asian Hospital', 'normalized_name' => 'asian hospital',
+            'created_at' => now()->addMinute(), 'updated_at' => now()->addMinute(),
+        ]);
+
+        $names = fn (array $body) => array_column(
+            $this->withHeaders($this->headers())->postJson('/api/internal/organizations/directory', $body)->assertOk()->json('data'),
+            'name'
+        );
+
+        $this->assertSame(['Asian Hospital', 'Makati Med', "St. Luke's"], $names([]), 'default stays A to Z');
+        $this->assertSame(['Asian Hospital', 'Makati Med', "St. Luke's"], $names(['sort' => 'name_asc']));
+        $this->assertSame(["St. Luke's", 'Makati Med', 'Asian Hospital'], $names(['sort' => 'name_desc']));
+        // Newest first; St. Luke's and Makati Med share a timestamp, so the later id comes first.
+        $this->assertSame(['Asian Hospital', 'Makati Med', "St. Luke's"], $names(['sort' => 'recent']));
+
+        $this->withHeaders($this->headers())->postJson('/api/internal/organizations/directory', ['sort' => 'oldest'])->assertStatus(422);
+    }
+
     public function test_deactivating_revokes_tokens_and_locks_every_sign_in_path_until_reactivated(): void
     {
         $password = 'ValidPassword123!';

@@ -240,6 +240,7 @@ class ManagerDashboardService
             'pc.category_name',
             't.assigned_to',
             't.assigned_department_id',
+            't.branch_id',
             't.in_progress_owner',
             't.resolution_due_at',
             't.resolved_at',
@@ -292,8 +293,22 @@ class ManagerDashboardService
         $withBranchAdmin = app(EscalationParticipants::class)->ticketIdsWithBranchAdmin($ticketIds);
         // Latest step up countdown per ticket, one query for the whole list.
         $timers = app(EscalationStepUpService::class)->latestFor($ticketIds);
+        // An assignee's pending request to be taken off the ticket, newest per ticket.
+        $pendingReassigns = empty($ticketIds) ? collect() : DB::table('reassignment_requests as rr')
+            ->leftJoin('employees as e', 'e.emp_id', '=', 'rr.employee_id')
+            ->whereIn('rr.ticket_id', $ticketIds)
+            ->where('rr.status', 'pending')
+            ->orderByDesc('rr.request_id')
+            ->get(['rr.ticket_id', 'rr.employee_id', 'rr.reason', 'rr.requested_at', 'rr.created_at', 'e.first_name', 'e.last_name', 'e.department'])
+            ->unique('ticket_id')
+            ->keyBy('ticket_id');
 
-        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe, $withBranchAdmin, $timers) {
+        $managerDept = strtolower(trim((string) ($manager->department ?? '')));
+
+        $tickets = $rows->map(function ($t) use ($now, $assigneesByTicket, $managerId, $escalationManagers, $escalatedToMe, $withBranchAdmin, $timers, $pendingReassigns, $managerDept) {
+            $pendingReassign = $pendingReassigns->get((int) $t->ticket_ID);
+            $reassignRequester = $pendingReassign ? trim(($pendingReassign->first_name ?? '') . ' ' . ($pendingReassign->last_name ?? '')) : '';
+            $reassignAt = $pendingReassign ? ($pendingReassign->requested_at ?: $pendingReassign->created_at) : null;
             $escalatedToThisManager = in_array($managerId, $escalationManagers[(int) $t->ticket_ID] ?? [], true)
                 || in_array((int) $t->ticket_ID, $escalatedToMe, true);
             $isEscalated = strcasecmp(trim((string) $t->status_name), 'Escalated') === 0;
@@ -384,6 +399,17 @@ class ManagerDashboardService
                 'can_take_over' => $isEscalated && $escalatedToThisManager && !$atBranchAdmin
                     && in_array('In Progress (Employee-owned)', $allowed, true),
                 'escalation_timer' => $timers[(int) $t->ticket_ID] ?? null,
+                // Same fields the CS lists and ticket details carry for a pending reassignment request.
+                'reassignmentRequested' => $pendingReassign !== null,
+                'reassignmentReason' => $pendingReassign->reason ?? null,
+                'reassignmentRequestedBy' => $pendingReassign ? ($reassignRequester !== '' ? $reassignRequester : 'Assigned Employee') : null,
+                'reassignmentRequestedById' => $pendingReassign ? (int) $pendingReassign->employee_id : null,
+                'reassignmentRequestedAt' => $reassignAt ? Carbon::parse($reassignAt)->toIso8601String() : null,
+                // The team lead decides on requests from their own department's staff (employee-service enforces it).
+                'can_respond_reassignment' => $pendingReassign !== null
+                    && (int) $pendingReassign->employee_id !== $managerId
+                    && $managerDept !== ''
+                    && strtolower(trim((string) ($pendingReassign->department ?? ''))) === $managerDept,
                 'created_at' => $t->created_at ? Carbon::parse($t->created_at)->toIso8601String() : null,
                 'updated_at' => $t->updated_at ? Carbon::parse($t->updated_at)->toIso8601String() : null,
             ];

@@ -123,15 +123,27 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
     });
   };
 
-  const hospitalPayload = () =>
-    hospital && !hospital.isNew ? { organization_id: hospital.id } : { organization_name: hospital?.name || '' };
+  // The hospital to submit. A name typed without picking from the list is used as is:
+  // an exact (case insensitive) match in the loaded results reuses that hospital, anything
+  // else is sent as a new name. The server matches names by their normalized form, so a
+  // hospital that exists but was not in the loaded results is still linked, not duplicated.
+  const resolveHospital = () => {
+    if (hospital) return hospital;
+    const name = hospitalText.trim().replace(/\s+/g, ' ');
+    if (!name) return null;
+    const match = hospitalOptions.find((o) => (o?.name || '').trim().toLowerCase() === name.toLowerCase());
+    return match ? { id: match.id, name: match.name } : { isNew: true, name };
+  };
 
-  const validate = () => {
+  const hospitalPayload = (target = hospital) =>
+    target && !target.isNew ? { organization_id: target.id } : { organization_name: target?.name || '' };
+
+  const validate = (resolvedHospital) => {
     const errors = {};
     if (!form.itemName.trim()) errors.itemName = isSoftware ? 'Software Name is required.' : 'Equipment Name is required.';
     if (!isSoftware && !form.brand.trim()) errors.brand = 'Brand and Model is required.';
     if (!isSoftware && !form.serialNumber.trim()) errors.serialNumber = 'Serial Number is required.';
-    if (!hospital) errors.hospital = 'Choose a hospital from the list or add a new one.';
+    if (!resolvedHospital) errors.hospital = 'Customer Name is required.';
     if (!form.email.trim()) errors.email = 'Customer Email is required.';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address.';
     if (!form.branchId) errors.branchId = 'Choose an SBSI branch.';
@@ -169,7 +181,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
     }
   };
 
-  const submitItem = async (mode, extra = {}) => {
+  const submitItem = async (mode, extra = {}, target = hospital) => {
     setSubmitting(true);
     try {
       const payload = {
@@ -183,11 +195,11 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
         contract_start_date: form.contractStartDate || null,
         contract_end_date: form.contractEndDate || null,
         mode,
-        ...(mode === 'new' ? hospitalPayload() : {}),
+        ...(mode === 'new' ? hospitalPayload(target) : {}),
         ...extra,
       };
       const res = await createCustomerItem(payload);
-      const hospitalName = res?.item?.hospital_name || hospital?.name || 'the customer';
+      const hospitalName = res?.item?.hospital_name || target?.name || 'the customer';
       toast.success(
         res?.account_status === 'attached'
           ? `Added the ${itemNoun.toLowerCase()} to the existing account for ${hospitalName}.`
@@ -231,12 +243,20 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (submitting || !validate()) return;
+    if (submitting) return;
+    const resolved = resolveHospital();
+    if (!validate(resolved)) return;
+    // Keep the typed name as the chosen hospital so the follow-up confirmation modals
+    // (same hospital, existing account) submit against it.
+    if (resolved !== hospital) {
+      setHospital(resolved);
+      setHospitalText(resolved.name);
+    }
 
     setSubmitting(true);
     let result;
     try {
-      result = await checkCustomer({ email: form.email.trim(), ...hospitalPayload() });
+      result = await checkCustomer({ email: form.email.trim(), ...hospitalPayload(resolved) });
     } catch (err) {
       setSubmitting(false);
       toast.error(errorMessage(err, 'Customer service is unavailable, please try again.'), 'CHECK FAILED');
@@ -252,7 +272,7 @@ export default function CreateUserModal({ isOpen, onClose, onCreated, branches =
       setSameHospital({ organization: result.organization, accounts: result.organization_accounts });
       return;
     }
-    await submitItem('new');
+    await submitItem('new', {}, resolved);
   };
 
   const handleHospitalSelect = (choice) => {

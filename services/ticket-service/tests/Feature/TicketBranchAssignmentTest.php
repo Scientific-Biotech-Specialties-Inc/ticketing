@@ -132,12 +132,20 @@ class TicketBranchAssignmentTest extends TestCase
             'address' => '1 Test Way',
         ]);
 
-        // Seeded software is stored with the default branch, so the ticket gets it too.
-        if (!DB::table('machine_categories')->where('category_name', 'Software')->exists()) {
-            DB::table('machine_categories')->insert(['category_name' => 'Software', 'created_at' => now(), 'updated_at' => now()]);
-        }
-        app(\App\Services\CustomerAssetService::class)->seedMissing($client->id);
-        $lis = DB::table('machines')->where('serial_number', \App\Services\CustomerAssetService::seedSerial($client->id, 'LIS'))->value('machine_ID');
+        // Registered customer software on the default branch assigns that branch to the ticket.
+        $softwareCategoryId = app(\App\Services\CustomerAssetService::class)->softwareMachineCategoryId();
+        $lis = DB::table('machines')->insertGetId([
+            'category_ID' => $softwareCategoryId,
+            'client_ID' => $client->id,
+            'asset_type' => \App\Services\CustomerAssetService::TYPE_SOFTWARE,
+            'source' => \App\Support\MachineSource::MANUAL,
+            'machine_name' => 'Lab Information System (LIS)',
+            'serial_number' => 'MAN-' . strtoupper($uid) . '-LIS',
+            'status' => 'active',
+            'branch_id' => 'sbsi-makati-branch',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         $this->actingAs($client, 'api')->postJson('/api/tickets', [
             'title' => 'Portal Login Fails',

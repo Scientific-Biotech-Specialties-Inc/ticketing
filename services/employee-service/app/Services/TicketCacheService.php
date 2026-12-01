@@ -25,6 +25,9 @@ class TicketCacheService
                 '*cs_dashboard_recent_*',
                 '*customer_dashboard_recent_*',
                 '*customer_dashboard_counts_*',
+                // ticket-service caches each ticket's attachments and proofs of completion for a
+                // minute. Proofs are uploaded here, so a stale copy would hide a new proof from CS.
+                '*ticket_attachments_data_*',
             ];
 
             $driver = config('database.redis.client', 'phpredis');

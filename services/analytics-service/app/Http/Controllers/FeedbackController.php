@@ -58,6 +58,36 @@ class FeedbackController extends Controller
     }
 
     /**
+     * After the response, ask ticket-service (as the customer) to notify the staff who worked the
+     * ticket. This service only reads other services' data, so it never writes notifications
+     * itself. A failure here is logged and never affects the saved feedback.
+     */
+    private function notifyStaffAfterResponse(Request $request, $ticketId, $rating, bool $updated): void
+    {
+        $ticketId = (string) $ticketId;
+        $token = $this->callerToken($request);
+        if (!ctype_digit($ticketId) || !$token) {
+            return;
+        }
+
+        app()->terminating(function () use ($ticketId, $token, $rating, $updated) {
+            try {
+                $ticketServiceUrl = env('TICKET_SERVICE_URL', 'http://ticket-service:8000');
+                $res = Http::timeout(5)->acceptJson()->withToken($token)
+                    ->post("{$ticketServiceUrl}/api/tickets/{$ticketId}/feedback-received", [
+                        'rating' => is_numeric($rating) ? round((float) $rating, 2) : null,
+                        'updated' => $updated,
+                    ]);
+                if (!$res->successful()) {
+                    Log::warning("Feedback staff notification for ticket {$ticketId} failed: HTTP {$res->status()}");
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Feedback staff notification for ticket {$ticketId} failed: " . $e->getMessage());
+            }
+        });
+    }
+
+    /**
      * Store new customer satisfaction feedback.
      */
     public function store(Request $request)
@@ -162,6 +192,13 @@ class FeedbackController extends Controller
             ]
         );
 
+        $this->notifyStaffAfterResponse(
+            $request,
+            $ticketObj['ticket_ID'] ?? $validated['ticket_id'],
+            $feedback->overall_rating,
+            !$feedback->wasRecentlyCreated
+        );
+
         return response()->json([
             'status'  => 'success',
             'message' => 'Customer feedback stored successfully.',
@@ -245,6 +282,8 @@ class FeedbackController extends Controller
         }
 
         $feedback->save();
+
+        $this->notifyStaffAfterResponse($request, $feedback->ticket_id, $feedback->overall_rating, true);
 
         return response()->json([
             'status'  => 'success',

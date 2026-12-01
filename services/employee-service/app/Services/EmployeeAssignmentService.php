@@ -207,12 +207,27 @@ class EmployeeAssignmentService
         }
 
         $removedEmpIds = [];
-        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actingManager, &$removedEmpIds) {
+        $conflict = null;
+        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actingManager, &$removedEmpIds, &$conflict) {
             $pendingAssignmentId = DB::table('ticket_statuses')
                 ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
                 ->value('ticket_status_ID') ?? 10;
 
-            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticket) {
+                $conflict = ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+                return;
+            }
+
+            if (!$actingManager) {
+                $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                    ->mutationConflict($ticketId, $assignedBy, $ticket, $validated['expected_updated_at'] ?? null);
+                if ($lockConflict !== null) {
+                    $conflict = $lockConflict;
+                    return;
+                }
+            }
+
             $changes = [];
 
             // A manager move gets its own manager_reassigned entry below, so the generic row is skipped.
@@ -290,6 +305,12 @@ class EmployeeAssignmentService
                     'updated_at' => now(),
                 ]);
 
+            try {
+                $this->slaService->recordFirstResponse($ticketId, now());
+            } catch (\Throwable $e) {
+                Log::warning("Failed to record first response in assignTicket: " . $e->getMessage());
+            }
+
             foreach ($changes as $chg) {
                 DB::table('ticket_audit_logs')->insert([
                     'ticket_ID' => $ticketId,
@@ -300,7 +321,15 @@ class EmployeeAssignmentService
                     'created_at' => now(),
                 ]);
             }
+
+            if (!$actingManager) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+            }
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if ($ticket) {
@@ -794,7 +823,22 @@ class EmployeeAssignmentService
         }
 
         $removedEmpIds = [];
-        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $employees, $changes, &$removedEmpIds) {
+        $conflict = null;
+        $actorEmpId = (int) ($user->emp_id ?? $assignedBy);
+        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actorEmpId, $employees, $changes, &$removedEmpIds, &$conflict) {
+            $lockedTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$lockedTicket) {
+                $conflict = ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+                return;
+            }
+
+            $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, $actorEmpId, $lockedTicket, $validated['expected_updated_at'] ?? null);
+            if ($lockConflict !== null) {
+                $conflict = $lockConflict;
+                return;
+            }
+
             $pendingAssignmentId = DB::table('ticket_statuses')
                 ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
                 ->value('ticket_status_ID') ?? 7;
@@ -870,7 +914,13 @@ class EmployeeAssignmentService
                     'created_at' => now(),
                 ]);
             }
+
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $this->notificationService->broadcastTicketChange('assigned', $ticketId, [
             'ticket_id' => $ticketId,
@@ -1342,8 +1392,10 @@ class EmployeeAssignmentService
             }
         });
 
-        $this->notificationService->broadcastTicketChange('updated', $ticketId);
+        // Clear the caches before telling open screens to refresh, so they never re-read a copy
+        // from before this update (e.g. a ticket without the proof just uploaded).
         $this->cacheService->clearTicketCaches();
+        $this->notificationService->broadcastTicketChange('updated', $ticketId);
 
         return ['status' => 200, 'data' => ['message' => 'Ticket updated successfully.']];
     }
@@ -1657,6 +1709,8 @@ class EmployeeAssignmentService
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
             ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
+            // The employee who raised an internal ticket is its requester, not the created_by client.
+            ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
             ->where(function ($q) use ($employeeId, $isManager, $dept) {
                 $q->where('ta.employee_ID', $employeeId)
@@ -1703,6 +1757,10 @@ class EmployeeAssignmentService
                 'm.machine_name',
                 'm.serial_number',
                 'c.client_name',
+                't.is_internal',
+                't.requested_by',
+                't.equipment_name',
+                DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name"),
                 DB::raw("COALESCE(ta.assignment_status, 'assigned') as assignment_status"),
                 't.proof_rejected',
                 't.rejection_reason',
@@ -1824,20 +1882,33 @@ class EmployeeAssignmentService
             $createdAtObj = is_string($row->created_at) ? Carbon::parse($row->created_at) : $row->created_at;
             $updatedAtObj = is_string($row->updated_at) ? Carbon::parse($row->updated_at) : $row->updated_at;
             $slaMetrics = $this->computeSlaMetrics($row);
+            $isInternal = (bool) ($row->is_internal ?? false) || ($row->ticket_type ?? '') === 'Internal';
+            $requesterName = $isInternal
+                ? (($row->requester_employee_name ?? '') !== ''
+                    ? $row->requester_employee_name
+                    : ($row->requested_by ? 'Employee #' . $row->requested_by : 'Internal Requester'))
+                : ($row->client_name ?: 'Unknown Customer');
 
             return [
                 'id' => 'TKT-' . str_pad((string) $row->ticket_ID, 4, '0', STR_PAD_LEFT),
                 'ticket_ID' => $row->ticket_ID,
                 'title' => $row->title,
-                'customer' => $row->client_name ?: 'Unknown Customer',
+                'customer' => $requesterName,
+                'requested_by' => $row->requested_by ? (int) $row->requested_by : null,
                 'facility' => null,
-                'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : 'Unspecified Equipment',
+                'equipment' => ($row->machine_name || $row->serial_number)
+                    ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : ''))
+                    : ($row->equipment_name ?: 'Unspecified Equipment'),
+                // Only a real machine has an asset (serial) number; internal tickets have none.
+                'serial_number' => $isInternal ? null : ($row->serial_number ?: null),
                 'status' => $row->status_name ?? 'Open',
                 'custom_status' => CustomStatusLabel::forTicket($row),
                 'priority' => $row->priority_name ?? 'Low',
                 'priority_color' => $row->priority_color ?? null,
                 'category' => $row->category_name ?? 'General',
                 'date' => $createdAtObj ? $createdAtObj->format('Y-m-d') : now()->format('Y-m-d'),
+                // The full filing time with its offset; 'date' alone reads as midnight UTC on the client.
+                'created_at' => $createdAtObj ? $createdAtObj->toIso8601String() : null,
                 'slaStatus' => $slaMetrics['status'],
                 'sla_status' => $slaMetrics['status'],
                 'resolution_due_at' => $slaMetrics['due_at'],
@@ -1860,7 +1931,7 @@ class EmployeeAssignmentService
                 'rejectionReason' => $row->rejection_reason,
                 'type' => $row->ticket_type ?? 'External',
                 'ticket_type' => $row->ticket_type ?? 'External',
-                'is_internal' => ($row->ticket_type ?? '') === 'Internal',
+                'is_internal' => $isInternal,
                 'last_reminder_sent_at' => $row->last_reminder_sent_at ? Carbon::parse($row->last_reminder_sent_at)->toIso8601String() : null,
                 'timeline' => $ticketTimelines->get($row->ticket_ID, []),
                 'hold_request_state' => $holdStates[(int) $row->ticket_ID] ?? null,

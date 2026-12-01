@@ -90,6 +90,8 @@ describe('CS SLA Display and Employee Reminder Tests', () => {
     department: 'Facilities',
     due_at: '2026-10-25T14:00:00Z',
     resolution_due_at: '2026-10-25T14:00:00Z',
+    response_due_at: '2026-10-25T10:30:00Z',
+    response_sla_status: 'PENDING',
     sla_status: 'At Risk',
     assigned_employees: [
       { id: 501, name: 'Marcus Brody', department: 'Facilities', status: 'active' },
@@ -107,6 +109,7 @@ describe('CS SLA Display and Employee Reminder Tests', () => {
 
     expect(screen.getByText('SLA Due Date')).toBeInTheDocument();
     expect(screen.getByText('SLA Status')).toBeInTheDocument();
+    expect(screen.getByText('Response SLA')).toBeInTheDocument();
     expect(screen.getByText('At Risk')).toBeInTheDocument();
   });
 

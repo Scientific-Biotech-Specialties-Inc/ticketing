@@ -3,9 +3,20 @@
 namespace App\Services;
 
 use App\Models\WorkLog;
+use Illuminate\Support\Carbon;
 
 class WorkLogService
 {
+    public function todayInBusinessTz(): string
+    {
+        try {
+            $config = app(BusinessHoursCalculator::class)->config();
+            $tz = (string) ($config['timezone'] ?? 'Asia/Manila');
+            return Carbon::now($tz)->toDateString();
+        } catch (\Throwable $e) {
+            return Carbon::now('Asia/Manila')->toDateString();
+        }
+    }
     public function getFilteredQuery(int $employeeId, ?string $dateFrom, ?string $dateTo, ?string $status)
     {
         $query = WorkLog::where('employee_id', $employeeId);

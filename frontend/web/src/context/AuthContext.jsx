@@ -134,6 +134,19 @@ export const checkIsCSManager = (user) => {
   );
 };
 
+/**
+ * A team lead: the manager of a department (position level Manager, a role naming a manager, or
+ * one of the department manager roles above), never an admin.
+ */
+export const checkIsTeamLead = (user) => {
+  if (!user) return false;
+  const role = resolveUserRole(user).toLowerCase();
+  if (role.includes('admin')) return false;
+  const posLevel = (user.position_level || user.profile?.position_level || '').toLowerCase();
+  return posLevel === 'manager' || role.includes('manager')
+    || checkIsServiceManager(user) || checkIsItManager(user) || checkIsCSManager(user);
+};
+
 export const checkIsCS = (user) => {
   if (!user) return false;
   if (checkIsCSManager(user)) return false;

@@ -103,6 +103,12 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/cs-dashboard', [TicketDashboardController::class, 'csDashboard'])->middleware(['no-cache', 'ticketing.employee']);
     Route::get('/cs-dashboard-summary', [TicketDashboardController::class, 'csDashboardSummary'])->middleware(['no-cache', 'ticketing.employee']);
     Route::get('/cs-incoming', [TicketDashboardController::class, 'csIncoming'])->middleware(['no-cache', 'ticketing.employee']);
+    Route::post('/tickets/{ticketId}/triage-lock', [\App\Http\Controllers\TicketTriageLockController::class, 'acquire'])
+        ->whereNumber('ticketId')
+        ->middleware(['ticketing.employee', 'no-cache']);
+    Route::delete('/tickets/{ticketId}/triage-lock', [\App\Http\Controllers\TicketTriageLockController::class, 'release'])
+        ->whereNumber('ticketId')
+        ->middleware(['ticketing.employee', 'no-cache']);
 
     // ─── Admin Branch Dashboard & Reports ─────────────────────────────────────
     Route::get('/admin-dashboard', [TicketDashboardController::class, 'adminDashboard'])->middleware('no-cache');
@@ -153,6 +159,10 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::post('/tickets/{ticketId}/resolve', [TicketController::class, 'resolveTicket']);
     Route::post('/tickets/{ticketId}/close', [TicketController::class, 'closeTicket']);
     Route::post('/tickets/{ticketId}/reopen', [TicketController::class, 'reopenTicket']);
+    // analytics-service reports a saved customer feedback so the ticket's staff are notified.
+    Route::post('/tickets/{ticketId}/feedback-received', [\App\Http\Controllers\TicketFeedbackNotificationController::class, 'store'])
+        ->whereNumber('ticketId')
+        ->middleware('throttle:30,1');
     Route::post('/tickets/{ticketId}/cancel', [TicketController::class, 'cancelTicket']);
     Route::patch('/tickets/{ticketId}/classification', [TicketController::class, 'reclassifyTicket']);
     Route::get('/tickets/{ticketId}/customer-context', [TicketController::class, 'customerContext']);

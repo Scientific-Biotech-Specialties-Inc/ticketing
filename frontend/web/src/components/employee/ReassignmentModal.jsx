@@ -18,6 +18,8 @@ export default function ReassignmentModal({
 
   if (!ticket) return null;
 
+  const numericTicketId = Number(ticket.ticket_ID || String(ticket.id || '').replace(/\D/g, ''));
+
   const handleClose = () => {
     if (isSubmitted) {
       if (typeof onReassignSuccess === 'function') {
@@ -26,7 +28,12 @@ export default function ReassignmentModal({
         onReassignSuccess(ticket.id, formattedReason);
       }
       onClose?.();
-      navigate('/employee/assigned?tab=pending_reassignment', { state: { tab: 'pending_reassignment' } });
+      navigate('/employee/assigned?tab=pending_reassignment', {
+        state: {
+          tab: 'pending_reassignment',
+          ...(numericTicketId ? { highlightTicketId: numericTicketId } : {}),
+        },
+      });
       return;
     }
     onClose?.();
@@ -42,7 +49,7 @@ export default function ReassignmentModal({
     setIsSubmitting(true);
     setErrorMessage('');
     try {
-      const numericId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
+      const numericId = numericTicketId;
       const rawReason = reason.trim();
       const formattedReason = rawReason.charAt(0).toUpperCase() + rawReason.slice(1);
       await requestReassignment({ ticketId: numericId, reason: formattedReason });
@@ -52,9 +59,18 @@ export default function ReassignmentModal({
       ticket.reassignmentReason = formattedReason;
       ticket.reassignmentStatus = 'Pending';
       ticket.status = 'Pending Reassignment';
+      ticket.accepted = false;
 
-      setSuccessMessage('Reassignment request submitted successfully!');
-      setIsSubmitted(true);
+      if (typeof onReassignSuccess === 'function') {
+        onReassignSuccess(ticket.id, formattedReason);
+      }
+      onClose?.();
+      navigate('/employee/assigned?tab=pending_reassignment', {
+        state: {
+          tab: 'pending_reassignment',
+          ...(numericId ? { highlightTicketId: numericId } : {}),
+        },
+      });
     } catch (err) {
       setErrorMessage(err.response?.data?.message || 'Failed to submit reassignment request. Please try again.');
     } finally {

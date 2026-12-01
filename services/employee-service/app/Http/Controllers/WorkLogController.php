@@ -45,11 +45,14 @@ class WorkLogController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
+        $today = $this->workLogService->todayInBusinessTz();
         $validated = $request->validate([
             'ticket_id'        => 'nullable|integer|exists:tickets,ticket_ID',
             'task_description' => ['required', 'string', 'max:1000', new \App\Rules\NoMarkup()],
             'hours_spent'      => 'required|numeric|min:0.1|max:24',
-            'log_date'         => 'required|date|before_or_equal:today',
+            'log_date'         => ['required', 'date', 'before_or_equal:' . $today],
+        ], [
+            'log_date.before_or_equal' => 'The log date cannot be in the future.',
         ]);
 
         $log = \App\Models\WorkLog::create([

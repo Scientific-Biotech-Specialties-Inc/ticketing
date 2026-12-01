@@ -48,9 +48,36 @@ export function firstStepRecipients(preview) {
   return preview.branch_admins || [];
 }
 
-function PersonRow({ person, label }) {
+function PersonRow({ person, label, selectable = false, selected = false, onToggle }) {
+  if (selectable) {
+    return (
+      <label
+        className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition-colors ${
+          selected ? 'border-primary/40 bg-primary/5' : 'border-border bg-card hover:border-accent'
+        }`}
+      >
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={() => onToggle?.(person)}
+          aria-label={`Escalate to ${person.name}`}
+          className="h-4 w-4 shrink-0 rounded border-border text-primary focus:ring-accent"
+        />
+        <PersonDetails person={person} label={label} />
+      </label>
+    );
+  }
+
   return (
     <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-3">
+      <PersonDetails person={person} label={label} />
+    </div>
+  );
+}
+
+function PersonDetails({ person, label }) {
+  return (
+    <>
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#A7A7C8] text-xs font-bold text-white">
         {String(person.name || '?').charAt(0).toUpperCase()}
       </div>
@@ -67,7 +94,7 @@ function PersonRow({ person, label }) {
           )}
         </p>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -83,9 +110,11 @@ function StepHeading({ number, title, tip }) {
 
 /**
  * The escalation chain for a ticket: CS -> team lead -> branch admin, or CS -> branch admin when the
- * departments involved have no team lead.
+ * departments involved have no team lead. With selectedIds and onToggleTeamLead, the team leads are
+ * checkboxes so CS picks who receives the escalation.
  */
-export default function EscalationChainPreview({ preview, loading, error, emptyMessage }) {
+export default function EscalationChainPreview({ preview, loading, error, emptyMessage, selectedIds = null, onToggleTeamLead = null }) {
+  const selectable = Array.isArray(selectedIds) && typeof onToggleTeamLead === 'function';
   if (loading && !preview) {
     return (
       <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading escalation recipients">
@@ -117,6 +146,9 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
             title="Team Lead"
             tip="CS escalates to the team lead of each assigned employee's department. A department without a team lead is skipped."
           />
+          {selectable && (
+            <p className="text-[11px] text-slate-muted">Select who receives this escalation.</p>
+          )}
           {departments.map((d) => (
             <div key={d.department} className="flex flex-col gap-2">
               <p className="flex items-center gap-1 text-[11px] font-semibold text-slate-muted">
@@ -124,7 +156,16 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
                 {d.department}
               </p>
               {(d.team_leads || []).length > 0 ? (
-                d.team_leads.map((p) => <PersonRow key={p.id} person={p} label={`${d.department} Team Lead`} />)
+                d.team_leads.map((p) => (
+                  <PersonRow
+                    key={p.id}
+                    person={p}
+                    label={`${d.department} Team Lead`}
+                    selectable={selectable}
+                    selected={selectable && selectedIds.includes(Number(p.id))}
+                    onToggle={onToggleTeamLead}
+                  />
+                ))
               ) : (
                 <p className="flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-900">
                   <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />

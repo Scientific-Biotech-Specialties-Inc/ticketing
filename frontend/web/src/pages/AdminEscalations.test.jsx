@@ -34,8 +34,16 @@ vi.mock('@/components/CSModals', () => ({
     </div>
   ),
 }));
+// Stand in for the ticket modal: like the real one it shows the assign button (onAssign/assignLabel)
+// and the extra footer actions it is given.
 vi.mock('@/components/CustomerTicketDetailModal', () => ({
-  default: ({ ticket }) => <div role="dialog" aria-label="Ticket details">Details {ticket.id}</div>,
+  default: ({ ticket, onAssign, assignLabel, extraActions }) => (
+    <div role="dialog" aria-label="Ticket details">
+      Details {ticket.id}
+      {extraActions}
+      {onAssign && <button type="button" onClick={() => onAssign(ticket)}>{assignLabel}</button>}
+    </div>
+  ),
 }));
 vi.mock('@/components/sla/SlaStatusBadge', () => ({ default: () => <span>SLA</span> }));
 
@@ -69,6 +77,16 @@ const renderPage = (path = '/admin/escalations') =>
     </MemoryRouter>
   );
 
+// Opens the escalation's single modal and picks an item from its "More actions" menu.
+async function chooseMoreAction(itemName) {
+  fireEvent.click(await screen.findByTestId('admin-escalation-manage'));
+  const modal = await screen.findByRole('dialog', { name: 'Ticket details' });
+  const trigger = within(modal).getByTestId('admin-more-actions');
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('menuitem', { name: itemName }));
+}
+
 describe('AdminEscalations', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -93,8 +111,25 @@ describe('AdminEscalations', () => {
     expect(within(row).getByText('Needs branch approval')).toBeInTheDocument();
     expect(within(row).getByTestId('escalation-trail')).toHaveTextContent('CS: Cas Service');
     expect(within(row).getByTestId('escalation-trail')).toHaveTextContent('Team Lead: Lea Lead');
-    expect(within(row).getByRole('button', { name: /reassign/i })).toBeInTheDocument();
+    // One Manage button per row; the actions live in the ticket modal.
+    expect(within(row).getByRole('button', { name: /manage/i })).toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: /send back|resolve|reassign/i })).not.toBeInTheDocument();
     expect(getAdminEscalations).toHaveBeenCalledWith('open');
+  });
+
+  it('opens one modal with Reassign and a More actions menu (Send Back, Resolve)', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByTestId('admin-escalation-manage'));
+
+    const modal = await screen.findByRole('dialog', { name: 'Ticket details' });
+    const trigger = within(modal).getByTestId('admin-more-actions');
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: /send back/i })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /resolve ticket/i })).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByRole('button', { name: 'Reassign' }));
+    expect(await screen.findByRole('dialog', { name: 'Assign' })).toHaveTextContent('TCK-0042');
   });
 
   it('shows what happened on the Handled tab, without actions', async () => {
@@ -111,9 +146,9 @@ describe('AdminEscalations', () => {
   it('sends a ticket back to CS with a note', async () => {
     returnAdminEscalation.mockResolvedValue({ target: 'cs' });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /send back/i }));
+    await chooseMoreAction(/send back/i);
 
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog', { name: /send back/i });
     fireEvent.click(within(dialog).getByLabelText(/customer service/i));
     fireEvent.change(within(dialog).getByLabelText('Note'), { target: { value: 'Customer needs a call back first.' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /^send back$/i }));
@@ -126,9 +161,9 @@ describe('AdminEscalations', () => {
   it('refuses a short note and offers no team lead when none is active', async () => {
     getAdminEscalations.mockResolvedValue({ open_count: 1, tickets: [openTicket({ can_return_to_team_lead: false })] });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /send back/i }));
+    await chooseMoreAction(/send back/i);
 
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog', { name: /send back/i });
     expect(within(dialog).getByLabelText(/team lead/i)).toBeDisabled();
     expect(within(dialog).getByLabelText(/customer service/i)).toBeChecked();
     fireEvent.change(within(dialog).getByLabelText('Note'), { target: { value: 'short' } });
@@ -141,7 +176,7 @@ describe('AdminEscalations', () => {
   it('resolves a ticket with remarks', async () => {
     closeTicket.mockResolvedValue({});
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /^resolve$/i }));
+    await chooseMoreAction(/resolve ticket/i);
     fireEvent.click(await screen.findByRole('button', { name: /confirm resolve/i }));
 
     await waitFor(() => expect(closeTicket).toHaveBeenCalledWith(42, 'Replaced the unit.'));

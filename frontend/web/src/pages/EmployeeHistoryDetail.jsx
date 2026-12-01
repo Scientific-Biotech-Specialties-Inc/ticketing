@@ -42,7 +42,9 @@ import TicketActivityTimeline from '@/components/TicketActivityTimeline';
 
 export default function EmployeeHistoryDetail() {
   const navigate = useNavigate();
-  const { state, pathname } = useLocation();
+  const { state, pathname, search } = useLocation();
+  // Opened from a "submit your feedback" notification or banner.
+  const focusFeedback = new URLSearchParams(search || '').get('feedback') === '1';
   const { ticketId } = useParams();
   const { user } = useAuth();
 
@@ -52,12 +54,18 @@ export default function EmployeeHistoryDetail() {
     pathname.startsWith('/it-manager') ||
     pathname.startsWith('/service-manager') ||
     pathname.startsWith('/cs-manager') ||
+    pathname.startsWith('/admin') ||
     pathname.startsWith('/superadmin');
   const isCustomer = user?.role === 'customer' || (!user?.emp_id && !isStaffRoute);
   const [ticket, setTicket] = useState(state?.ticket || null);
   const [loading, setLoading] = useState(!state?.ticket);
   const [error, setError] = useState(null);
   const isRequestor = Boolean(ticket && (isCustomer || isUserRequestorOfTicket(ticket, user)));
+  const canGiveFeedback = Boolean(ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor);
+  useEffect(() => {
+    if (!focusFeedback || !canGiveFeedback) return;
+    document.getElementById('ticket-feedback-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [focusFeedback, canGiveFeedback]);
   const isAssignedEmployee = Boolean(ticket && !isCustomer && isUserAssignedToTicket(ticket, user));
   const backPath = state?.backPath ?? (
     pathname.startsWith('/it-manager') ? '/it-manager/history' :
@@ -1037,9 +1045,15 @@ export default function EmployeeHistoryDetail() {
         </Dialog>
       )}
 
-      {/* Customer Satisfaction Feedback (only for requestor) */}
-      {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor && (
+      {/* Customer Satisfaction Feedback: the requestor can leave or edit it; staff (CS, the
+          assigned employees, team leads and admins) see it read only. */}
+      {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && !isRequestor && (
         <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+          <TicketFeedbackSection ticket={ticket} readOnly={true} />
+        </div>
+      )}
+      {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor && (
+        <div id="ticket-feedback-section" className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <TicketFeedbackSection
             ticket={ticket}
             readOnly={false}

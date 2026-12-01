@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import echo from '@/services/echo';
 import { acknowledgeEscalation, getEscalationTimer } from '@/services/ticketService';
+import { formatPHT } from '@/components/ticket-modal/ticketModalUtils';
 
 const TICK_MS = 30000;
 const POLL_MS = 60000;
@@ -153,16 +154,16 @@ export function useEscalationTimer(ticketId, { enabled = true } = {}) {
  * Ticket detail block: the countdown, plus Acknowledge for a team lead on it. Renders nothing for a
  * ticket that never had a team lead escalation.
  */
-export default function EscalationTimerPanel({ ticketId, enabled = true, onAcknowledged }) {
+export default function EscalationTimerPanel({ ticketId, enabled = true, showSkeleton = true, onAcknowledged }) {
   const { timer, loading, refresh } = useEscalationTimer(ticketId, { enabled });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   if (!enabled) return null;
   if (loading) {
-    return <Skeleton className="h-6 w-64" data-testid="escalation-countdown-skeleton" />;
+    return showSkeleton ? <Skeleton className="h-6 w-64" data-testid="escalation-countdown-skeleton" /> : null;
   }
-  if (!timer) return null;
+  if (!timer?.state) return null;
 
   const handleAcknowledge = async () => {
     setSaving(true);
@@ -183,6 +184,11 @@ export default function EscalationTimerPanel({ ticketId, enabled = true, onAckno
     <div className="flex flex-col gap-2" data-testid="escalation-timer-panel">
       <div className="flex flex-wrap items-center gap-2">
         <EscalationCountdownBadge timer={timer} serverTime={timer.server_time} />
+        {timer.due_at && (timer.state === 'running' || timer.state === 'paused') && (
+          <span className="text-xs font-medium text-[#5A6178]">
+            Team Lead due: {formatPHT(timer.due_at)}
+          </span>
+        )}
         {timer.can_acknowledge && (
           <Button
             size="sm"

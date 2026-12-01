@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowUpCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/context/ToastContext';
 import { acknowledgeEscalation } from '@/services/ticketService';
 import EscalateToBranchAdminDialog from '@/components/manager/EscalateToBranchAdminDialog';
@@ -25,18 +24,23 @@ export function escalationRowFlags(ticket) {
 const ticketLabel = (ticket) => ticket?.id || `Ticket #${ticket?.ticket_ID}`;
 
 /**
- * Team lead row actions on a manager ticket list: escalate to the branch admin, acknowledge the
- * countdown so the ticket stays with the team lead, and the "With Branch Admin" badge once it moved up.
- * When the branch has no branch admin the Escalate button shows disabled: the team lead is the top.
- * Renders nothing when none of them apply. onChanged reloads the list after an action.
+ * Team lead row actions on a manager ticket list: escalate to the branch admin, and acknowledge the
+ * countdown so the ticket stays with the team lead. escalateOnly hides Acknowledge for compact rows
+ * (the ticket modal still offers it). acknowledgeOnly does the opposite: it hides Escalate on the
+ * row, leaving it in the ticket modal. When the branch has no branch admin the Escalate button shows
+ * disabled: the team lead is the top. Renders nothing when none of them apply. onChanged reloads the
+ * list after an action.
  */
-export default function EscalationRowActions({ ticket, onChanged }) {
+export default function EscalationRowActions({ ticket, onChanged, escalateOnly = false, acknowledgeOnly = false }) {
   const toast = useToast();
   const [escalateOpen, setEscalateOpen] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
-  const { canEscalateToBranchAdmin, noBranchAdmin, escalatedToBranchAdmin, canAcknowledge } = escalationRowFlags(ticket);
+  const flags = escalationRowFlags(ticket);
+  const canEscalateToBranchAdmin = flags.canEscalateToBranchAdmin && !acknowledgeOnly;
+  const noBranchAdmin = flags.noBranchAdmin && !acknowledgeOnly;
+  const canAcknowledge = flags.canAcknowledge && !escalateOnly;
 
-  if (!canEscalateToBranchAdmin && !noBranchAdmin && !escalatedToBranchAdmin && !canAcknowledge) return null;
+  if (!canEscalateToBranchAdmin && !noBranchAdmin && !canAcknowledge && !escalateOpen) return null;
 
   const handleEscalated = async () => {
     setEscalateOpen(false);
@@ -106,11 +110,6 @@ export default function EscalationRowActions({ ticket, onChanged }) {
             : <CheckCircle2 className="w-3 h-3" />}
           <span>Acknowledge</span>
         </Button>
-      )}
-      {escalatedToBranchAdmin && (
-        <Badge variant="medium-warning" className="text-[10px]" title="This ticket was escalated to the branch admin">
-          With Branch Admin
-        </Badge>
       )}
       {escalateOpen && (
         // React events bubble through the dialog's portal; keep them from reaching the row's click handler.

@@ -425,9 +425,12 @@ export const saveCustomerTicketDetail = (ticket = {}) => {
 };
 
 /** Cancels a ticket. Customer Service and admins must pass a reason; customers may omit it. */
-export const discardCustomerTicket = async (ticketId, reason = '') => {
+export const discardCustomerTicket = async (ticketId, reason = '', expectedUpdatedAt = null) => {
   const trimmed = String(reason || '').trim();
-  const response = await ticketClient.delete(`/tickets/${ticketId}`, trimmed ? { data: { reason: trimmed } } : undefined);
+  const body = {};
+  if (trimmed) body.reason = trimmed;
+  if (expectedUpdatedAt) body.expected_updated_at = expectedUpdatedAt;
+  const response = await ticketClient.delete(`/tickets/${ticketId}`, Object.keys(body).length > 0 ? { data: body } : undefined);
   return response.data;
 };
 
@@ -950,16 +953,22 @@ const departmentRoutingDone = () => {
   notifyCsTicketRefresh();
 };
 
-/** Departments switched on in Ticketing Access that CS may route to, with manager_count and routable flags. */
-export const getAssignableDepartments = async () => {
-  const response = await employeeClient.get('/assignable-departments');
+/**
+ * Departments switched on in Ticketing Access that CS may route to, with manager_count and routable flags.
+ * With a ticket id the counts only cover team leads in that ticket's branch.
+ */
+export const getAssignableDepartments = async ({ ticketId } = {}) => {
+  const cleanId = Number(String(ticketId || '').replace(/\D/g, ''));
+  const params = cleanId > 0 ? { ticket_id: cleanId } : {};
+  const response = await employeeClient.get('/assignable-departments', { params });
   return response.data?.departments ?? [];
 };
 
-export const routeTicketToDepartment = async ({ ticketId, departmentId, priorityId, note } = {}) => {
+export const routeTicketToDepartment = async ({ ticketId, departmentId, priorityId, note, expectedUpdatedAt } = {}) => {
   const payload = { department_id: departmentId };
   if (priorityId !== undefined && priorityId !== null) payload.priority_ID = priorityId;
   if (note) payload.note = note;
+  if (expectedUpdatedAt) payload.expected_updated_at = expectedUpdatedAt;
   const response = await employeeClient.post(`/tickets/${ticketId}/assign-department`, payload);
   departmentRoutingDone();
   return response.data;
@@ -1008,12 +1017,13 @@ export const departmentRoutingErrorMessage = (err, fallback = 'Something went wr
   return messages[data.code] || data.message || fallback;
 };
 
-export const acceptTicket = async ({ ticketId, employeeIds, assignedByEmail, priorityId } = {}) => {
+export const acceptTicket = async ({ ticketId, employeeIds, assignedByEmail, priorityId, expectedUpdatedAt } = {}) => {
   const normalizedId = ticketId || Number(String(ticketId || '').replace(/\D/g, ''));
   const payload = {};
   if (employeeIds !== undefined && employeeIds !== null) payload.employee_ids = employeeIds;
   if (assignedByEmail !== undefined && assignedByEmail !== null) payload.assigned_by_email = assignedByEmail;
   if (priorityId !== undefined && priorityId !== null) payload.priority_ID = priorityId;
+  if (expectedUpdatedAt) payload.expected_updated_at = expectedUpdatedAt;
 
   const response = await employeeClient.patch(`/tickets/${normalizedId}/accept`, payload);
   clearIncomingTicketsCache();
@@ -1023,8 +1033,11 @@ export const acceptTicket = async ({ ticketId, employeeIds, assignedByEmail, pri
   return response.data;
 };
 
-export const updateTicket = async ({ ticketId, statusId, priorityId, assignedByEmail, proof_rejected, rejection_reason, escalation_reason, title, description, machine_ID, problem_category_ID } = {}) => {
+export const updateTicket = async ({ ticketId, statusId, priorityId, assignedByEmail, proof_rejected, rejection_reason, escalation_reason, escalation_recipient_ids, title, description, machine_ID, problem_category_ID } = {}) => {
   const payload = {};
+  if (Array.isArray(escalation_recipient_ids) && escalation_recipient_ids.length > 0) {
+    payload.escalation_recipient_ids = escalation_recipient_ids.map(Number).filter(Boolean);
+  }
   if (statusId !== undefined) payload.ticket_status_ID = statusId;
   if (priorityId !== undefined) payload.priority_ID = priorityId;
   if (assignedByEmail !== undefined) payload.assigned_by_email = assignedByEmail;
@@ -1064,15 +1077,30 @@ export const reopenTicket = async (ticketId, reason) => {
  * Close a ticket through the state machine (allowed only if the superadmin
  * Transition Matrix permits the current state -> Closed).
  */
-export const closeTicket = async (ticketId, remarks) => {
+export const closeTicket = async (ticketId, remarks, expectedUpdatedAt = null) => {
   const numericId = Number(String(ticketId).replace(/\D/g, ''));
   const body = remarks && String(remarks).trim() ? { remarks: String(remarks).trim() } : {};
+  if (expectedUpdatedAt) body.expected_updated_at = expectedUpdatedAt;
   const response = await ticketClient.post(`/tickets/${numericId}/close`, body);
   clearCustomerDashboardCache();
   clearIncomingTicketsCache();
   clearCSDashboardCache();
   clearEmployeeTicketsCache();
   notifyCsTicketRefresh();
+  return response.data;
+};
+
+/** Acquire or extend a short-lived CS triage lease for a ticket. */
+export const acquireTriageLock = async (ticketId) => {
+  const numericId = Number(String(ticketId).replace(/\D/g, ''));
+  const response = await ticketClient.post(`/tickets/${numericId}/triage-lock`);
+  return response.data;
+};
+
+/** Release a CS triage lease held by the current user. */
+export const releaseTriageLock = async (ticketId) => {
+  const numericId = Number(String(ticketId).replace(/\D/g, ''));
+  const response = await ticketClient.delete(`/tickets/${numericId}/triage-lock`);
   return response.data;
 };
 

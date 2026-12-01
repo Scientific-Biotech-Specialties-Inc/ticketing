@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '@/context/AuthContext';
 import axiosInstance from '@/api/axiosInstance';
 import { Lock, Mail, Eye, EyeOff, CheckCircle2, AlertCircle, LogOut } from 'lucide-react';
@@ -218,27 +219,27 @@ export default function ForceChangePasswordModal() {
     }
   };
 
-  return (
+  const modalContent = (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 font-sans">
       <div
-        className="w-full max-w-md rounded-2xl bg-surface p-6 shadow-2xl border border-slate-100 flex flex-col gap-4 relative animate-fade-slide-in"
+        className="w-full max-w-md rounded-2xl bg-surface p-6 shadow-2xl border border-slate-100 flex flex-col gap-4 relative overflow-hidden animate-fade-slide-in"
         role="dialog"
         aria-modal="true"
         aria-label="Change your password"
       >
         {/* Accent bar at top */}
-        <div className="absolute top-0 left-0 right-0 h-1.5 rounded-t-2xl bg-gradient-to-r from-primary to-accent" />
+        <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-primary to-accent" />
 
         {!success ? (
           step === 1 ? (
-            <form onSubmit={handleVerifyOtp} className="space-y-6">
-              <div className="flex items-center gap-4">
+            <form onSubmit={handleVerifyOtp} className="space-y-5 pt-2">
+              <div className="flex items-start gap-4">
                 <div className="h-12 w-12 rounded-xl bg-accent/10 flex items-center justify-center text-accent shrink-0">
                   <Mail className="h-6 w-6" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-xl font-bold text-primary tracking-tight">Verify Your Identity</h2>
-                  <p className="text-xs text-muted-slate">
+                  <p className="text-xs text-muted-slate mt-1 leading-relaxed break-words">
                     {user?.name ? `Welcome, ${user.name}. ` : ''}Enter the 6-digit code sent to{' '}
                     {user?.email ? <span className="font-semibold text-dark-slate">{user.email}</span> : 'your registered email'}.
                   </p>
@@ -275,7 +276,7 @@ export default function ForceChangePasswordModal() {
                     onKeyDown={(e) => handleOtpKeyDown(e, idx)}
                     onPaste={handleOtpPaste}
                     disabled={busy}
-                    className="w-12 h-12 text-center text-lg font-bold text-dark-slate rounded-xl border border-slate-300 bg-slate-50/50 focus:bg-white focus:border-accent focus:ring-2 focus:ring-accent/20 outline-none transition-all disabled:opacity-60"
+                    className="w-11 sm:w-12 h-12 text-center text-lg font-bold text-dark-slate rounded-xl border border-slate-300 bg-slate-50/50 focus:bg-white focus:border-accent focus:ring-2 focus:ring-accent/20 outline-none transition-all disabled:opacity-60"
                   />
                 ))}
               </div>
@@ -310,7 +311,7 @@ export default function ForceChangePasswordModal() {
                   type="button"
                   onClick={signOut}
                   disabled={busy}
-                  className="w-full py-2 text-xs text-muted-slate hover:text-dark-slate flex items-center justify-center gap-2 font-medium transition-colors disabled:opacity-50"
+                  className="w-full py-2 text-xs text-muted-slate hover:text-dark-slate flex items-center justify-center gap-2 font-medium transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <LogOut className="h-4 w-4" />
                   Log Out
@@ -476,4 +477,6 @@ export default function ForceChangePasswordModal() {
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

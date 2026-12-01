@@ -18,6 +18,7 @@ import FilePreviewModal from './FilePreviewModal';
 import FeedbackModal from './feedback/FeedbackModal';
 import TicketFeedbackSection from './feedback/TicketFeedbackSection';
 import TicketActivityTimeline from './TicketActivityTimeline';
+import InternalTicketMessageThread from './InternalTicketMessageThread';
 import SkeletonLoader from './SkeletonLoader';
 import {
   TicketDetailModalShell,
@@ -37,6 +38,8 @@ import {
   getFileName,
   getFileUrl,
   getMessagesPath,
+  resolveTicketSlaDueDate,
+  formatTicketResponseSla,
 } from './ticket-modal';
 import { isFeedbackFormEnabled } from '@/data/mockFeedbackData';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
@@ -81,8 +84,13 @@ export default function CustomerTicketDetailModal({
   onDone,
   // Hides every message button (footer and assignee row), e.g. for managers with no chat access.
   hideMessageButton = false,
+  // Shows the conversation thread directly inside a Messages tab (e.g. for Branch Admin escalations).
+  showMessagesTab = false,
   // Extra footer buttons rendered just before the primary action (e.g. a manager's Accept).
   extraActions = null,
+  // A decision to make on the ticket, shown first in the Details tab (e.g. a team lead's
+  // reassignment request decision card).
+  decisionPanel = null,
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -96,6 +104,16 @@ export default function CustomerTicketDetailModal({
     const role = String(user?.role || user?.role_name || '').toLowerCase().trim();
     return ['service_manager', 'service manager', 'it_manager', 'it manager', 'cs_manager', 'cs manager'].includes(role);
   }, [user]);
+
+  const isAdminInlineViewer = useMemo(() => {
+    const role = String(user?.role || user?.role_name || '').toLowerCase().replace(/[\s_-]/g, '');
+    const p = String(location.pathname || '').toLowerCase();
+    return ['admin', 'branchadmin', 'superadmin', 'itadmin'].includes(role)
+      || p.startsWith('/admin')
+      || p.startsWith('/superadmin');
+  }, [user, location.pathname]);
+
+  const hasInlineMessagesTab = Boolean(showMessagesTab || isAdminInlineViewer);
 
   const isCSSide = useMemo(() => {
     if (import.meta.env.VITE_APP_MODE === 'employee') return true;
@@ -367,8 +385,9 @@ export default function CustomerTicketDetailModal({
     })) : [];
   }, [effectiveTicket?.proofAttachments, effectiveTicket?.proofFiles, effectiveTicket?.updated_at, effectiveTicket?.last_updated]);
 
-  // Message chat attachments
+  // Message chat attachments & count
   const [messageFiles, setMessageFiles] = useState([]);
+  const [messageCount, setMessageCount] = useState(null);
   const [messageFilesLoading, setMessageFilesLoading] = useState(Boolean(ticketNumericId));
 
   useEffect(() => {
@@ -379,6 +398,7 @@ export default function CustomerTicketDetailModal({
         .then((res) => {
           if (!isMounted) return;
           const msgs = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+          setMessageCount(msgs.length);
           const files = [];
           msgs.forEach((m) => {
             if (Array.isArray(m.attachments)) {
@@ -462,13 +482,9 @@ export default function CustomerTicketDetailModal({
     effectiveTicket?.sla_status === 'sla_breached'
   );
 
-  const slaTargetDate =
-    effectiveTicket?.resolution_due_at ||
-    effectiveTicket?.due_at ||
-    effectiveTicket?.sla_due_date ||
-    effectiveTicket?.sla?.resolution?.target;
+  const slaTargetDate = resolveTicketSlaDueDate(effectiveTicket);
 
-  const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : 'today';
+  const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : null;
 
   // Fallback Baseline Events
   const displayEvents = useMemo(() => {
@@ -509,6 +525,10 @@ export default function CustomerTicketDetailModal({
 
   const handleRedirectToMessages = () => {
     if (!effectiveTicket) return;
+    if (hasInlineMessagesTab) {
+      setActiveTab('messages');
+      return;
+    }
     onClose?.();
     const tId = effectiveTicket.ticket_ID || effectiveTicket.id;
     // Router-relative pathname: the employee app is served under a basename (/ticketing), so
@@ -562,6 +582,7 @@ export default function CustomerTicketDetailModal({
     // A null count hides the number while that tab is still loading, so it never flashes a wrong total.
     { id: 'updates', label: 'Updates', count: timelineLoading ? null : updatesCount },
     { id: 'files', label: 'Files', count: messageFilesLoading ? null : filesCount },
+    ...(hasInlineMessagesTab ? [{ id: 'messages', label: 'Messages', count: messageFilesLoading ? null : messageCount }] : []),
   ];
 
   return (
@@ -578,7 +599,25 @@ export default function CustomerTicketDetailModal({
         footer={
           <ModalFooter
             leftContent={
-              hideMessageButton ? null : isStaffView && isManagerViewer ? (
+              hideMessageButton ? null : hasInlineMessagesTab ? (
+                <button
+                  type="button"
+                  onClick={handleRedirectToMessages}
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title="View this ticket's conversation thread"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>View messages</span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
+                </button>
+              ) : isStaffView && isManagerViewer ? (
                 <button
                   type="button"
                   onClick={handleRedirectToMessages}
@@ -731,8 +770,8 @@ export default function CustomerTicketDetailModal({
           hideDateBadge={true}
           customBadges={
             <span className="sr-only">
-              {isSlaBreached && <span>SLA Breached</span>}
-              <span>SLA Target Resolution</span>
+              {isStaffView && isSlaBreached && <span>SLA Breached</span>}
+              {isStaffView && <span>SLA Target Resolution</span>}
               {effectiveTicket.last_reminder_sent_at && <span>Last Reminder Sent</span>}
             </span>
           }
@@ -747,17 +786,35 @@ export default function CustomerTicketDetailModal({
           />
 
           {/* Plain-Language Status Alert Banner */}
-          {isSlaBreached ? (
+          {effectiveTicket.status === 'On Hold' ? (
+            <AlertBanner
+              variant={isStaffView ? 'warning' : 'info'}
+              title={isStaffView ? 'On Hold' : 'On hold'}
+              message={
+                isStaffView
+                  ? 'SLA clock is paused while this ticket is On Hold.'
+                  : "Your request is temporarily on hold. You'll be notified as soon as work resumes."
+              }
+            />
+          ) : isSlaBreached ? (
             <AlertBanner
               variant="warning"
-              title="We're running behind our target"
-              message={`Expected fix was ${formattedSlaTarget}. ${assignee.firstName} is working on it and you'll be notified of every update.`}
+              title={isStaffView ? "We're running behind our target" : 'Taking longer than expected'}
+              message={
+                isStaffView
+                  ? `${formattedSlaTarget ? `Expected fix was ${formattedSlaTarget}. ` : ''}${assignee.firstName} is working on it and you'll be notified of every update.`
+                  : `${assignee.firstName} is actively working on your request and you'll be notified of every update.`
+              }
             />
           ) : (
             <AlertBanner
               variant="info"
               title="On track"
-              message={`Target resolution expected by ${formattedSlaTarget}.`}
+              message={
+                formattedSlaTarget
+                  ? `Target resolution expected by ${formattedSlaTarget}.`
+                  : "Your request is in our queue and you'll be notified of every update."
+              }
             />
           )}
 
@@ -785,10 +842,13 @@ export default function CustomerTicketDetailModal({
         {/* 4. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            {decisionPanel}
+
             {/* Escalation countdown to the branch admin: staff in the employee portal only. */}
             <EscalationTimerPanel
               ticketId={toNumericTicketId(effectiveTicket)}
               enabled={isStaffView && import.meta.env.VITE_APP_MODE === 'employee' && !effectiveTicket?.isMock}
+              showSkeleton={effectiveTicket?.status === 'Escalated' || Boolean(effectiveTicket?.escalation_timer)}
             />
 
             {/* WHAT YOU REPORTED / PROBLEM DESCRIPTION */}
@@ -813,7 +873,7 @@ export default function CustomerTicketDetailModal({
               </div>
             </div>
 
-            {/* FieldGrid: Priority + Category + Equipment + Department + Date Filed */}
+            {/* FieldGrid: Priority + Category + Equipment + Department + Date Filed + SLA Due Date */}
             <FieldGrid
               priority={effectiveTicket.priority || null}
               category={effectiveTicket.category ? `${effectiveTicket.category}${effectiveTicket.equipment_type || effectiveTicket.machine_category ? ` · ${effectiveTicket.equipment_type || effectiveTicket.machine_category}` : ''}` : 'Imaging Equipment'}
@@ -821,6 +881,8 @@ export default function CustomerTicketDetailModal({
               assetId={effectiveTicket.serial_number || effectiveTicket.machine?.serial_number}
               department={effectiveTicket.department || null}
               dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date ? formatPHT(effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date) : null}
+              slaDueDate={isStaffView && slaTargetDate ? formatPHT(slaTargetDate) : null}
+              responseSla={isStaffView ? formatTicketResponseSla(effectiveTicket) : null}
             />
 
             <ContractInfoCard contract={effectiveTicket.contract} variant="customer" />
@@ -979,6 +1041,18 @@ export default function CustomerTicketDetailModal({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {hasInlineMessagesTab && activeTab === 'messages' && (
+          <div id="panel-messages" role="tabpanel" aria-labelledby="tab-messages" className="pt-1 animate-in fade-in duration-150">
+            <InternalTicketMessageThread
+              ticketId={ticketNumericId}
+              ticket={effectiveTicket}
+              isCustomerThread={!effectiveTicket?.is_internal}
+              title="Ticket Conversation"
+              subtitle="Read the conversation history and reply if needed."
+            />
           </div>
         )}
 

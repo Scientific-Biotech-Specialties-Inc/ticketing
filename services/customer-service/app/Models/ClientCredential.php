@@ -21,6 +21,7 @@ class ClientCredential extends Model
         'locked_until',
         'last_login_at',
         'password_change_at',
+        'temporary_password_expires_at',
     ];
 
     // Never expose password hash or internal lockout counters in API responses
@@ -35,7 +36,19 @@ class ClientCredential extends Model
         'locked_until' => 'datetime',
         'last_login_at' => 'datetime',
         'password_change_at' => 'datetime',
+        'temporary_password_expires_at' => 'datetime',
     ];
+
+    /** How long the temporary password in the welcome email works. */
+    public const TEMPORARY_PASSWORD_MINUTES = 10;
+
+    /** True when this login still uses its emailed temporary password and that password has run out. */
+    public function temporaryPasswordExpired(): bool
+    {
+        return $this->password_change_at === null
+            && $this->temporary_password_expires_at !== null
+            && $this->temporary_password_expires_at->isPast();
+    }
 
     public function client()
     {

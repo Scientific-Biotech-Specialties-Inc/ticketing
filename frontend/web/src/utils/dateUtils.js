@@ -92,3 +92,19 @@ export const resolveEndDateUpdate = (currentStart, newEnd) => {
   }
   return { valid: true, endDate: newEnd, error: '' };
 };
+
+/**
+ * Format a Date as YYYY-MM-DD in Asia/Manila (PHT) timezone so UTC midnight offsets
+ * do not roll the calendar date back to yesterday.
+ */
+export const getManilaDateString = (date = new Date()) => {
+  const d = parseUTCDate(date) || new Date();
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+};

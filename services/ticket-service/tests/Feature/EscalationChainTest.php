@@ -98,6 +98,26 @@ class EscalationChainTest extends TestCase
         $this->assertSame([(int) $this->teamLead->emp_id], $step['ids']);
     }
 
+    public function test_escalation_stays_in_the_ticket_branch_when_the_assignee_is_from_another_branch(): void
+    {
+        // The assignee works in the other branch, which has its own team lead.
+        DB::table('employees')->where('emp_id', $this->engineer->emp_id)->update(['branch_id' => self::OTHER_BRANCH]);
+        $otherLead = $this->employee(89605, 'Oli', 'OtherLead', 'otherlead', ['role' => 'Service Manager', 'department' => 'Service', 'position_level' => 'Manager'], self::OTHER_BRANCH);
+
+        $chain = app(EscalationChain::class);
+        $step = $chain->firstStep($this->ticket());
+
+        // The ticket's own branch team lead and branch admin, never the other branch's lead.
+        $this->assertSame(EscalationChain::LEVEL_TEAM_LEAD, $step['level']);
+        $this->assertSame([(int) $this->teamLead->emp_id], $step['ids']);
+        $this->assertSame([(int) $this->branchAdmin->emp_id], $chain->branchAdminIds($this->ticket()));
+
+        $preview = $chain->preview($this->ticket(), [(int) $this->engineer->emp_id]);
+        $leadIds = collect($preview['departments'])->flatMap(fn ($d) => collect($d['team_leads'])->pluck('id'))->map(fn ($id) => (int) $id)->all();
+        $this->assertSame([(int) $this->teamLead->emp_id], $leadIds);
+        $this->assertNotContains((int) $otherLead->emp_id, $leadIds);
+    }
+
     public function test_without_a_team_lead_cs_escalation_goes_straight_to_the_branch_admin(): void
     {
         DB::table('employees')->where('emp_id', $this->teamLead->emp_id)->update(['is_active' => 0]);

@@ -232,13 +232,31 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
     expect(screen.getByLabelText('Equipment Name').value).toBe('Analyzer');
   });
 
-  it('requires a hospital pick before checking', async () => {
+  it('requires a customer name before checking', async () => {
     await openCreate();
     fireEvent.change(screen.getByLabelText('Equipment Name'), { target: { value: 'Analyzer' } });
     submit();
-    expect(await screen.findByText('Choose a hospital from the list or add a new one.')).toBeInTheDocument();
+    expect(await screen.findByText('Customer Name is required.')).toBeInTheDocument();
     await act(async () => {});
     expect(api.checkCustomer).not.toHaveBeenCalled();
+  });
+
+  it('a typed customer name that was not picked from the list is created as a new hospital', async () => {
+    api.checkCustomer.mockResolvedValue({ email_match: null, organization: null, organization_accounts: [] });
+    api.createCustomerItem.mockResolvedValue({ account_status: 'created', item: { hospital_name: 'Typed Only Clinic' } });
+    await openCreate();
+    fireEvent.change(screen.getByLabelText('Equipment Name'), { target: { value: 'Analyzer' } });
+    fireEvent.change(screen.getByLabelText('Brand and Model'), { target: { value: 'Sysmex XN' } });
+    fireEvent.change(screen.getByLabelText('Serial Number'), { target: { value: 'SN-TYPED-1' } });
+    fireEvent.change(screen.getByLabelText('Customer Email'), { target: { value: 'typed@clinic.test' } });
+    fireEvent.change(screen.getByLabelText('SBSI Branch'), { target: { value: 'cebu' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Customer Name' }), { target: { value: '  Typed Only Clinic ' } });
+
+    submit();
+
+    await waitFor(() => expect(api.checkCustomer).toHaveBeenCalledWith(expect.objectContaining({ organization_name: 'Typed Only Clinic' })));
+    await waitFor(() => expect(api.createCustomerItem).toHaveBeenCalledWith(expect.objectContaining({ mode: 'new', organization_name: 'Typed Only Clinic' })));
+    expect(screen.queryByText('Customer Name is required.')).not.toBeInTheDocument();
   });
 
   it('the detail modal shows the real item fields', async () => {

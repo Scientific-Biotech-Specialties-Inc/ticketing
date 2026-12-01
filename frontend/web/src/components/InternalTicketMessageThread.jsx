@@ -31,7 +31,7 @@ const checkIsCSUser = (user) => {
 const checkIsAdminUser = (user) => {
   if (!user) return false;
   const role = String(user.role || user.profile?.role?.name || '').toLowerCase().replace(/[\s_-]/g, '');
-  return ['superadmin', 'admin', 'itadmin'].includes(role);
+  return ['superadmin', 'admin', 'itadmin', 'branchadmin'].includes(role);
 };
 
 // Helper for formatting file sizes
@@ -207,6 +207,7 @@ export default function InternalTicketMessageThread({
 
     let active = true;
     const echo = getMessagingEcho();
+    if (!echo || typeof echo.private !== 'function') return undefined;
     const channelName = `ticket.${numericTicketId}`;
     const channel = echo.private(channelName);
 

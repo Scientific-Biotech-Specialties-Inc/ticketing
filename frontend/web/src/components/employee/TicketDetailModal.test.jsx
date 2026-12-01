@@ -28,7 +28,7 @@ const mockUnacceptedTicket = {
   title: 'tkttt',
   customer: 'SBSI Demo Customer',
   equipment: 'Bedside Monitor',
-  equipment_type: 'MON-500-A11',
+  serial_number: 'MON-500-A11',
   category: 'Calibration Required',
   status: 'Open',
   priority: 'Low',
@@ -222,13 +222,13 @@ describe('Technician TicketDetailModal (Awaiting Acceptance & Declined States)',
     expect(screen.queryByText('ACTION NEEDED')).toBeNull();
   });
 
-  it('10. renders sticky footer with "Message coordinator" button and navigates to employee messages', async () => {
+  it('10. renders sticky footer with "Open message" button and navigates to employee messages', async () => {
     const onClose = vi.fn();
     renderModal({ ticket: mockDeclinedWithReasonTicket, onClose });
 
-    const msgBtn = screen.getByRole('button', { name: /Message coordinator/i });
+    const msgBtn = screen.getByRole('button', { name: /Open message/i });
     expect(msgBtn).toBeInTheDocument();
-    expect(msgBtn).toHaveTextContent(/Sarah CS Coordinator/i);
+    expect(msgBtn).toHaveTextContent('Open message');
 
     fireEvent.click(msgBtn);
 
@@ -276,5 +276,32 @@ describe('Technician TicketDetailModal (Awaiting Acceptance & Declined States)',
     expect(isUserRequestorOfTicket(ticket, requestorUser)).toBe(true);
     expect(isUserAssignedToTicket(ticket, requestorUser)).toBe(false);
     expect(isUserAssignedToTicket(ticket, assignedUser)).toBe(true);
+  });
+
+  it('14. renders SLA Due Date in FieldGrid from resolution_due_at and enriches missing SLA via getTicketDetails', async () => {
+    renderModal({
+      ticket: {
+        ...mockUnacceptedTicket,
+        resolution_due_at: '2026-10-22T08:00:00Z',
+        response_due_at: '2026-10-22T02:00:00Z',
+        first_response_at: '2026-10-22T01:45:00Z',
+        response_sla_status: 'MET',
+      },
+    });
+
+    expect(screen.getByText('SLA Due Date')).toBeInTheDocument();
+    expect(screen.getByText(/Oct 22, 4:00 PM PHT/i)).toBeInTheDocument();
+    expect(screen.getByText('Response SLA')).toBeInTheDocument();
+    expect(screen.getByText(/Responded Oct 22, 9:45 AM PHT \(Met\)/i)).toBeInTheDocument();
+
+    ticketService.getTicketDetails.mockResolvedValueOnce({
+      ...mockUnacceptedTicket,
+      resolution_due_at: '2026-10-23T09:30:00Z',
+    });
+    renderModal({ ticket: { ...mockUnacceptedTicket, ticket_ID: 2, id: 'TKT-0002' } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Oct 23, 5:30 PM PHT/i)).toBeInTheDocument();
+    });
   });
 });

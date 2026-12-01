@@ -12,6 +12,7 @@ export default function ServiceManagerTickets() {
       subjectColumnLabel="Subject & Equipment"
       emptyTitle="No Service tickets found"
       emptyDescription="The Service ticket queue is currently all caught up."
+      hideRowEscalate
     />
   );
 }
