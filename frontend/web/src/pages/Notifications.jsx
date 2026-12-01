@@ -305,6 +305,19 @@ export default function Notifications() {
       return;
     }
 
+    // A closed ticket asks the customer for feedback: open its page with the feedback section.
+    if (parsedData.type === 'feedback_request' && ticketId) {
+      if (!n.is_read) {
+        handleMarkOneRead(n.id);
+      }
+      const numericId = Number(String(ticketId).replace(/\D/g, ''));
+      const link = typeof parsedData.link === 'string' && parsedData.link.startsWith('/history/')
+        ? parsedData.link
+        : `/history/${numericId}?feedback=1`;
+      navigate(link, { state: { backPath: '/my-tickets' } });
+      return;
+    }
+
     // Branch admin escalations open on the admin's Escalations page.
     if (typeof parsedData.link === 'string' && parsedData.link.startsWith('/admin/escalations')) {
       if (!n.is_read) {

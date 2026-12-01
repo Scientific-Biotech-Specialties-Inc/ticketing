@@ -699,6 +699,8 @@ class TicketStateMachine
         $actor = null
     ): array {
         $ticketId = is_numeric($ticket) ? (int)$ticket : (int)$ticket->ticket_ID;
+        // Notifications are stored with second precision, so compare from the start of this second.
+        $transitionStartedAt = now()->startOfSecond();
         $ticketRecord = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
 
         if (!$ticketRecord) {
@@ -1097,6 +1099,13 @@ class TicketStateMachine
             ]);
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast ticket change for ticket {$ticketId}: " . $e->getMessage());
+        }
+
+        // Tell the customer about a status they can see, unless the action already did.
+        try {
+            app(CustomerStatusNotifier::class)->scheduleFor($ticketId, $currentState, $resolvedTargetState, (string) $actorType, $transitionStartedAt);
+        } catch (\Throwable $e) {
+            Log::warning("Failed to schedule the customer status notification for ticket {$ticketId}: " . $e->getMessage());
         }
 
         // Tell PRS about tickets it raised. Queued, so a port-forwarded PRS that is slow or down

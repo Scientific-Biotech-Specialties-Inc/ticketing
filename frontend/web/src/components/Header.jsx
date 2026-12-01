@@ -287,6 +287,26 @@ export default function Header({ sidebarHovered }) {
       return;
     }
 
+    // A closed ticket asks the customer for feedback: open its page with the feedback section.
+    if (parsed.type === 'feedback_request' && ticketId) {
+      try {
+        if (!n.is_read) {
+          await markNotificationRead(n.id);
+          setNotificationCount((prev) => Math.max(0, prev - 1));
+          setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, is_read: true, unread: false } : item)));
+          window.dispatchEvent(new Event('notifications:updated'));
+        }
+      } catch (err) {
+        console.warn('Failed to mark feedback notification as read:', err);
+      }
+      const numericId = Number(String(ticketId).replace(/\D/g, ''));
+      const link = typeof parsed.link === 'string' && parsed.link.startsWith('/history/')
+        ? parsed.link
+        : `/history/${numericId}?feedback=1`;
+      navigate(link, { state: { backPath: '/my-tickets' } });
+      return;
+    }
+
     // Branch admin escalations open on the admin's Escalations page.
     if (typeof parsed.link === 'string' && parsed.link.startsWith('/admin/escalations')) {
       try {

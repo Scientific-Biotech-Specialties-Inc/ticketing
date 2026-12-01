@@ -42,7 +42,9 @@ import TicketActivityTimeline from '@/components/TicketActivityTimeline';
 
 export default function EmployeeHistoryDetail() {
   const navigate = useNavigate();
-  const { state, pathname } = useLocation();
+  const { state, pathname, search } = useLocation();
+  // Opened from a "submit your feedback" notification or banner.
+  const focusFeedback = new URLSearchParams(search || '').get('feedback') === '1';
   const { ticketId } = useParams();
   const { user } = useAuth();
 
@@ -58,6 +60,11 @@ export default function EmployeeHistoryDetail() {
   const [loading, setLoading] = useState(!state?.ticket);
   const [error, setError] = useState(null);
   const isRequestor = Boolean(ticket && (isCustomer || isUserRequestorOfTicket(ticket, user)));
+  const canGiveFeedback = Boolean(ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor);
+  useEffect(() => {
+    if (!focusFeedback || !canGiveFeedback) return;
+    document.getElementById('ticket-feedback-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [focusFeedback, canGiveFeedback]);
   const isAssignedEmployee = Boolean(ticket && !isCustomer && isUserAssignedToTicket(ticket, user));
   const backPath = state?.backPath ?? (
     pathname.startsWith('/it-manager') ? '/it-manager/history' :
@@ -1039,7 +1046,7 @@ export default function EmployeeHistoryDetail() {
 
       {/* Customer Satisfaction Feedback (only for requestor) */}
       {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor && (
-        <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+        <div id="ticket-feedback-section" className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <TicketFeedbackSection
             ticket={ticket}
             readOnly={false}
