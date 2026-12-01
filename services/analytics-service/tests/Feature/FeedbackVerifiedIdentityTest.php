@@ -48,6 +48,7 @@ class FeedbackVerifiedIdentityTest extends TestCase
                 'status_name' => $status,
                 'is_internal' => false,
             ], 200),
+            '*/api/tickets/*/feedback-received' => Http::response(['status' => 'success'], 200),
         ]);
     }
 

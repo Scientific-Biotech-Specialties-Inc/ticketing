@@ -3501,7 +3501,20 @@ class TicketService
         }
 
         $context = $reason !== '' ? ['reason' => $reason] : [];
-        $result = $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        try {
+            $result = $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        } catch (\App\Exceptions\InvalidTicketTransitionException $e) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => $e->getMessage(),
+                    'code' => 'INVALID_TICKET_TRANSITION',
+                    'from_status' => $e->fromStatus,
+                    'to_status' => $e->toStatus,
+                    'allowed_statuses' => $e->allowedStatuses,
+                ],
+            ];
+        }
         if ((int) ($result['status'] ?? 500) < 300) {
             app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
         }

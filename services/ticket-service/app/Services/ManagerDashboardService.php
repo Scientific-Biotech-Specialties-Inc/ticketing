@@ -240,6 +240,7 @@ class ManagerDashboardService
             'pc.category_name',
             't.assigned_to',
             't.assigned_department_id',
+            't.branch_id',
             't.in_progress_owner',
             't.resolution_due_at',
             't.resolved_at',
