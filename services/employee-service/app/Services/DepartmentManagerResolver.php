@@ -35,13 +35,51 @@ class DepartmentManagerResolver
     }
 
     /**
-     * Active managers of the department, lowest emp_id first.
+     * Active managers of the department, lowest emp_id first. With a branch id, only the
+     * department's managers in that branch (a ticket is routed inside its own branch).
      */
-    public function managersFor(object $department): Collection
+    public function managersFor(object $department, ?int $branchId = null): Collection
     {
-        return $this->managerQuery((string) $department->name)
+        return $this->inBranch($this->managerQuery((string) $department->name), $branchId)
             ->orderBy('emp_id')
             ->get(['emp_id', 'first_name', 'last_name', 'email', 'department', 'role', 'position_level', 'technical_role']);
+    }
+
+    /**
+     * The branch id a ticket belongs to. tickets.branch_id holds the branch slug (older rows the
+     * numeric id or code); a ticket with no branch belongs to the main branch (id 1).
+     */
+    public function ticketBranchId(?object $ticket): int
+    {
+        $raw = trim((string) ($ticket->branch_id ?? ''));
+        if ($raw === '') {
+            return 1;
+        }
+        if (ctype_digit($raw)) {
+            return (int) $raw > 0 ? (int) $raw : 1;
+        }
+
+        $id = DB::table('branches')
+            ->where('slug', strtolower($raw))
+            ->orWhereRaw('LOWER(code) = ?', [strtolower($raw)])
+            ->value('id');
+
+        return (int) $id > 0 ? (int) $id : 1;
+    }
+
+    /** Limit an employees query to one branch; the main branch also covers employees with no branch. */
+    private function inBranch($query, ?int $branchId)
+    {
+        if ($branchId === null) {
+            return $query;
+        }
+
+        return $query->where(function ($q) use ($branchId) {
+            $q->where('branch_id', $branchId);
+            if ($branchId === 1) {
+                $q->orWhereNull('branch_id')->orWhere('branch_id', 0);
+            }
+        });
     }
 
     /**
@@ -50,7 +88,7 @@ class DepartmentManagerResolver
      * @param  string[]  $names
      * @return array<string, int>
      */
-    public function managerCounts(array $names): array
+    public function managerCounts(array $names, ?int $branchId = null): array
     {
         $normalized = array_values(array_unique(array_map(fn ($n) => $this->normalize($n), $names)));
         if (empty($normalized)) {
@@ -59,7 +97,7 @@ class DepartmentManagerResolver
 
         $placeholders = implode(',', array_fill(0, count($normalized), '?'));
 
-        return $this->managerFilter(DB::table('employees'))
+        return $this->inBranch($this->managerFilter(DB::table('employees')), $branchId)
             ->whereRaw("LOWER(TRIM(COALESCE(department, ''))) IN ({$placeholders})", $normalized)
             ->selectRaw("LOWER(TRIM(department)) as dept, COUNT(*) as total")
             ->groupByRaw('LOWER(TRIM(department))')

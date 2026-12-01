@@ -62,7 +62,7 @@ class EscalationChain
 
         $departments = [];
         if (!empty($employeeIds)) {
-            $leads = collect($this->sla->resolveManagersForEmployees($employeeIds));
+            $leads = collect($this->sla->resolveManagersForEmployees($employeeIds, $this->sla->ticketBranchId($ticket)));
             $names = DB::table('employees')->whereIn('emp_id', $employeeIds)->pluck('department')
                 ->map(fn ($d) => trim((string) $d))->filter()->unique(fn ($d) => strtolower($d))->values();
             foreach ($names as $name) {
@@ -135,7 +135,9 @@ class EscalationChain
      */
     public function teamLeadIds(object $ticket): array
     {
-        $ids = collect($this->sla->resolveAssigneeDepartmentManagers($ticket))
+        // Team leads of the assignees' departments in the ticket's branch, so an Isabela ticket
+        // never escalates to a Makati team lead even when a Makati employee works it.
+        $ids = collect($this->sla->resolveAssigneeDepartmentManagers($ticket, $this->sla->ticketBranchId($ticket)))
             ->map(fn ($m) => (int) ($m->emp_id ?? 0))
             ->filter()
             ->unique()

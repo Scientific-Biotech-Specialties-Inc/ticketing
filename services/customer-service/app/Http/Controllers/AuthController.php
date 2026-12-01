@@ -304,6 +304,9 @@ class AuthController extends Controller
             $query->where('department', $request->query('department'));
         }
 
+        // CS staff only see employees of their own branch.
+        \App\Support\CsBranchStaffScope::apply($query, $user);
+
         $employees = $query->orderBy('first_name')->get();
 
         $statusKeys = $employees->map(fn($emp) => 'employee:presence:' . $emp->emp_id)->all();

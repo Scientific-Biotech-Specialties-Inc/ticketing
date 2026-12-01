@@ -484,7 +484,7 @@ export default function CustomerTicketDetailModal({
 
   const slaTargetDate = resolveTicketSlaDueDate(effectiveTicket);
 
-  const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : 'today';
+  const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : null;
 
   // Fallback Baseline Events
   const displayEvents = useMemo(() => {
@@ -770,8 +770,8 @@ export default function CustomerTicketDetailModal({
           hideDateBadge={true}
           customBadges={
             <span className="sr-only">
-              {isSlaBreached && <span>SLA Breached</span>}
-              <span>SLA Target Resolution</span>
+              {isStaffView && isSlaBreached && <span>SLA Breached</span>}
+              {isStaffView && <span>SLA Target Resolution</span>}
               {effectiveTicket.last_reminder_sent_at && <span>Last Reminder Sent</span>}
             </span>
           }
@@ -786,17 +786,35 @@ export default function CustomerTicketDetailModal({
           />
 
           {/* Plain-Language Status Alert Banner */}
-          {isSlaBreached ? (
+          {effectiveTicket.status === 'On Hold' ? (
+            <AlertBanner
+              variant={isStaffView ? 'warning' : 'info'}
+              title={isStaffView ? 'On Hold' : 'On hold'}
+              message={
+                isStaffView
+                  ? 'SLA clock is paused while this ticket is On Hold.'
+                  : "Your request is temporarily on hold. You'll be notified as soon as work resumes."
+              }
+            />
+          ) : isSlaBreached ? (
             <AlertBanner
               variant="warning"
-              title="We're running behind our target"
-              message={`Expected fix was ${formattedSlaTarget}. ${assignee.firstName} is working on it and you'll be notified of every update.`}
+              title={isStaffView ? "We're running behind our target" : 'Taking longer than expected'}
+              message={
+                isStaffView
+                  ? `${formattedSlaTarget ? `Expected fix was ${formattedSlaTarget}. ` : ''}${assignee.firstName} is working on it and you'll be notified of every update.`
+                  : `${assignee.firstName} is actively working on your request and you'll be notified of every update.`
+              }
             />
           ) : (
             <AlertBanner
               variant="info"
               title="On track"
-              message={`Target resolution expected by ${formattedSlaTarget}.`}
+              message={
+                formattedSlaTarget
+                  ? `Target resolution expected by ${formattedSlaTarget}.`
+                  : "Your request is in our queue and you'll be notified of every update."
+              }
             />
           )}
 
@@ -863,7 +881,7 @@ export default function CustomerTicketDetailModal({
               assetId={effectiveTicket.serial_number || effectiveTicket.machine?.serial_number}
               department={effectiveTicket.department || null}
               dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date ? formatPHT(effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date) : null}
-              slaDueDate={slaTargetDate ? formatPHT(slaTargetDate) : null}
+              slaDueDate={isStaffView && slaTargetDate ? formatPHT(slaTargetDate) : null}
               responseSla={isStaffView ? formatTicketResponseSla(effectiveTicket) : null}
             />
 

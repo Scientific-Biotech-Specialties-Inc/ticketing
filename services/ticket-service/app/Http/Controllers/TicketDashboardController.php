@@ -124,11 +124,21 @@ class TicketDashboardController extends Controller
 
         $forceRefresh = filter_var($request->query('forceRefresh', $request->query('force_refresh', false)), FILTER_VALIDATE_BOOLEAN);
 
+        // CS staff only see tickets of their own branch (the branch of the ticket's equipment).
+        // Part of the filters, so the cached rows are kept per branch.
+        $filters['branch_scope'] = app(\App\Services\CsBranchScope::class)->forViewer($request->user());
+
         $data = $this->dashboardService->getCsIncoming($perPage, $typeFilter, $page, $filters, $forceRefresh);
 
-        // The rows are cached for every viewer, so the viewer's own escalation flags go on afterwards.
+        // The rows are cached for every viewer, so the viewer's own escalation flags and live triage locks go on afterwards.
         $chain = app(\App\Services\EscalationChain::class);
         $annotated = $chain->annotateRowsForViewer($data['data'] ?? $data['incoming_tickets'] ?? [], $request->user());
+        $triageLocks = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+            ->activeLocksFor(array_column($annotated, 'ticket_ID'));
+        foreach ($annotated as &$row) {
+            $row['triage_lock'] = $triageLocks[(int) ($row['ticket_ID'] ?? 0)] ?? null;
+        }
+        unset($row);
         $data['data'] = $annotated;
         $data['incoming_tickets'] = $annotated;
 

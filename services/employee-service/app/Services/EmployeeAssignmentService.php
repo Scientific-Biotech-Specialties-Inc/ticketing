@@ -207,12 +207,27 @@ class EmployeeAssignmentService
         }
 
         $removedEmpIds = [];
-        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actingManager, &$removedEmpIds) {
+        $conflict = null;
+        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actingManager, &$removedEmpIds, &$conflict) {
             $pendingAssignmentId = DB::table('ticket_statuses')
                 ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
                 ->value('ticket_status_ID') ?? 10;
 
-            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticket) {
+                $conflict = ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+                return;
+            }
+
+            if (!$actingManager) {
+                $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                    ->mutationConflict($ticketId, $assignedBy, $ticket, $validated['expected_updated_at'] ?? null);
+                if ($lockConflict !== null) {
+                    $conflict = $lockConflict;
+                    return;
+                }
+            }
+
             $changes = [];
 
             // A manager move gets its own manager_reassigned entry below, so the generic row is skipped.
@@ -306,7 +321,15 @@ class EmployeeAssignmentService
                     'created_at' => now(),
                 ]);
             }
+
+            if (!$actingManager) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+            }
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if ($ticket) {
@@ -800,7 +823,22 @@ class EmployeeAssignmentService
         }
 
         $removedEmpIds = [];
-        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $employees, $changes, &$removedEmpIds) {
+        $conflict = null;
+        $actorEmpId = (int) ($user->emp_id ?? $assignedBy);
+        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actorEmpId, $employees, $changes, &$removedEmpIds, &$conflict) {
+            $lockedTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$lockedTicket) {
+                $conflict = ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+                return;
+            }
+
+            $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, $actorEmpId, $lockedTicket, $validated['expected_updated_at'] ?? null);
+            if ($lockConflict !== null) {
+                $conflict = $lockConflict;
+                return;
+            }
+
             $pendingAssignmentId = DB::table('ticket_statuses')
                 ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
                 ->value('ticket_status_ID') ?? 7;
@@ -876,7 +914,13 @@ class EmployeeAssignmentService
                     'created_at' => now(),
                 ]);
             }
+
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $this->notificationService->broadcastTicketChange('assigned', $ticketId, [
             'ticket_id' => $ticketId,

@@ -103,6 +103,12 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::get('/cs-dashboard', [TicketDashboardController::class, 'csDashboard'])->middleware(['no-cache', 'ticketing.employee']);
     Route::get('/cs-dashboard-summary', [TicketDashboardController::class, 'csDashboardSummary'])->middleware(['no-cache', 'ticketing.employee']);
     Route::get('/cs-incoming', [TicketDashboardController::class, 'csIncoming'])->middleware(['no-cache', 'ticketing.employee']);
+    Route::post('/tickets/{ticketId}/triage-lock', [\App\Http\Controllers\TicketTriageLockController::class, 'acquire'])
+        ->whereNumber('ticketId')
+        ->middleware(['ticketing.employee', 'no-cache']);
+    Route::delete('/tickets/{ticketId}/triage-lock', [\App\Http\Controllers\TicketTriageLockController::class, 'release'])
+        ->whereNumber('ticketId')
+        ->middleware(['ticketing.employee', 'no-cache']);
 
     // ─── Admin Branch Dashboard & Reports ─────────────────────────────────────
     Route::get('/admin-dashboard', [TicketDashboardController::class, 'adminDashboard'])->middleware('no-cache');

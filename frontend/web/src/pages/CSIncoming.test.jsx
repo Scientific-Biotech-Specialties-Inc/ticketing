@@ -72,6 +72,8 @@ vi.mock('@/services/ticketService', () => ({
   })),
   getCSFilterOptions: vi.fn(() => Promise.resolve({ departments: [], statuses: [], machines: [], categories: ['Service'], customers: ['Acme Clinic'] })),
   closeTicket: vi.fn(() => Promise.resolve({})),
+  acquireTriageLock: vi.fn(() => Promise.resolve({ triage_lock: { ticket_ID: 201, emp_id: 1, name: 'CS User' } })),
+  releaseTriageLock: vi.fn(() => Promise.resolve({ released: true })),
   CS_TICKET_REFRESH_EVENT: 'cs:tickets:refresh',
 }));
 

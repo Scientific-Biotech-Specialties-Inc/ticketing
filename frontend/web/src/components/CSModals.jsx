@@ -995,7 +995,7 @@ const getMessagesPath = () => {
   return '/cs/messages';
 };
 
-export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, onCloseTicket, onCancelTicket, readOnly = false, isLoadingDetails = false, onManagerReassignmentSeen }) {
+export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, onCloseTicket, onCancelTicket, readOnly = false, triageLockNotice = '', isLoadingDetails = false, onManagerReassignmentSeen }) {
   // Follow the backend while the summary is open so assignee/status changes made elsewhere
   // (another CS agent, the employee accepting) show up without closing and reopening it.
   const { ticket: liveTicket, refresh: refreshLiveTicket } = useLiveTicket(ticketProp);
@@ -2149,6 +2149,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         }
       >
         {/* Alerts & Notifications */}
+        {triageLockNotice && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs p-3 rounded-xl flex items-center gap-2 shadow-xs" data-testid="triage-lock-banner">
+            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{triageLockNotice}</span>
+          </div>
+        )}
+
         {actionSuccessNotice && (
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-xl flex items-center justify-between gap-2 shadow-xs">
             <div className="flex items-center gap-2">
@@ -2970,7 +2977,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     setRouteDepartmentsLoading(true);
     setRouteDepartmentsError('');
     try {
-      const list = await getAssignableDepartments();
+      const list = await getAssignableDepartments({ ticketId: ticket?.ticket_ID || ticket?.id });
       setRouteDepartments(Array.isArray(list) ? list : []);
       setDepartmentRoutingAvailable(true);
     } catch (err) {
@@ -2984,7 +2991,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     } finally {
       setRouteDepartmentsLoading(false);
     }
-  }, [lockedDept]);
+  }, [lockedDept, ticket?.ticket_ID, ticket?.id]);
 
   useEffect(() => {
     loadRouteDepartments();
@@ -3231,6 +3238,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
         departmentId: selectedDepartmentId,
         priorityId: priorityIds[priority],
         note: routeNote.trim(),
+        expectedUpdatedAt: ticket?.updated_at ?? ticket?.last_updated ?? ticket?.lastUpdate ?? null,
       });
       await onRouted?.(result);
       onClose();

@@ -441,8 +441,14 @@ class TicketController extends Controller
         }
         $validated = $request->validate([
             'remarks' => ['nullable', 'string', 'max:1000', new \App\Rules\NoMarkup()],
+            'expected_updated_at' => ['nullable', 'string', 'max:64'],
         ]);
-        $result = $this->ticketService->closeTicket($ticketId, $user, $validated['remarks'] ?? null);
+        $result = $this->ticketService->closeTicket(
+            $ticketId,
+            $user,
+            $validated['remarks'] ?? null,
+            $validated['expected_updated_at'] ?? null
+        );
         return response()->json($result['data'], $result['status']);
     }
 
@@ -475,6 +481,7 @@ class TicketController extends Controller
             'problem_category_ID' => ['nullable', 'integer', 'exists:problem_categories,problem_category_ID'],
             'priority_ID' => ['nullable', 'integer', 'exists:ticket_priorities,priority_ID'],
             'machine_ID' => ['nullable', 'integer', 'exists:machines,machine_ID'],
+            'expected_updated_at' => ['nullable', 'string', 'max:64'],
         ]);
 
         if (empty($validated['problem_category_ID']) && empty($validated['priority_ID'])) {
@@ -494,7 +501,12 @@ class TicketController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthorized'], 401);
         }
-        $result = $this->ticketService->cancelTicket($ticketId, $user, $request->input('reason'));
+        $result = $this->ticketService->cancelTicket(
+            $ticketId,
+            $user,
+            $request->input('reason'),
+            $request->input('expected_updated_at')
+        );
         return response()->json($result['data'], $result['status']);
     }
 

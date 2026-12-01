@@ -1578,6 +1578,7 @@ class TicketService
             'reassignmentDenyReason' => $actualDenyReason,
             // Spec 0048 (AC-9, AC-12, AC-15): staff only; omitted entirely for customers below.
             ...($isCustomer ? [] : app(HoldRequestService::class)->detailsFor($ticket)),
+            'triage_lock' => $isCustomer ? null : app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->activeLockFor((int) $ticket->ticket_ID),
             'proofRejected' => (bool)$ticket->proof_rejected,
             'rejectionReason' => $ticket->rejection_reason,
             'resolved_at' => $resolvedAtIso,
@@ -2875,7 +2876,7 @@ class TicketService
     /**
      * Close a resolved ticket.
      */
-    public function closeTicket(int $ticketId, $user, ?string $remarks = null): array
+    public function closeTicket(int $ticketId, $user, ?string $remarks = null, ?string $expectedUpdatedAt = null): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
@@ -2912,6 +2913,17 @@ class TicketService
                     ],
                 ];
             }
+
+            if ($isCsOrAdmin && $empId > 0) {
+                $conflict = DB::transaction(function () use ($ticketId, $empId, $expectedUpdatedAt) {
+                    $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                    return app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                        ->mutationConflict($ticketId, $empId, $locked, $expectedUpdatedAt);
+                });
+                if ($conflict !== null) {
+                    return $conflict;
+                }
+            }
         }
 
         // Spec 0038 AC-32: proof review gate.
@@ -2927,6 +2939,10 @@ class TicketService
                 $context['reason'] = $remarks;
             }
             $result = $this->stateMachine->applyTransition($ticketId, 'close', $context, $user);
+
+            if ((int) ($result['status'] ?? 500) < 300) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+            }
 
             // Keep the remarks next to the ticket's other staff notes.
             if ($remarks !== '' && !($user instanceof \App\Models\Client) && !empty($user->emp_id)
@@ -3283,7 +3299,7 @@ class TicketService
         }
 
         $slaRecalc = null;
-        DB::transaction(function () use (
+        $lockConflict = DB::transaction(function () use (
             $ticketId,
             $newCategory,
             $newPriority,
@@ -3294,8 +3310,16 @@ class TicketService
             $reassignmentNeeded,
             $newMachine,
             $oldMachine,
+            $validated,
             &$slaRecalc
         ) {
+            $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            $conflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, (int) $actorId, $locked, $validated['expected_updated_at'] ?? null);
+            if ($conflict !== null) {
+                return $conflict;
+            }
+
             // The ticket number is never touched here (AC-7): it is fixed at creation.
             DB::table('tickets')->where('ticket_ID', $ticketId)->update([
                 'problem_category_ID' => $newCategory,
@@ -3326,7 +3350,13 @@ class TicketService
                 ]),
                 'created_at' => now(),
             ]);
+
+            return null;
         });
+
+        if ($lockConflict !== null) {
+            return $lockConflict;
+        }
 
         $department = $resolver->resolve($newCategory);
 
@@ -3431,7 +3461,7 @@ class TicketService
      * Customer Service and admins must give a reason (at least 3 characters), recorded in the
      * audit log and timeline, the same rule the DELETE endpoint applies.
      */
-    public function cancelTicket(int $ticketId, $user, ?string $reason = null): array
+    public function cancelTicket(int $ticketId, $user, ?string $reason = null, ?string $expectedUpdatedAt = null): array
     {
         // Customers go through the discard path so the same-hospital and never-delegated
         // checks apply on this endpoint too.
@@ -3447,6 +3477,18 @@ class TicketService
             return $denied;
         }
 
+        $empId = (int) ($user->emp_id ?? 0);
+        if (RoleHelper::isCsOrAdmin($user) && $empId > 0) {
+            $conflict = DB::transaction(function () use ($ticketId, $empId, $expectedUpdatedAt) {
+                $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                return app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                    ->mutationConflict($ticketId, $empId, $locked, $expectedUpdatedAt);
+            });
+            if ($conflict !== null) {
+                return $conflict;
+            }
+        }
+
         $reason = trim((string) $reason);
         if (RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
             return [
@@ -3459,7 +3501,11 @@ class TicketService
         }
 
         $context = $reason !== '' ? ['reason' => $reason] : [];
-        return $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        $result = $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        if ((int) ($result['status'] ?? 500) < 300) {
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+        }
+        return $result;
     }
 
     /**

@@ -523,6 +523,9 @@ class TicketDashboardService
                 $query->where('t.is_internal', false);
             }
 
+            // The viewer's branch limit goes on before the tab counts so they only count this branch.
+            app(CsBranchScope::class)->apply($query, $filters['branch_scope'] ?? CsBranchScope::ALL);
+
             // Spec 0037 (AC-14, AC-16): the CS queue tabs. No scope keeps the old
             // behaviour (every ticket), which CS History, the manager pages, and
             // Messaging rely on.

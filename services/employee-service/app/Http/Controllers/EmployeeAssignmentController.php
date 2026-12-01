@@ -37,6 +37,7 @@ class EmployeeAssignmentController extends Controller
             'priority_ID' => ['nullable', 'integer', 'exists:ticket_priorities,priority_ID'],
             'override_track' => ['nullable', 'boolean'],
             'override_reason' => ['nullable', 'string', 'max:500'],
+            'expected_updated_at' => ['nullable', 'string', 'max:64'],
         ]);
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
@@ -145,6 +146,7 @@ class EmployeeAssignmentController extends Controller
                 'employee_ids.*' => ['integer', 'exists:employees,emp_id'],
                 'assigned_by_email' => ['nullable', 'email'],
                 'priority_ID' => ['nullable', 'integer', 'exists:ticket_priorities,priority_ID'],
+                'expected_updated_at' => ['nullable', 'string', 'max:64'],
             ]);
 
             $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
