@@ -26,16 +26,18 @@ const ticketLabel = (ticket) => ticket?.id || `Ticket #${ticket?.ticket_ID}`;
 /**
  * Team lead row actions on a manager ticket list: escalate to the branch admin, and acknowledge the
  * countdown so the ticket stays with the team lead. escalateOnly hides Acknowledge for compact rows
- * (the ticket modal still offers it). When the branch has no branch admin the Escalate button shows
+ * (the ticket modal still offers it). acknowledgeOnly does the opposite: it hides Escalate on the
+ * row, leaving it in the ticket modal. When the branch has no branch admin the Escalate button shows
  * disabled: the team lead is the top. Renders nothing when none of them apply. onChanged reloads the
  * list after an action.
  */
-export default function EscalationRowActions({ ticket, onChanged, escalateOnly = false }) {
+export default function EscalationRowActions({ ticket, onChanged, escalateOnly = false, acknowledgeOnly = false }) {
   const toast = useToast();
   const [escalateOpen, setEscalateOpen] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
   const flags = escalationRowFlags(ticket);
-  const { canEscalateToBranchAdmin, noBranchAdmin } = flags;
+  const canEscalateToBranchAdmin = flags.canEscalateToBranchAdmin && !acknowledgeOnly;
+  const noBranchAdmin = flags.noBranchAdmin && !acknowledgeOnly;
   const canAcknowledge = flags.canAcknowledge && !escalateOnly;
 
   if (!canEscalateToBranchAdmin && !noBranchAdmin && !canAcknowledge && !escalateOpen) return null;

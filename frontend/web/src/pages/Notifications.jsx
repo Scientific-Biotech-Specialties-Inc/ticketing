@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Bell,
   CheckCircle2,
@@ -85,6 +85,9 @@ const isEmployeeReminder = (n, parsed) => {
 
 export default function Notifications() {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  // The staff portal this page is open in (e.g. "/cs"), for links into that portal.
+  const portalPath = (pathname.match(/^\/(cs-manager|service-manager|it-manager|cs|employee|superadmin|admin)(?=\/|$)/) || [])[0] || '';
   const { user } = useAuth();
 
   const [notifications, setNotifications] = useState([]);
@@ -315,6 +318,16 @@ export default function Notifications() {
         ? parsedData.link
         : `/history/${numericId}?feedback=1`;
       navigate(link, { state: { backPath: '/my-tickets' } });
+      return;
+    }
+
+    // Staff told about a customer's feedback open the ticket's history page, which shows it read only.
+    if (parsedData.type === 'feedback_received' && ticketId && portalPath) {
+      if (!n.is_read) {
+        handleMarkOneRead(n.id);
+      }
+      const numericId = Number(String(ticketId).replace(/\D/g, ''));
+      navigate(`${portalPath}/history/${numericId}`, { state: { backPath: pathname } });
       return;
     }
 

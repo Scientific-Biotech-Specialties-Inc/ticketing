@@ -56,6 +56,9 @@ export default function DepartmentManagerTickets({
   subjectColumnLabel = 'Subject & Equipment',
   emptyTitle,
   emptyDescription,
+  // Hide the row's Escalate button (rows keep Assign/Reassign and Acknowledge; the ticket modal
+  // still offers escalation).
+  hideRowEscalate = false,
 }) {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -564,7 +567,11 @@ export default function DepartmentManagerTickets({
                               {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
                               <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
                             </Button>
-                            <EscalationRowActions ticket={t} onChanged={() => loadTickets({ silent: true })} />
+                            <EscalationRowActions
+                              ticket={t}
+                              onChanged={() => loadTickets({ silent: true })}
+                              acknowledgeOnly={hideRowEscalate}
+                            />
                           </div>
                         </TableCell>
                       </TableRow>

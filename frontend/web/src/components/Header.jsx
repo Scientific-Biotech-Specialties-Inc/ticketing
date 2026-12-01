@@ -307,6 +307,23 @@ export default function Header({ sidebarHovered }) {
       return;
     }
 
+    // Staff told about a customer's feedback open the ticket's history page, which shows it read only.
+    if (parsed.type === 'feedback_received' && ticketId && basePath) {
+      try {
+        if (!n.is_read) {
+          await markNotificationRead(n.id);
+          setNotificationCount((prev) => Math.max(0, prev - 1));
+          setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, is_read: true, unread: false } : item)));
+          window.dispatchEvent(new Event('notifications:updated'));
+        }
+      } catch (err) {
+        console.warn('Failed to mark feedback notification as read:', err);
+      }
+      const numericId = Number(String(ticketId).replace(/\D/g, ''));
+      navigate(`${basePath}/history/${numericId}`, { state: { backPath: location.pathname } });
+      return;
+    }
+
     // Branch admin escalations open on the admin's Escalations page.
     if (typeof parsed.link === 'string' && parsed.link.startsWith('/admin/escalations')) {
       try {

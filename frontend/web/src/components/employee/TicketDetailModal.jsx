@@ -343,6 +343,13 @@ export default function TicketDetailModal({
         onRequestReassign(currentTicket, newReason);
       }
       onStatusChange?.('Pending Reassignment');
+      onClose?.();
+      navigate('/employee/assigned?tab=pending_reassignment', {
+        state: {
+          tab: 'pending_reassignment',
+          ...(numericId ? { highlightTicketId: Number(numericId) } : {}),
+        },
+      });
     } catch (err) {
       console.error('Failed to submit reassignment request:', err);
       toast?.error?.(
@@ -352,7 +359,7 @@ export default function TicketDetailModal({
     } finally {
       setIsSubmittingReassignment(false);
     }
-  }, [numericId, currentTicket, onRequestReassign, onStatusChange, toast]);
+  }, [numericId, currentTicket, onRequestReassign, onStatusChange, onClose, navigate, toast]);
 
   const handleOpenMessages = useCallback(() => {
     setShowMessageDialog(true);

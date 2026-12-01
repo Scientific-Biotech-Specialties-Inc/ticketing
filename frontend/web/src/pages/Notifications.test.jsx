@@ -6,6 +6,7 @@ import Notifications from './Notifications';
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
+  useLocation: () => ({ pathname: '/notifications', search: '', state: null }),
 }));
 
 vi.mock('@/context/AuthContext', () => ({

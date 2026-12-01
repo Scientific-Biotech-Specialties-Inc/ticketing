@@ -159,6 +159,10 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::post('/tickets/{ticketId}/resolve', [TicketController::class, 'resolveTicket']);
     Route::post('/tickets/{ticketId}/close', [TicketController::class, 'closeTicket']);
     Route::post('/tickets/{ticketId}/reopen', [TicketController::class, 'reopenTicket']);
+    // analytics-service reports a saved customer feedback so the ticket's staff are notified.
+    Route::post('/tickets/{ticketId}/feedback-received', [\App\Http\Controllers\TicketFeedbackNotificationController::class, 'store'])
+        ->whereNumber('ticketId')
+        ->middleware('throttle:30,1');
     Route::post('/tickets/{ticketId}/cancel', [TicketController::class, 'cancelTicket']);
     Route::patch('/tickets/{ticketId}/classification', [TicketController::class, 'reclassifyTicket']);
     Route::get('/tickets/{ticketId}/customer-context', [TicketController::class, 'customerContext']);

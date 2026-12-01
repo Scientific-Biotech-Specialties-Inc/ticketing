@@ -55,6 +55,22 @@ describe('EscalationRowActions', () => {
     expect(screen.queryByRole('button', { name: /acknowledge/i })).not.toBeInTheDocument();
   });
 
+  it('hides Escalate in acknowledgeOnly mode but keeps Acknowledge', () => {
+    render(<EscalationRowActions ticket={ticket()} acknowledgeOnly />);
+    expect(screen.queryByRole('button', { name: /^escalate/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /acknowledge/i })).toBeInTheDocument();
+  });
+
+  it('renders nothing in acknowledgeOnly mode when only Escalate would apply', () => {
+    const { container } = render(
+      <EscalationRowActions
+        ticket={ticket({ can_escalate_to_branch_admin: false, no_branch_admin: true, escalation_timer: null })}
+        acknowledgeOnly
+      />
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it('shows a disabled Escalate when the branch has no branch admin', () => {
     render(
       <EscalationRowActions ticket={ticket({ can_escalate_to_branch_admin: false, no_branch_admin: true, escalation_timer: null })} />

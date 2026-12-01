@@ -54,6 +54,7 @@ export default function EmployeeHistoryDetail() {
     pathname.startsWith('/it-manager') ||
     pathname.startsWith('/service-manager') ||
     pathname.startsWith('/cs-manager') ||
+    pathname.startsWith('/admin') ||
     pathname.startsWith('/superadmin');
   const isCustomer = user?.role === 'customer' || (!user?.emp_id && !isStaffRoute);
   const [ticket, setTicket] = useState(state?.ticket || null);
@@ -1044,7 +1045,13 @@ export default function EmployeeHistoryDetail() {
         </Dialog>
       )}
 
-      {/* Customer Satisfaction Feedback (only for requestor) */}
+      {/* Customer Satisfaction Feedback: the requestor can leave or edit it; staff (CS, the
+          assigned employees, team leads and admins) see it read only. */}
+      {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && !isRequestor && (
+        <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+          <TicketFeedbackSection ticket={ticket} readOnly={true} />
+        </div>
+      )}
       {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor && (
         <div id="ticket-feedback-section" className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <TicketFeedbackSection

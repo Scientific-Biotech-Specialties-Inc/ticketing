@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useCallback, useEffect } from 'react';
+import React, { useMemo, useState, useCallback, useEffect, useRef } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, Filter, Inbox, AlertTriangle, Bell } from 'lucide-react';
@@ -155,6 +155,20 @@ export default function EmployeeAssigned() {
   const [actionError, setActionError] = useState(null);       // why a status change failed
   const [reassignTicket, setReassignTicket] = useState(null); // reassign flow
   const [deniedReassignTicket, setDeniedReassignTicket] = useState(null); // denied reassign → skip accept, show update
+  const [highlightTicketId, setHighlightTicketId] = useState(null);
+  const highlightScrolledRef = useRef(false);
+  const highlightTimerRef = useRef(null);
+
+  const flashHighlight = useCallback((ticketId) => {
+    const numericId = Number(String(ticketId ?? '').replace(/\D/g, ''));
+    if (!numericId) return;
+    clearTimeout(highlightTimerRef.current);
+    highlightScrolledRef.current = false;
+    setHighlightTicketId(numericId);
+    highlightTimerRef.current = setTimeout(() => setHighlightTicketId(null), 6000);
+  }, []);
+
+  useEffect(() => () => clearTimeout(highlightTimerRef.current), []);
 
   const loadTickets = useCallback(async ({ forceRefresh = false, source = 'manual' } = {}) => {
     const email = user?.email || 'frontend@example.com';
@@ -175,14 +189,20 @@ export default function EmployeeAssigned() {
     loadTickets({ forceRefresh: true });
   }, [loadTickets]);
 
-  // Handle incoming tab switching from search query or route state
+  // Handle incoming tab switching and row highlight from search query or route state
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const tabParam = params.get('tab') || location.state?.tab;
     if (tabParam === 'pending_reassignment' || tabParam === 'incoming' || tabParam === 'all') {
       setIncomingTab(tabParam);
+      setStatusFilter('All Status');
     }
-  }, [location.search, location.state]);
+    const targetHighlight = location.state?.highlightTicketId;
+    if (targetHighlight) {
+      flashHighlight(targetHighlight);
+      window.history.replaceState({}, document.title);
+    }
+  }, [location.search, location.state, flashHighlight]);
 
   // Handle notification-triggered ticket opens
   useEffect(() => {
@@ -262,7 +282,7 @@ export default function EmployeeAssigned() {
     let list = tickets.filter((t) => {
       if (t.rejected) return false;
       if (CLOSED_STATUSES.includes(t.status) || isExcludedStatus(t.status)) return false;
-      if (t.accepted && !t.proofRejected) return false;
+      if (t.accepted && !t.proofRejected && !hasPendingReassignment(t)) return false;
 
       // Tab filtering
       if (statusFilter === 'All Status') {
@@ -330,10 +350,64 @@ export default function EmployeeAssigned() {
     setPage(1);
   }, [search, incomingTab, statusFilter, categoryFilter, priorityFilter, sortPriority, typeFilter]);
 
+  useEffect(() => {
+    if (!highlightTicketId) return;
+    const idx = filtered.findIndex((t) => Number(t.ticket_ID || String(t.id || '').replace(/\D/g, '')) === highlightTicketId);
+    if (idx >= 0) {
+      const targetPage = Math.floor(idx / itemsPerPage) + 1;
+      if (targetPage !== page) setPage(targetPage);
+    }
+  }, [highlightTicketId, filtered, itemsPerPage, page]);
+
   const paginatedTickets = useMemo(() => {
     const start = (page - 1) * itemsPerPage;
     return filtered.slice(start, start + itemsPerPage);
   }, [filtered, page, itemsPerPage]);
+
+  useEffect(() => {
+    if (!highlightTicketId || highlightScrolledRef.current) return;
+    const row = document.querySelector(`[data-ticket-row="${highlightTicketId}"]`);
+    if (row) {
+      highlightScrolledRef.current = true;
+      row.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightTicketId, paginatedTickets]);
+
+  const markTicketPendingReassignment = useCallback((idOrTicket, reason) => {
+    const rawId = typeof idOrTicket === 'object' && idOrTicket !== null
+      ? (idOrTicket.ticket_ID || idOrTicket.id)
+      : idOrTicket;
+    const numericId = Number(String(rawId || '').replace(/\D/g, ''));
+
+    setTickets((prev) =>
+      prev.map((t) => {
+        const tNum = Number(t.ticket_ID || String(t.id || '').replace(/\D/g, ''));
+        const matches = t.id === rawId || t.ticket_ID === rawId || (numericId && tNum === numericId);
+        return matches
+          ? {
+              ...t,
+              accepted: false,
+              reassignmentRequested: true,
+              reassignmentStatus: 'Pending',
+              reassignmentReason: reason,
+              status: 'Pending Reassignment',
+              deniedReassignment: false,
+              reassignmentDenied: false,
+              disapprovalReason: null,
+              reassignmentDenyReason: null,
+            }
+          : t;
+      })
+    );
+    setPendingTicket(null);
+    setInfoTicket(null);
+    setDeniedReassignTicket(null);
+    setReassignTicket(null);
+    setStatusFilter('All Status');
+    setIncomingTab('pending_reassignment');
+    flashHighlight(numericId || rawId);
+    loadTickets({ forceRefresh: true });
+  }, [flashHighlight, loadTickets]);
 
   const handleAcceptAssignment = useCallback(async (id) => {
     const ticketObj = tickets.find((t) => t.id === id || t.ticket_ID === id);
@@ -619,10 +693,17 @@ export default function EmployeeAssigned() {
                 description="No incoming tickets pending acceptance match your current filters."
               />
             ) : (
-              paginatedTickets.map((t) => (
+              paginatedTickets.map((t) => {
+                const rowNumericId = Number(t.ticket_ID || String(t.id || '').replace(/\D/g, ''));
+                const isHighlighted = highlightTicketId != null && rowNumericId === highlightTicketId;
+                return (
                 <TableRow
                   key={t.id}
-                  className="cursor-pointer hover:bg-page"
+                  data-ticket-row={rowNumericId || undefined}
+                  aria-current={isHighlighted ? 'true' : undefined}
+                  className={`cursor-pointer hover:bg-page transition-colors duration-700 ${
+                    isHighlighted ? 'bg-accent/10 shadow-[inset_4px_0_0_0_#2E85D8]' : ''
+                  }`}
                   onClick={() => openTicketFlow(t)}
                 >
                   <TableCell className="font-semibold text-brand-primary whitespace-nowrap">
@@ -702,7 +783,8 @@ export default function EmployeeAssigned() {
                     {formatDisplayDate(t.lastUpdate)}
                   </TableCell>
                 </TableRow>
-              ))
+                );
+              })
             )}
           </TableBody>
         </Table>
@@ -729,33 +811,7 @@ export default function EmployeeAssigned() {
           onClose={() => setPendingTicket(null)}
           onStatusChange={handleStatusChange}
           onAccept={handleAcceptAssignment}
-          onRequestReassign={(t, reason) => {
-            setPendingTicket((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    reassignmentRequested: true,
-                    reassignmentStatus: 'Pending',
-                    reassignmentReason: reason,
-                    status: 'Pending Reassignment',
-                  }
-                : null
-            );
-            setTickets((prev) =>
-              prev.map((item) =>
-                item.id === t.id || item.ticket_ID === t.ticket_ID
-                  ? {
-                      ...item,
-                      reassignmentRequested: true,
-                      reassignmentStatus: 'Pending',
-                      reassignmentReason: reason,
-                      status: 'Pending Reassignment',
-                    }
-                  : item
-              )
-            );
-            loadTickets({ forceRefresh: true });
-          }}
+          onRequestReassign={(t, reason) => markTicketPendingReassignment(t, reason)}
           isAccepting={isAccepting}
         />
       )}
@@ -767,28 +823,7 @@ export default function EmployeeAssigned() {
         <TicketInfoModal
           ticket={infoTicket}
           onClose={() => setInfoTicket(null)}
-          onReassignSuccess={(id, reason) => {
-            setTickets((prev) =>
-              prev.map((t) =>
-                t.id === id || t.ticket_ID === id
-                  ? {
-                      ...t,
-                      reassignmentRequested: true,
-                      reassignmentStatus: 'Pending',
-                      reassignmentReason: reason,
-                      status: 'Pending Reassignment',
-                      deniedReassignment: false,
-                      reassignmentDenied: false,
-                      disapprovalReason: null,
-                      reassignmentDenyReason: null,
-                    }
-                  : t
-              )
-            );
-            setIncomingTab('pending_reassignment');
-            setInfoTicket(null);
-            loadTickets({ forceRefresh: true });
-          }}
+          onReassignSuccess={(id, reason) => markTicketPendingReassignment(id, reason)}
         />
       )}
 
@@ -800,26 +835,7 @@ export default function EmployeeAssigned() {
             setDeniedReassignTicket(null);
             navigate('/employee/machine');
           }}
-          onReassignSuccess={(id, reason) => {
-            setTickets((prev) =>
-              prev.map((t) =>
-                t.id === id || t.ticket_ID === id
-                  ? {
-                      ...t,
-                      reassignmentRequested: true,
-                      reassignmentStatus: 'Pending',
-                      reassignmentReason: reason,
-                      status: 'Pending Reassignment',
-                      deniedReassignment: false,
-                      reassignmentDenied: false,
-                      disapprovalReason: null,
-                      reassignmentDenyReason: null,
-                    }
-                  : t
-              )
-            );
-            loadTickets({ forceRefresh: true });
-          }}
+          onReassignSuccess={(id, reason) => markTicketPendingReassignment(id, reason)}
         />
       )}
 
@@ -828,28 +844,7 @@ export default function EmployeeAssigned() {
         <ReassignmentModal
           ticket={reassignTicket}
           onClose={() => setReassignTicket(null)}
-          onReassignSuccess={(id, reason) => {
-            setTickets((prev) =>
-              prev.map((t) =>
-                t.id === id || t.ticket_ID === id
-                  ? {
-                      ...t,
-                      reassignmentRequested: true,
-                      reassignmentStatus: 'Pending',
-                      reassignmentReason: reason,
-                      status: 'Pending Reassignment',
-                      deniedReassignment: false,
-                      reassignmentDenied: false,
-                      disapprovalReason: null,
-                      reassignmentDenyReason: null,
-                    }
-                  : t
-              )
-            );
-            setIncomingTab('pending_reassignment');
-            setReassignTicket(null);
-            loadTickets({ forceRefresh: true });
-          }}
+          onReassignSuccess={(id, reason) => markTicketPendingReassignment(id, reason)}
         />
       )}
     </div>

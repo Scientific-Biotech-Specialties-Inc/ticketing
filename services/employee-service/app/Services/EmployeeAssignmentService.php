@@ -1392,8 +1392,10 @@ class EmployeeAssignmentService
             }
         });
 
-        $this->notificationService->broadcastTicketChange('updated', $ticketId);
+        // Clear the caches before telling open screens to refresh, so they never re-read a copy
+        // from before this update (e.g. a ticket without the proof just uploaded).
         $this->cacheService->clearTicketCaches();
+        $this->notificationService->broadcastTicketChange('updated', $ticketId);
 
         return ['status' => 200, 'data' => ['message' => 'Ticket updated successfully.']];
     }

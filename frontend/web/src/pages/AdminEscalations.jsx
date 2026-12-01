@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
-  CheckCircle2,
-  CornerDownLeft,
   RefreshCw,
   RotateCcw,
   Search,
@@ -17,15 +15,14 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
 import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
-import { AssignModal, ResolveRemarksDialog } from '@/components/CSModals';
+import { AssignModal } from '@/components/CSModals';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
-import ReturnEscalationDialog from '@/components/admin/ReturnEscalationDialog';
+import AdminEscalationActions from '@/components/admin/AdminEscalationActions';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import {
   ADMIN_ESCALATIONS_CHANGED,
   assignTicketToEmployees,
-  closeTicket,
   getAdminEscalations,
   getAssignableEmployees,
 } from '@/services/ticketService';
@@ -109,10 +106,6 @@ export default function AdminEscalations() {
 
   const [assignEmployees, setAssignEmployees] = useState([]);
   const [assignTicket, setAssignTicket] = useState(null);
-  const [returnTicket, setReturnTicket] = useState(null);
-  const [resolveTicket, setResolveTicket] = useState(null);
-  const [resolving, setResolving] = useState(false);
-  const [resolveError, setResolveError] = useState('');
   const [detailTicket, setDetailTicket] = useState(null);
 
   const loadTickets = useCallback(async ({ silent = false } = {}) => {
@@ -238,27 +231,11 @@ export default function AdminEscalations() {
   };
 
   const handleReturned = async (t, target) => {
-    setReturnTicket(null);
     toast.success(
       `${ticketLabel(t)} was sent back to ${target === 'team_lead' ? 'the team lead' : 'Customer Service'}.`,
       'Sent Back'
     );
     await afterAction();
-  };
-
-  const handleResolve = async (remarks) => {
-    setResolving(true);
-    setResolveError('');
-    try {
-      await closeTicket(resolveTicket.ticket_ID, remarks);
-      toast.success(`${ticketLabel(resolveTicket)} was resolved.`, 'Resolved');
-      setResolveTicket(null);
-      await afterAction();
-    } catch (err) {
-      setResolveError(err?.response?.data?.message || 'Failed to resolve the ticket.');
-    } finally {
-      setResolving(false);
-    }
   };
 
   const columns = 7;
@@ -448,32 +425,16 @@ export default function AdminEscalations() {
 
                     <TableCell className="text-right">
                       {isOpenTab && t.can_act && (
-                        <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+                        // Every action (reassign, send back, resolve) is in the ticket modal.
+                        <div className="flex items-center justify-end" onClick={(e) => e.stopPropagation()}>
                           <Button
                             size="sm"
-                            onClick={() => openAssign(t)}
+                            onClick={() => setDetailTicket(t)}
                             className="text-xs h-7 px-2 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium gap-1 cursor-pointer"
+                            data-testid="admin-escalation-manage"
                           >
                             <UserCheck className="w-3 h-3" />
-                            <span>Reassign</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setReturnTicket(t)}
-                            className="text-xs h-7 px-2 font-medium gap-1 cursor-pointer"
-                          >
-                            <CornerDownLeft className="w-3 h-3" />
-                            <span>Send Back</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => { setResolveError(''); setResolveTicket(t); }}
-                            className="text-xs h-7 px-2 font-medium gap-1 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Resolve</span>
+                            <span>Manage</span>
                           </Button>
                         </div>
                       )}
@@ -513,29 +474,36 @@ export default function AdminEscalations() {
         />
       )}
 
-      {returnTicket && (
-        <ReturnEscalationDialog
-          ticket={returnTicket}
-          onClose={() => setReturnTicket(null)}
-          onReturned={handleReturned}
-        />
-      )}
-
-      {resolveTicket && (
-        <ResolveRemarksDialog
-          isSaving={resolving}
-          error={resolveError}
-          onCancel={() => { setResolveTicket(null); setResolveError(''); }}
-          onConfirm={handleResolve}
-        />
-      )}
-
       {detailTicket && (
+        // One modal for the whole escalation, like the team lead's: Reassign is the primary button
+        // and Send back / Resolve sit under "More actions". Finished escalations open read only.
         <CustomerTicketDetailModal
           ticket={detailTicket}
           isOpen={Boolean(detailTicket)}
           showMessagesTab={true}
           onClose={() => setDetailTicket(null)}
+          {...(isOpenTab && detailTicket.can_act ? {
+            assignLabel: 'Reassign',
+            onAssign: () => {
+              const t = detailTicket;
+              setDetailTicket(null);
+              openAssign(t);
+            },
+            extraActions: (
+              <AdminEscalationActions
+                ticket={detailTicket}
+                onReturned={async (t, target) => {
+                  setDetailTicket(null);
+                  await handleReturned(t, target);
+                }}
+                onResolved={async (t) => {
+                  setDetailTicket(null);
+                  toast.success(`${ticketLabel(t)} was resolved.`, 'Resolved');
+                  await afterAction();
+                }}
+              />
+            ),
+          } : {})}
         />
       )}
     </div>

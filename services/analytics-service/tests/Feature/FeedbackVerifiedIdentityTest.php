@@ -130,6 +130,23 @@ class FeedbackVerifiedIdentityTest extends TestCase
         $this->assertSame(0, CustomerFeedback::where('ticket_id', '5001')->count());
     }
 
+    public function test_saved_feedback_asks_ticket_service_to_notify_the_staff_after_the_response(): void
+    {
+        $this->fakeTicket(9001);
+
+        $this->actingAs($this->customer(9001))
+            ->withHeader('Authorization', 'Bearer customer-token-abc')
+            ->postJson('/api/feedback', $this->payload())
+            ->assertStatus(201);
+        app()->terminate();
+
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/api/tickets/5001/feedback-received')
+            && $request->hasHeader('Authorization', 'Bearer customer-token-abc')
+            && (float) $request['rating'] === 5.0
+            && $request['updated'] === false);
+    }
+
     public function test_ticket_lookup_is_made_as_the_caller_with_their_own_token(): void
     {
         $this->fakeTicket(9001);

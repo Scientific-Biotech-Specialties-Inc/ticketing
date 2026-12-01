@@ -373,18 +373,21 @@ class EmployeeReassignmentService
                         'updated_at' => now(),
                     ]);
 
-                $inProgressId = DB::table('ticket_statuses')
-                    ->whereRaw('LOWER(status_name) = ?', ['in progress'])
-                    ->value('ticket_status_ID') ?? 2;
+                // A denied request sends the ticket back to Pending Assignment: the employee keeps it
+                // and must accept it, and CS sees it in the Pending Assignment tab meanwhile. (It used
+                // to go In Progress, which the CS queue counted as pending but hid from the list.)
+                $pendingAssignmentId = DB::table('ticket_statuses')
+                    ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
+                    ->value('ticket_status_ID') ?? 10;
 
                 DB::table('tickets')
                     ->where('ticket_ID', $ticketId)
                     ->update([
                         'assigned_to' => $targetEmpId,
-                        'ticket_status_ID' => $inProgressId,
+                        'ticket_status_ID' => $pendingAssignmentId,
                         // Leaving the label's base: clear the custom status label (reads ignore it anyway).
                         'custom_status_id' => null,
-                        'in_progress_owner' => 'employee',
+                        'in_progress_owner' => null,
                         'updated_at' => now(),
                     ]);
 
