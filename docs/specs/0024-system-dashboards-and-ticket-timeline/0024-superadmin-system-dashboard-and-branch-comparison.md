@@ -1,6 +1,7 @@
 # 0024. Child 1: Super Admin System Wide Dashboard and Branch Comparison API
 
 **Date**: 2026-11-01
+**Amended by**: [0055](../0055-superadmin-dashboard-chart-subset.md) for the `/superadmin/dashboard` composition: four shared operational charts now sit below the system dashboard sections.
 
 ## Summary
 

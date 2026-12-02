@@ -15,7 +15,6 @@ export const DEFAULT_BRANCHES = [
     id: 'main-office',
     name: 'Main Office',
     code: 'MAIN',
-    region: 'Main',
     address: 'Makati City, Metro Manila',
     description: 'Main Office located in Makati City, Metro Manila',
   },
@@ -23,7 +22,6 @@ export const DEFAULT_BRANCHES = [
     id: 'north-luzon-hub',
     name: 'North Luzon Hub',
     code: 'NORT',
-    region: 'Main',
     address: 'Blk 8 Lot 2 Molave Subdivision, Brgy. Patul, Santiago City, Isabela',
     description: 'North Luzon Hub in Santiago City, Isabela',
   },
@@ -31,7 +29,6 @@ export const DEFAULT_BRANCHES = [
     id: 'cebu-city-office',
     name: 'Cebu City Office',
     code: 'CEBU',
-    region: 'Main',
     address: '3264A Maria Theresa Village 2, Guadalupe, Cebu City, Cebu',
     description: 'Cebu City Office in Guadalupe, Cebu City',
   },
@@ -40,8 +37,9 @@ export const DEFAULT_BRANCHES = [
 export const DEFAULT_BRANCH_ID = 'main-office';
 
 /**
- * Retrieve the currently stored active branch ID from localStorage,
- * falling back to DEFAULT_BRANCH_ID if missing or invalid.
+ * Retrieve the currently stored active branch ID from localStorage, or null (All Branches) when
+ * nothing is stored. Never DEFAULT_BRANCH_ID: that is a placeholder id the server does not know,
+ * and an unknown branch made the superadmin dashboard fall back to an empty branch.
  */
 export function getStoredBranchId() {
   try {
@@ -49,13 +47,14 @@ export function getStoredBranchId() {
     if (stored === 'all' || stored === 'none' || stored === 'null') {
       return null;
     }
-    if (stored && !['main', 'luzon', 'visayas', 'mindanao'].includes(stored)) {
+    const placeholderIds = ['main', 'luzon', 'visayas', 'mindanao', ...DEFAULT_BRANCHES.map((b) => b.id)];
+    if (stored && !placeholderIds.includes(stored)) {
       return stored;
     }
   } catch {
     // Ignore localStorage access failures (SSR / private mode)
   }
-  return DEFAULT_BRANCH_ID;
+  return null;
 }
 
 /**

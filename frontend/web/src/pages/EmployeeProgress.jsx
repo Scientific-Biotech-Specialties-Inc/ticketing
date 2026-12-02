@@ -54,18 +54,12 @@ export default function EmployeeProgress() {
 
       const assignedList = assignedRes.status === 'fulfilled' ? (assignedRes.value || []) : [];
       const internalList = internalRes.status === 'fulfilled' ? (internalRes.value || []) : [];
-      let sessionInternal = [];
-      try {
-        sessionInternal = JSON.parse(sessionStorage.getItem('employee_created_tickets') || '[]');
-      } catch {
-        sessionInternal = [];
-      }
 
       const seen = new Set();
       const combined = [];
 
       // 1. Process internal tickets (where employee is requestor)
-      [...internalList, ...sessionInternal].forEach((t) => {
+      internalList.forEach((t) => {
         const id = t.ticket_ID || t.id;
         if (!id || seen.has(id)) return;
         seen.add(id);

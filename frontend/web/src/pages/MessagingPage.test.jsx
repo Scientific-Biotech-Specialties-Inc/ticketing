@@ -16,6 +16,8 @@ vi.mock('@/context/AuthContext', () => ({
   useAuth: vi.fn(() => ({
     user: mockUser,
   })),
+  checkIsServiceManager: vi.fn(() => false),
+  checkIsItManager: vi.fn(() => false),
 }));
 
 // Mock react-router-dom
@@ -89,6 +91,8 @@ vi.mock('@/services/configurationService', () => ({
   getMessagingConfiguration: vi.fn(() =>
     Promise.resolve({ allow_delegated_employee: true })
   ),
+  getWindowConfiguration: vi.fn(() => Promise.resolve({ archiveOnClosureEnabled: true })),
+  TS100_WINDOW_CONFIG_CACHE_KEY: 'ts100_ticket_window_config',
 }));
 
 // Mock axiosInstance
@@ -645,6 +649,42 @@ describe('MessagingPage Component Tests (Acceptance Criteria)', () => {
     });
   });
 
+  it('opens the deep linked internal ticket chat for CS instead of the first external chat', async () => {
+    // useLocation is mocked with state.selectedTicketId = 101; here 101 is an internal ticket.
+    ticketService.getCSIncomingTickets.mockResolvedValueOnce([
+      {
+        ticket_ID: 201,
+        id: 201,
+        subject: 'External customer printer issue',
+        status: 'In Progress',
+        is_internal: false,
+        client: { client_name: 'Acme Corp' },
+      },
+      {
+        ticket_ID: 101,
+        id: 101,
+        subject: 'Internal laptop replacement',
+        status: 'In Progress',
+        is_internal: true,
+        created_by_name: 'Juan Dela Cruz',
+      },
+    ]);
+
+    render(<MessagingPage />);
+
+    await waitFor(() => {
+      expect(messagingService.getTicketMessages).toHaveBeenCalled();
+    });
+
+    // The Internal filter is shown, so the internal ticket is listed and the external one is not.
+    expect(screen.getAllByText(/Internal laptop replacement/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/External customer printer issue/i)).not.toBeInTheDocument();
+    // The chat loaded is the deep linked ticket's, never the first external one.
+    const loadedIds = messagingService.getTicketMessages.mock.calls.map((c) => Number(String(c[0]).replace(/\D/g, '')));
+    expect(loadedIds).toContain(101);
+    expect(loadedIds).not.toContain(201);
+  });
+
   it('renders mobile hamburger menu to toggle conversation drawer and closes on close button or selection', async () => {
     render(<MessagingPage />);
 
@@ -664,5 +704,55 @@ describe('MessagingPage Component Tests (Acceptance Criteria)', () => {
     // Close drawer via close button
     fireEvent.click(closeBtn);
     expect(screen.queryByTestId('mobile-contacts-backdrop')).not.toBeInTheDocument();
+  });
+
+  it('gives assigned employees read-only access when CS & Requester Only policy is enabled', async () => {
+    const authModule = await import('@/context/AuthContext');
+    const configModule = await import('@/services/configurationService');
+    authModule.useAuth.mockReturnValue({
+      user: {
+        emp_id: 202,
+        first_name: 'Alex',
+        last_name: 'Tech',
+        department: 'Service',
+        role: 'Technician',
+      },
+    });
+    configModule.getMessagingConfiguration.mockResolvedValue({
+      allow_delegated_employee: false,
+      internal: { mode: 'requestor_cs_only', allow_direct_assigned: false },
+    });
+    ticketService.getCSIncomingTickets.mockResolvedValue([]);
+    ticketService.getEmployeeInternalTickets.mockResolvedValue({ tickets: [] });
+    ticketService.getEmployeeAssignedTickets.mockResolvedValue([
+      {
+        ticket_ID: 101,
+        id: 101,
+        subject: 'Printer jam troubleshooting',
+        status: 'In Progress',
+        status_name: 'In Progress',
+        priority: 'High',
+        is_internal: false,
+        customer: { name: 'Acme Corp' },
+      },
+    ]);
+    const readOnlyMsgs = [...initialMessages];
+    Object.defineProperty(readOnlyMsgs, 'canReply', { value: false, enumerable: false });
+    Object.defineProperty(readOnlyMsgs, 'readOnlyReason', {
+      value: 'Only Customer Support and the customer can reply on this ticket thread. Your access is read-only.',
+      enumerable: false,
+    });
+    messagingService.getTicketMessages.mockResolvedValue(readOnlyMsgs);
+
+    try {
+      render(<MessagingPage />);
+
+      expect(await screen.findByText('Hello, our printer is not responding.')).toBeInTheDocument();
+      expect(await screen.findByTestId('messaging-readonly-banner')).toHaveTextContent(/read-only/i);
+      expect(screen.queryByPlaceholderText(/Type a message/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Send message/i })).not.toBeInTheDocument();
+    } finally {
+      authModule.useAuth.mockReturnValue({ user: mockUser });
+    }
   });
 });

@@ -16,11 +16,14 @@ const refreshClient = axios.create({
 });
 
 export const refreshAccessToken = async () => {
+  if (import.meta.env.VITE_APP_MODE === 'employee') {
+    return false;
+  }
+
   if (refreshInFlight) {
     return refreshInFlight;
   }
 
-  // Refresh tokens exist only on the customer portal; the staff gateway closes auth/refresh (spec 0044).
   if (import.meta.env.VITE_APP_MODE !== 'customer') {
     return false;
   }

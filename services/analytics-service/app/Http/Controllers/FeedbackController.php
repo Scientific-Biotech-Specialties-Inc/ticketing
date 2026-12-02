@@ -31,7 +31,7 @@ class FeedbackController extends Controller
     /**
      * Fetch a ticket's ownership from ticket-service as the caller. Returns [httpStatus, ticketArray|null].
      *
-     * Spec 0038 AC-35: uses the lightweight GET /tickets/{id}/ownership (ticket_ID, ticket_number,
+     * Uses the lightweight GET /tickets/{id}/ownership (ticket_ID, ticket_number,
      * client_ID, status_name, is_internal), which reads two tables and makes no outbound calls,
      * instead of the full ticket detail that timed out and never carried client_ID.
      */
@@ -55,6 +55,36 @@ class FeedbackController extends Controller
         $data = $res->json();
 
         return [200, $data['ticket'] ?? $data['data'] ?? $data];
+    }
+
+    /**
+     * After the response, ask ticket-service (as the customer) to notify the staff who worked the
+     * ticket. This service only reads other services' data, so it never writes notifications
+     * itself. A failure here is logged and never affects the saved feedback.
+     */
+    private function notifyStaffAfterResponse(Request $request, $ticketId, $rating, bool $updated): void
+    {
+        $ticketId = (string) $ticketId;
+        $token = $this->callerToken($request);
+        if (!ctype_digit($ticketId) || !$token) {
+            return;
+        }
+
+        app()->terminating(function () use ($ticketId, $token, $rating, $updated) {
+            try {
+                $ticketServiceUrl = env('TICKET_SERVICE_URL', 'http://ticket-service:8000');
+                $res = Http::timeout(5)->acceptJson()->withToken($token)
+                    ->post("{$ticketServiceUrl}/api/tickets/{$ticketId}/feedback-received", [
+                        'rating' => is_numeric($rating) ? round((float) $rating, 2) : null,
+                        'updated' => $updated,
+                    ]);
+                if (!$res->successful()) {
+                    Log::warning("Feedback staff notification for ticket {$ticketId} failed: HTTP {$res->status()}");
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Feedback staff notification for ticket {$ticketId} failed: " . $e->getMessage());
+            }
+        });
     }
 
     /**
@@ -101,7 +131,7 @@ class FeedbackController extends Controller
         $ratings = $validated['ratings'] ?? [];
         $comments = $validated['comments'] ?? [];
 
-        // Spec 0034: the ticket must belong to the verified customer and be Resolved or Closed.
+        // The ticket must belong to the verified customer and be Resolved or Closed.
         // If ticket-service cannot answer, refuse the request. The ownership check is never skipped.
         try {
             [$ticketStatus, $ticketObj] = $this->fetchTicketAsCaller($request, (string) $validated['ticket_id']);
@@ -121,8 +151,10 @@ class FeedbackController extends Controller
             ], 503);
         }
 
+        // The creator, or any account of the creator's hospital (ticket-service decides and says so).
         $ticketClientId = $ticketObj['client_ID'] ?? $ticketObj['client_id'] ?? $ticketObj['customer_id'] ?? null;
-        if ($ticketClientId === null || (string) $ticketClientId !== (string) $principal['id']) {
+        $sharesHospital = ($ticketObj['caller_shares_hospital'] ?? false) === true;
+        if ($ticketClientId === null || ((string) $ticketClientId !== (string) $principal['id'] && !$sharesHospital)) {
             return response()->json(['status' => 'error', 'message' => 'Ticket not found.'], 404);
         }
 
@@ -158,6 +190,13 @@ class FeedbackController extends Controller
                 'question_answers'            => $validated['question_answers'] ?? [],
                 'category_questions_snapshot' => $validated['category_questions_snapshot'] ?? [],
             ]
+        );
+
+        $this->notifyStaffAfterResponse(
+            $request,
+            $ticketObj['ticket_ID'] ?? $validated['ticket_id'],
+            $feedback->overall_rating,
+            !$feedback->wasRecentlyCreated
         );
 
         return response()->json([
@@ -243,6 +282,8 @@ class FeedbackController extends Controller
         }
 
         $feedback->save();
+
+        $this->notifyStaffAfterResponse($request, $feedback->ticket_id, $feedback->overall_rating, true);
 
         return response()->json([
             'status'  => 'success',
@@ -330,9 +371,18 @@ class FeedbackController extends Controller
             }
         }
 
-        // A customer sees only their own feedback. Staff can read any.
+        // A customer sees their own feedback, or a colleague's on a ticket of their hospital
+        // (ticket-service answers 200 only for those). Staff can read any.
         if ($feedback && $principal['type'] === 'customer' && (string) $feedback->customer_id !== (string) $principal['id']) {
-            $feedback = null;
+            try {
+                [$tStatus, $tObj] = $this->fetchTicketAsCaller($request, (string) $ticketId, 2);
+                $visible = $tStatus === 200 && is_array($tObj) && ($tObj['caller_shares_hospital'] ?? false) === true;
+            } catch (\Throwable $e) {
+                $visible = false;
+            }
+            if (!$visible) {
+                $feedback = null;
+            }
         }
 
         if (!$feedback) {
@@ -384,7 +434,7 @@ class FeedbackController extends Controller
         $avgScore = (clone $query)->avg('overall_rating');
         $totalReviews = (clone $query)->count();
         $satisfiedCount = (clone $query)->where('overall_rating', '>=', 4)->count();
-        // No reviews means no score: never report an invented 100% or 5.0 (spec 0031 AC-14).
+        // No reviews means no score: never report an invented 100% or 5.0.
         $satisfactionPercentage = $totalReviews > 0 ? round(($satisfiedCount / $totalReviews) * 100, 1) : null;
 
         // Average rating per ticket, used by ticket-service for per employee and per department CSAT.

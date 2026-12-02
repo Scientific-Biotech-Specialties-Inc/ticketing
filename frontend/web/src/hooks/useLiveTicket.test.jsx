@@ -128,6 +128,25 @@ describe('mergeLiveTicket', () => {
     expect(merged.assigned).toEqual([]);
   });
 
+  it('merges SLA due date and status fields from fresh details', () => {
+    const merged = mergeLiveTicket(unassigned, {
+      ticket_ID: 12,
+      status: 'Open',
+      resolution_due_at: '2026-10-25T14:00:00Z',
+      response_due_at: '2026-10-25T10:30:00Z',
+      first_response_at: '2026-10-25T10:15:00Z',
+      response_sla_status: 'MET',
+      sla_status: 'At Risk',
+      sla_breached: false,
+    });
+    expect(merged.resolution_due_at).toBe('2026-10-25T14:00:00Z');
+    expect(merged.response_due_at).toBe('2026-10-25T10:30:00Z');
+    expect(merged.first_response_at).toBe('2026-10-25T10:15:00Z');
+    expect(merged.response_sla_status).toBe('MET');
+    expect(merged.sla_status).toBe('At Risk');
+    expect(merged.sla_breached).toBe(false);
+  });
+
   it('parses numeric ids from ticket_ID or the display id', () => {
     expect(toNumericTicketId({ ticket_ID: 5 })).toBe(5);
     expect(toNumericTicketId({ id: 'TKT-0012' })).toBe(12);

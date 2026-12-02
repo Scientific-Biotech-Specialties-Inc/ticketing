@@ -180,11 +180,18 @@ class EmployeeAssignmentService
     /**
      * Assign one or more employees to a ticket.
      */
-    public function assignTicket(int $ticketId, array $validated, int $assignedBy): array
+    /**
+     * @param  object|null  $actingManager  Service or IT department manager making this change; CS then gets a manager notice.
+     */
+    public function assignTicket(int $ticketId, array $validated, int $assignedBy, ?object $actingManager = null): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+
+        if ($denied = $this->rejectNonTicketingEmployees($validated['employee_ids'] ?? [])) {
+            return $denied;
         }
 
         // Spec 0043 (AC-20): an unclassified ticket must be classified by CS before anyone is assigned.
@@ -200,15 +207,31 @@ class EmployeeAssignmentService
         }
 
         $removedEmpIds = [];
-        DB::transaction(function () use ($ticketId, $validated, $assignedBy, &$removedEmpIds) {
+        $conflict = null;
+        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actingManager, &$removedEmpIds, &$conflict) {
             $pendingAssignmentId = DB::table('ticket_statuses')
                 ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
                 ->value('ticket_status_ID') ?? 10;
 
-            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticket) {
+                $conflict = ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+                return;
+            }
+
+            if (!$actingManager) {
+                $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                    ->mutationConflict($ticketId, $assignedBy, $ticket, $validated['expected_updated_at'] ?? null);
+                if ($lockConflict !== null) {
+                    $conflict = $lockConflict;
+                    return;
+                }
+            }
+
             $changes = [];
 
-            if ($ticket && $ticket->assigned_to != $validated['employee_ids'][0]) {
+            // A manager move gets its own manager_reassigned entry below, so the generic row is skipped.
+            if (!$actingManager && $ticket && $ticket->assigned_to != $validated['employee_ids'][0]) {
                 $changes[] = ['field' => 'assigned_to', 'old' => $ticket->assigned_to, 'new' => $validated['employee_ids'][0]];
             }
             if ($ticket && array_key_exists('priority_ID', $validated) && $validated['priority_ID'] !== null && $ticket->priority_ID != $validated['priority_ID']) {
@@ -220,13 +243,17 @@ class EmployeeAssignmentService
                 ->update([
                     'assigned_to' => $validated['employee_ids'][0],
                     'ticket_status_ID' => $pendingAssignmentId,
+                    // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                    'custom_status_id' => null,
                     'in_progress_owner' => null,
                     'priority_ID' => $validated['priority_ID'] ?? DB::raw('priority_ID'),
                     'updated_at' => now(),
                 ]);
 
+            // Spec 0051: closed department manager rows are history; never reuse or delete them.
             $existing = DB::table('ticket_assignments')
                 ->where('ticket_ID', $ticketId)
+                ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                 ->get()
                 ->keyBy('employee_ID');
 
@@ -239,6 +266,7 @@ class EmployeeAssignmentService
                 DB::table('ticket_assignments')
                     ->where('ticket_ID', $ticketId)
                     ->whereIn('employee_ID', $toRemove)
+                    ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                     ->delete();
             }
 
@@ -257,6 +285,17 @@ class EmployeeAssignmentService
 
             $this->recordAssignmentChange($ticketId, $toRemove->values()->all(), $toAdd->values()->all(), $assignedBy);
 
+            if ($actingManager && ($toRemove->isNotEmpty() || $toAdd->isNotEmpty())) {
+                $this->recordManagerReassignment(
+                    $ticketId,
+                    $actingManager,
+                    $existing->keys()->map(fn ($id) => (int) $id)->values()->all(),
+                    array_map('intval', $newEmpIds),
+                    $toAdd->map(fn ($id) => (int) $id)->values()->all(),
+                    $toRemove->map(fn ($id) => (int) $id)->values()->all()
+                );
+            }
+
             DB::table('reassignment_requests')
                 ->where('ticket_id', $ticketId)
                 ->where('status', 'pending')
@@ -265,6 +304,12 @@ class EmployeeAssignmentService
                     'reviewed_at' => now(),
                     'updated_at' => now(),
                 ]);
+
+            try {
+                $this->slaService->recordFirstResponse($ticketId, now());
+            } catch (\Throwable $e) {
+                Log::warning("Failed to record first response in assignTicket: " . $e->getMessage());
+            }
 
             foreach ($changes as $chg) {
                 DB::table('ticket_audit_logs')->insert([
@@ -277,11 +322,14 @@ class EmployeeAssignmentService
                 ]);
             }
 
-            DB::table('tickets')
-                ->where('ticket_ID', $ticketId)
-                ->whereNull('first_cs_response_at')
-                ->update(['first_cs_response_at' => now()]);
+            if (!$actingManager) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+            }
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if ($ticket) {
@@ -410,22 +458,43 @@ class EmployeeAssignmentService
                 $priorityName
             );
 
-            $this->notificationService->notifyCS(
-                'Ticket Assigned',
-                "Ticket {$ticketRef}: \"" . $title . "\" has been assigned to " . $empNamesStr . ".",
-                $ticketId,
-                null,
-                $assignedBy
-            );
+            if ($actingManager) {
+                // Every manager move on a ticket reaches CS in app, whatever the delivery channel setting.
+                $managerName = trim("{$actingManager->first_name} {$actingManager->last_name}") ?: 'A manager';
+                $removedNames = empty($removedEmpIds) ? [] : DB::table('employees')
+                    ->whereIn('emp_id', $removedEmpIds)
+                    ->selectRaw("CONCAT(first_name, ' ', last_name) as name")
+                    ->pluck('name')
+                    ->all();
+                $csMessage = "{$actingManager->department} Manager {$managerName} reassigned Ticket {$ticketRef}: \"{$title}\" to {$empNamesStr}."
+                    . (!empty($removedNames) ? ' Removed: ' . implode(', ', $removedNames) . '.' : '');
 
-            if ($ticket->requested_by) {
-                $this->notificationService->notifyRecipient(
-                    $ticket->requested_by,
-                    'employee',
-                    'Ticket Assigned',
-                    "Your requested ticket {$ticketRef}: \"" . $title . "\" has been assigned to " . $empNamesStr . ".",
+                $this->notificationService->notifyCS(
+                    'Manager Reassigned Ticket',
+                    $csMessage,
                     $ticketId,
-                    $notificationData
+                    [
+                        'ticket_id' => $ticketId,
+                        'ticket_ref' => $ticketRef,
+                        'title' => $title,
+                        'type' => 'manager_reassigned',
+                        'manager_id' => (int) $actingManager->emp_id,
+                        'manager_name' => $managerName,
+                        'manager_department' => $actingManager->department,
+                        'employee_ids' => array_map('intval', $validated['employee_ids']),
+                        'removed_employee_ids' => array_map('intval', $removedEmpIds),
+                    ],
+                    (int) $actingManager->emp_id,
+                    'reassignment',
+                    true
+                );
+            } else {
+                $this->notificationService->notifyCS(
+                    'Ticket Assigned',
+                    "Ticket {$ticketRef}: \"" . $title . "\" has been assigned to " . $empNamesStr . ".",
+                    $ticketId,
+                    null,
+                    $assignedBy
                 );
             }
         }
@@ -488,6 +557,37 @@ class EmployeeAssignmentService
     }
 
     /**
+     * Spec 0045 (AC-11): only designated, active ticketing employees can be assigned or accept.
+     * Read from the database at call time, never from the cached session. Not overridable.
+     *
+     * @param int[] $empIds
+     */
+    public function rejectNonTicketingEmployees(array $empIds): ?array
+    {
+        foreach ($empIds as $empId) {
+            $employee = DB::table('employees')
+                ->where('emp_id', (int) $empId)
+                ->first(['role', 'position_level', 'is_active', 'is_ticketing_employee']);
+
+            // Admins bypass the requestor guard but are never assignees (AC-13).
+            $designated = $employee
+                && !\Ticketing\Auth\Access\TicketingAccess::isAdmin($employee)
+                && (bool) $employee->is_ticketing_employee
+                && (bool) $employee->is_active;
+
+            if (!$designated) {
+                return ['status' => 403, 'data' => [
+                    'message' => \Ticketing\Auth\Access\TicketingAccess::NOT_TICKETING_MESSAGE,
+                    'code' => 'NOT_TICKETING_EMPLOYEE',
+                    'employee_id' => (int) $empId,
+                ]];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Accept ticket by assigned engineer, or assign by customer service.
      */
     public function acceptTicket(int $ticketId, $user, ?array $validated = null): array
@@ -504,15 +604,20 @@ class EmployeeAssignmentService
         $currentState = $this->stateMachine->resolveState($ticket);
 
         $role = strtolower(trim((string) (is_object($user) ? ($user->role ?? '') : ($user['role'] ?? ''))));
-        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
+        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'cs_manager', 'cs manager', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
 
         // Branch 1: Employee accept logic (when engineer self-accepts)
         if (!$isCS || !$validated) {
             $empId = $user->emp_id;
 
+            if ($denied = $this->rejectNonTicketingEmployees([(int) $empId])) {
+                return $denied;
+            }
+
             $assignment = DB::table('ticket_assignments')
                 ->where('ticket_ID', $ticketId)
                 ->where('employee_ID', $empId)
+                ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                 ->first();
 
             if (!$assignment) {
@@ -539,6 +644,7 @@ class EmployeeAssignmentService
                     $assignment = DB::table('ticket_assignments')
                         ->where('ticket_ID', $ticketId)
                         ->where('employee_ID', $empId)
+                        ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                         ->first();
                 } else {
                     return ['status' => 403, 'data' => ['message' => 'You are not assigned to this ticket.']];
@@ -571,6 +677,7 @@ class EmployeeAssignmentService
                 DB::table('ticket_assignments')
                     ->where('ticket_ID', $ticketId)
                     ->where('employee_ID', $empId)
+                    ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                     ->update([
                         'assignment_status' => 'accepted',
                         'accepted_at' => now(),
@@ -588,6 +695,8 @@ class EmployeeAssignmentService
                     ->where('ticket_ID', $ticketId)
                     ->update([
                         'ticket_status_ID' => $inProgressId,
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
                         'in_progress_owner' => 'employee',
                         'updated_at' => now(),
                     ]);
@@ -641,7 +750,7 @@ class EmployeeAssignmentService
                 );
             }
 
-            $allActiveEmpIds = DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->pluck('employee_ID')->all();
+            $allActiveEmpIds = DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)->pluck('employee_ID')->all();
             $this->notificationService->broadcastTicketChange('accepted', $ticketId, [
                 'ticket_id' => $ticketId,
                 'assigned_to' => $empId,
@@ -672,6 +781,10 @@ class EmployeeAssignmentService
         // Branch 2: Customer service assignment
         if (!$user) {
             return ['status' => 401, 'data' => ['message' => 'Unauthorized. Please log in.']];
+        }
+
+        if ($denied = $this->rejectNonTicketingEmployees($validated['employee_ids'] ?? [])) {
+            return $denied;
         }
 
         try {
@@ -710,7 +823,22 @@ class EmployeeAssignmentService
         }
 
         $removedEmpIds = [];
-        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $employees, $changes, &$removedEmpIds) {
+        $conflict = null;
+        $actorEmpId = (int) ($user->emp_id ?? $assignedBy);
+        DB::transaction(function () use ($ticketId, $validated, $assignedBy, $actorEmpId, $employees, $changes, &$removedEmpIds, &$conflict) {
+            $lockedTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$lockedTicket) {
+                $conflict = ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+                return;
+            }
+
+            $lockConflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, $actorEmpId, $lockedTicket, $validated['expected_updated_at'] ?? null);
+            if ($lockConflict !== null) {
+                $conflict = $lockConflict;
+                return;
+            }
+
             $pendingAssignmentId = DB::table('ticket_statuses')
                 ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
                 ->value('ticket_status_ID') ?? 7;
@@ -718,6 +846,8 @@ class EmployeeAssignmentService
             $update = [
                 'updated_at' => now(),
                 'ticket_status_ID' => $pendingAssignmentId,
+                // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                'custom_status_id' => null,
                 'in_progress_owner' => null,
             ];
             if ($employees->count() > 0) {
@@ -732,6 +862,7 @@ class EmployeeAssignmentService
             if ($employees->count() > 0) {
                 $existing = DB::table('ticket_assignments')
                     ->where('ticket_ID', $ticketId)
+                    ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                     ->get()
                     ->keyBy('employee_ID');
 
@@ -744,6 +875,7 @@ class EmployeeAssignmentService
                     DB::table('ticket_assignments')
                         ->where('ticket_ID', $ticketId)
                         ->whereIn('employee_ID', $toRemove)
+                        ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                         ->delete();
                 }
 
@@ -782,7 +914,13 @@ class EmployeeAssignmentService
                     'created_at' => now(),
                 ]);
             }
+
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
         });
+
+        if ($conflict !== null) {
+            return $conflict;
+        }
 
         $this->notificationService->broadcastTicketChange('assigned', $ticketId, [
             'ticket_id' => $ticketId,
@@ -887,11 +1025,23 @@ class EmployeeAssignmentService
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
         }
 
+        // Spec 0048 (AC-2): employees no longer set Pending or On Hold; they send a hold request to CS.
+        $requestedStatus = strtolower(trim((string) ($validated['status'] ?? '')));
+        if (in_array($requestedStatus, ['pending', 'on hold'], true)) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'Employees cannot set Pending or On Hold directly. Send an On Hold request for Customer Service to review.',
+                    'code' => 'HOLD_APPROVAL_REQUIRED',
+                ],
+            ];
+        }
+
         if ((int) $ticket->ticket_status_ID === 11) {
             return [
                 'status' => 422,
                 'data' => [
-                    'message' => 'Ticket is currently on hold. Customer Service must resume it before work or updates can be logged.',
+                    'message' => 'Ticket is currently On Hold. Resume the ticket before resolving or updating it.',
                     'code' => 'TICKET_ON_HOLD',
                 ],
             ];
@@ -900,6 +1050,7 @@ class EmployeeAssignmentService
         $assignment = DB::table('ticket_assignments')
             ->where('ticket_ID', $ticketId)
             ->where('employee_ID', $empId)
+            ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
             ->first();
 
         if (!$assignment) {
@@ -927,6 +1078,16 @@ class EmployeeAssignmentService
 
         // Internal tickets store a placeholder in created_by, so there is no customer to notify.
         $notifyCustomer = !(bool) $ticket->is_internal;
+
+        // Spec 0048 (AC-6): while an On Hold request is pending, no status change (proof included).
+        // Work logs and internal notes carry no status and are still allowed.
+        if ($isProof || ($newStatusName && $this->isDifferentStatus($ticket, $newStatusName))) {
+            $gate = app(HoldRequestGate::class);
+            $blocked = $gate->blockedResponse($gate->hasPendingRequest($ticketId));
+            if ($blocked !== null) {
+                return $blocked;
+            }
+        }
 
         // Validate the status change before any side effects: replacing proofs and binding
         // attachments call attachment-service, which a database rollback cannot undo.
@@ -1006,6 +1167,7 @@ class EmployeeAssignmentService
                         $updateFields['in_progress_owner'] = 'employee';
                     }
                     $updateFields['ticket_status_ID'] = $statusId;
+                    $updateFields['custom_status_id'] = null;
 
                     DB::table('tickets')
                         ->where('ticket_ID', $ticketId)
@@ -1078,6 +1240,7 @@ class EmployeeAssignmentService
 
                     $catName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
                     $prioName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
+                    $previousStatusName = DB::table('ticket_statuses')->where('ticket_status_ID', $ticket->ticket_status_ID)->value('status_name');
                     $this->sendCustomerEmailAfterResponse(
                         $notifyCustomer,
                         $customerId,
@@ -1086,7 +1249,13 @@ class EmployeeAssignmentService
                         $ticketId,
                         $ticket->title,
                         $catName,
-                        $prioName
+                        $prioName,
+                        $newStatusName === 'Resolved' ? 'ticket_resolved' : 'ticket_status_changed',
+                        array_filter([
+                            'previous_status' => $previousStatusName,
+                            'ticket_status'   => $statusNameToNotify,
+                            'resolved_at'     => $newStatusName === 'Resolved' ? now()->format('M j, Y g:i A') : null,
+                        ])
                     );
                 }
             }
@@ -1168,6 +1337,8 @@ class EmployeeAssignmentService
                         ->where('ticket_ID', $ticketId)
                         ->update([
                             'ticket_status_ID' => $pendingEvaluationId,
+                            // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                            'custom_status_id' => null,
                             'in_progress_owner' => 'employee',
                             'proof_rejected' => false,
                             'rejection_reason' => null,
@@ -1221,8 +1392,10 @@ class EmployeeAssignmentService
             }
         });
 
-        $this->notificationService->broadcastTicketChange('updated', $ticketId);
+        // Clear the caches before telling open screens to refresh, so they never re-read a copy
+        // from before this update (e.g. a ticket without the proof just uploaded).
         $this->cacheService->clearTicketCaches();
+        $this->notificationService->broadcastTicketChange('updated', $ticketId);
 
         return ['status' => 200, 'data' => ['message' => 'Ticket updated successfully.']];
     }
@@ -1236,6 +1409,16 @@ class EmployeeAssignmentService
      *
      * Returns a 422 response payload when the transition is not allowed, or null when it is.
      */
+    /** Spec 0048: true when the named status differs from the ticket's current one. */
+    private function isDifferentStatus(object $ticket, string $statusName): bool
+    {
+        $statusId = DB::table('ticket_statuses')
+            ->whereRaw('LOWER(status_name) = ?', [strtolower(trim($statusName))])
+            ->value('ticket_status_ID');
+
+        return !$statusId || (int) $statusId !== (int) $ticket->ticket_status_ID;
+    }
+
     private function validateEmployeeStatusChange(object $ticket, string $newStatusName): ?array
     {
         $statusId = DB::table('ticket_statuses')
@@ -1296,10 +1479,57 @@ class EmployeeAssignmentService
      * reassigned when someone new takes over, or returned_to_cs when nobody is left holding the ticket.
      * Must run inside the transaction that changes ticket_assignments (AC-21).
      */
+    /**
+     * Internal timeline entry for a Service or IT manager reassignment. CS sees it in the timeline
+     * and on the Assigned queue until a CS user acknowledges it. Never shown to customers.
+     *
+     * @param  int[]  $beforeIds
+     * @param  int[]  $afterIds
+     * @param  int[]  $addedIds
+     * @param  int[]  $removedIds
+     */
+    private function recordManagerReassignment(int $ticketId, object $manager, array $beforeIds, array $afterIds, array $addedIds, array $removedIds): void
+    {
+        $names = DB::table('employees')
+            ->whereIn('emp_id', array_unique(array_merge($beforeIds, $afterIds)))
+            ->selectRaw("emp_id, TRIM(CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, ''))) as name")
+            ->pluck('name', 'emp_id');
+        $people = fn (array $ids) => array_map(
+            fn ($id) => ['id' => $id, 'name' => $names[$id] ?? "Employee #{$id}"],
+            array_values($ids)
+        );
+
+        $department = (string) $manager->department;
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => $ticketId,
+            'action_type' => 'manager_reassigned',
+            'event_type' => 'manager_reassigned',
+            'action_by_ID' => (int) $manager->emp_id,
+            'actor_type' => 'employee',
+            'actor_role' => match (strtolower(trim($department))) {
+                'it' => 'it_manager',
+                'service' => 'service_manager',
+                default => 'department_manager',
+            },
+            'before_state' => json_encode(['assignees' => array_column($people($beforeIds), 'name')]),
+            'after_state' => json_encode(['assignees' => array_column($people($afterIds), 'name')]),
+            'details' => json_encode([
+                'manager_id' => (int) $manager->emp_id,
+                'manager_name' => trim("{$manager->first_name} {$manager->last_name}"),
+                'department' => $department,
+                'added' => $people($addedIds),
+                'removed' => $people($removedIds),
+            ]),
+            'is_system' => 0,
+            'is_internal' => 1,
+            'created_at' => now(),
+        ]);
+    }
+
     private function recordAssignmentChange(int $ticketId, array $removedEmpIds, array $addedEmpIds, int $assignedBy): void
     {
         if (!empty($removedEmpIds)) {
-            $stillAssigned = DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->exists();
+            $stillAssigned = DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)->exists();
             $this->periods()->release(
                 $ticketId,
                 $stillAssigned ? AssignmentPeriodRecorder::REASON_REASSIGNED : AssignmentPeriodRecorder::REASON_RETURNED_TO_CS,
@@ -1312,7 +1542,7 @@ class EmployeeAssignmentService
         }
     }
 
-    private function requestSlaRecalculation(int $ticketId): void
+    public function requestSlaRecalculation(int $ticketId): void
     {
         try {
             $ticketServiceUrl = rtrim((string) env('TICKET_SERVICE_URL', 'http://ticket-service:8000'), '/');
@@ -1335,13 +1565,15 @@ class EmployeeAssignmentService
         int $ticketId,
         ?string $ticketTitle,
         string $category,
-        string $priority
+        string $priority,
+        ?string $eventKey = null,
+        array $extraData = []
     ): void {
         if (!$enabled) {
             return;
         }
 
-        app()->terminating(function () use ($customerId, $subject, $message, $ticketId, $ticketTitle, $category, $priority) {
+        app()->terminating(function () use ($customerId, $subject, $message, $ticketId, $ticketTitle, $category, $priority, $eventKey, $extraData) {
             try {
                 $this->notificationService->sendCustomerEmail(
                     $customerId,
@@ -1350,7 +1582,9 @@ class EmployeeAssignmentService
                     $ticketId,
                     (string) $ticketTitle,
                     $category,
-                    $priority
+                    $priority,
+                    $eventKey,
+                    $extraData
                 );
             } catch (\Throwable $e) {
                 Log::warning("Deferred customer email failed for ticket {$ticketId}: {$e->getMessage()}");
@@ -1467,13 +1701,16 @@ class EmployeeAssignmentService
         $query = DB::table('tickets as t')
             ->leftJoin('ticket_assignments as ta', function ($join) use ($employeeId) {
                 $join->on('ta.ticket_ID', '=', 't.ticket_ID')
-                     ->where('ta.employee_ID', '=', $employeeId);
+                     ->where('ta.employee_ID', '=', $employeeId)
+                     ->where('ta.assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS);
             })
             ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
             ->leftJoin('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
             ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
+            // The employee who raised an internal ticket is its requester, not the created_by client.
+            ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
             ->where(function ($q) use ($employeeId, $isManager, $dept) {
                 $q->where('ta.employee_ID', $employeeId)
@@ -1504,10 +1741,13 @@ class EmployeeAssignmentService
             ->orderByDesc('t.updated_at')
             ->select(
                 't.ticket_ID',
+                't.ticket_status_ID',
+                't.custom_status_id',
                 't.title',
                 'pc.category_name',
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 't.created_at',
                 't.updated_at',
                 't.resolution_due_at',
@@ -1517,6 +1757,10 @@ class EmployeeAssignmentService
                 'm.machine_name',
                 'm.serial_number',
                 'c.client_name',
+                't.is_internal',
+                't.requested_by',
+                't.equipment_name',
+                DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name"),
                 DB::raw("COALESCE(ta.assignment_status, 'assigned') as assignment_status"),
                 't.proof_rejected',
                 't.rejection_reason',
@@ -1623,7 +1867,10 @@ class EmployeeAssignmentService
                 });
         }
 
-        return $rows->map(function ($row) use ($pendingReassigns, $deniedReassigns, $deniedAuditReasons, $ticketTimelines) {
+        // Spec 0048: status column display state from ticket-service (display only, so it fails open).
+        $holdStates = app(HoldRequestGate::class)->statesFor($rows->pluck('ticket_ID')->all());
+
+        return $rows->map(function ($row) use ($pendingReassigns, $deniedReassigns, $deniedAuditReasons, $ticketTimelines, $holdStates) {
             $pendingReassign = $pendingReassigns->get($row->ticket_ID);
             $deniedReassign = $deniedReassigns->get($row->ticket_ID);
 
@@ -1635,18 +1882,33 @@ class EmployeeAssignmentService
             $createdAtObj = is_string($row->created_at) ? Carbon::parse($row->created_at) : $row->created_at;
             $updatedAtObj = is_string($row->updated_at) ? Carbon::parse($row->updated_at) : $row->updated_at;
             $slaMetrics = $this->computeSlaMetrics($row);
+            $isInternal = (bool) ($row->is_internal ?? false) || ($row->ticket_type ?? '') === 'Internal';
+            $requesterName = $isInternal
+                ? (($row->requester_employee_name ?? '') !== ''
+                    ? $row->requester_employee_name
+                    : ($row->requested_by ? 'Employee #' . $row->requested_by : 'Internal Requester'))
+                : ($row->client_name ?: 'Unknown Customer');
 
             return [
                 'id' => 'TKT-' . str_pad((string) $row->ticket_ID, 4, '0', STR_PAD_LEFT),
                 'ticket_ID' => $row->ticket_ID,
                 'title' => $row->title,
-                'customer' => $row->client_name ?: 'Unknown Customer',
+                'customer' => $requesterName,
+                'requested_by' => $row->requested_by ? (int) $row->requested_by : null,
                 'facility' => null,
-                'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : 'Unspecified Equipment',
+                'equipment' => ($row->machine_name || $row->serial_number)
+                    ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : ''))
+                    : ($row->equipment_name ?: 'Unspecified Equipment'),
+                // Only a real machine has an asset (serial) number; internal tickets have none.
+                'serial_number' => $isInternal ? null : ($row->serial_number ?: null),
                 'status' => $row->status_name ?? 'Open',
+                'custom_status' => CustomStatusLabel::forTicket($row),
                 'priority' => $row->priority_name ?? 'Low',
+                'priority_color' => $row->priority_color ?? null,
                 'category' => $row->category_name ?? 'General',
                 'date' => $createdAtObj ? $createdAtObj->format('Y-m-d') : now()->format('Y-m-d'),
+                // The full filing time with its offset; 'date' alone reads as midnight UTC on the client.
+                'created_at' => $createdAtObj ? $createdAtObj->toIso8601String() : null,
                 'slaStatus' => $slaMetrics['status'],
                 'sla_status' => $slaMetrics['status'],
                 'resolution_due_at' => $slaMetrics['due_at'],
@@ -1669,9 +1931,10 @@ class EmployeeAssignmentService
                 'rejectionReason' => $row->rejection_reason,
                 'type' => $row->ticket_type ?? 'External',
                 'ticket_type' => $row->ticket_type ?? 'External',
-                'is_internal' => ($row->ticket_type ?? '') === 'Internal',
+                'is_internal' => $isInternal,
                 'last_reminder_sent_at' => $row->last_reminder_sent_at ? Carbon::parse($row->last_reminder_sent_at)->toIso8601String() : null,
                 'timeline' => $ticketTimelines->get($row->ticket_ID, []),
+                'hold_request_state' => $holdStates[(int) $row->ticket_ID] ?? null,
             ];
         })->values()->all();
     }
@@ -1697,12 +1960,15 @@ class EmployeeAssignmentService
             ->orderByDesc('t.created_at')
             ->select(
                 't.ticket_ID',
+                't.ticket_status_ID',
+                't.custom_status_id',
                 't.title',
                 't.description',
                 't.assigned_to',
                 'pc.category_name',
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 't.created_at',
                 't.updated_at',
                 't.resolution_due_at',
@@ -1710,6 +1976,7 @@ class EmployeeAssignmentService
                 't.last_reminder_sent_at',
                 'm.machine_name',
                 'm.serial_number',
+                't.equipment_name',
                 'c.client_name',
                 'tt.type_name as ticket_type'
             )
@@ -1726,9 +1993,13 @@ class EmployeeAssignmentService
                 'description' => $row->description,
                 'category' => $row->category_name ?? 'General',
                 'status' => $row->status_name ?? 'Open',
+                'custom_status' => CustomStatusLabel::forTicket($row),
                 'priority' => $row->priority_name ?? 'Low',
+                'priority_color' => $row->priority_color ?? null,
                 'customer' => $row->client_name ?: 'Unknown Customer',
-                'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : 'Unspecified Equipment',
+                // Staff type the equipment / software name on internal tickets (tickets.equipment_name).
+                'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : ($row->equipment_name ?: 'Unspecified Equipment'),
+                'equipment_name' => $row->equipment_name,
                 'date' => $createdAtObj ? $createdAtObj->format('Y-m-d') : now()->format('Y-m-d'),
                 'lastUpdate' => ($updatedAtObj ?: $createdAtObj ?: now())->toIso8601String(),
                 'slaStatus' => $slaMetrics['status'],

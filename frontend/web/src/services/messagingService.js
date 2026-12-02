@@ -41,14 +41,28 @@ messagingClient.interceptors.response.use(
   }
 );
 
+/** A manager the ticket was escalated to joins its conversation (posts one "joined" system message). */
+export const joinTicketConversation = async (ticketId) => {
+  const numericId = Number(String(ticketId).replace(/\D/g, ''));
+  const response = await messagingClient.post(`/tickets/${numericId}/join`);
+  return response.data;
+};
+
 export const getTicketMessages = async (ticketId) => {
   const response = await messagingClient.get(`/tickets/${ticketId}/messages`);
   const messages = response.data?.messages ?? [];
-  return messages.map(msg => ({
+  const mapped = messages.map(msg => ({
     ...msg,
     id: msg.id || msg._id,
     _id: msg.id || msg._id
   }));
+  if (typeof response.data?.can_reply === 'boolean') {
+    Object.defineProperty(mapped, 'canReply', { value: response.data.can_reply, enumerable: false });
+  }
+  if (response.data?.read_only_reason) {
+    Object.defineProperty(mapped, 'readOnlyReason', { value: response.data.read_only_reason, enumerable: false });
+  }
+  return mapped;
 };
 
 export const sendTicketMessage = async (ticketId, messageText, attachments = []) => {

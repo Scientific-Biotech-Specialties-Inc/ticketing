@@ -37,4 +37,15 @@ return [
         'enforce' => (bool) env('TICKETING_EDGE_ENFORCE', false),
     ],
 
+    // customer-service, asked which accounts share a customer's hospital (chat access and recipients).
+    'customer' => [
+        'url' => env('CUSTOMER_SERVICE_URL', 'http://customer-service:8000'),
+        'timeout' => (int) env('CUSTOMER_SERVICE_TIMEOUT', 5),
+    ],
+
+    // Shared X-Internal-Secret for customer-service internal routes.
+    'internal' => [
+        'secret' => env('INTERNAL_SERVICE_SECRET', env('INTERNAL_TOKEN', '')),
+    ],
+
 ];

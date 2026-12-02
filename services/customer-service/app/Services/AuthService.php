@@ -52,7 +52,8 @@
 
             $credential = $client->credential;
 
-            if (!$credential) {
+            // A deactivated account gets the same generic reply, so the response never reveals it exists.
+            if (!$credential || self::isDeactivated($client)) {
                 return [
                     'success' => false,
                     'message' => 'Wrong username or password',
@@ -108,6 +109,18 @@
                     'token' => null,
                     'remaining_attempts' => max(0, 5 - $failedLoginCount),
                     'locked_until' => $credential->locked_until,
+                ];
+            }
+
+            // The temporary password from the welcome email only works for a short window. Checked
+            // after the password matches, so only someone holding the emailed password learns this.
+            if ($credential->temporaryPasswordExpired()) {
+                return [
+                    'success' => false,
+                    'code' => 'temporary_password_expired',
+                    'message' => 'Your temporary password has expired. Use Forgot Password to get a new code by email.',
+                    'user' => null,
+                    'token' => null,
                 ];
             }
 
@@ -327,11 +340,17 @@
             EmployeeStatusChanged::dispatch($employee->refresh());
         }
 
+        /** clients.status = false marks an account a superadmin deactivated; null is treated as active. */
+        public static function isDeactivated(Client $client): bool
+        {
+            return $client->status === false;
+        }
+
         public function requestPasswordResetOtp($email)
         {
             $client = Client::where('email', $email)->first();
 
-            if (!$client) {
+            if (!$client || self::isDeactivated($client)) {
                 return [
                     'success' => true,
                     'message' => 'If the email exists, a reset code has been sent.',
@@ -419,6 +438,13 @@
             $client = Client::with('credential')->where('email', $email)->first();
             $employee = Employee::where('email', $email)->first();
 
+            if (!$employee && $client && self::isDeactivated($client)) {
+                return [
+                    'success' => false,
+                    'message' => 'Invalid or expired verification code.',
+                ];
+            }
+
             if ($employee && $employee->locked_until && $employee->locked_until->isFuture()) {
                 return [
                     'success' => false,
@@ -486,7 +512,7 @@
         {
             $client = Client::with('credential')->where('email', $email)->first();
 
-            if (!$client || !$client->credential) {
+            if (!$client || !$client->credential || self::isDeactivated($client)) {
                 return [
                     'success' => false,
                     'message' => 'Invalid or expired verification code.',
@@ -505,6 +531,9 @@
             DB::transaction(function () use ($client, $password, $record) {
                 $client->credential->password_hash = Hash::make($password);
                 $client->credential->password_change_at = Carbon::now();
+                if ($client->credential->temporary_password_expires_at !== null) {
+                    $client->credential->temporary_password_expires_at = null;
+                }
                 $client->credential->failed_login_count = 0;
                 $client->credential->locked_until = null;
                 $client->credential->save();
@@ -586,6 +615,15 @@
                 ? $user->password_change_at === null
                 : optional($user->credential)->password_change_at === null;
 
+            // Customers replacing their temporary password must prove email ownership with the
+            // first-login OTP; staff passwords are owned by the SSO auth module, so no OTP is sent to them.
+            if ($isFirstLogin && !$user instanceof Employee && empty($otp)) {
+                return [
+                    'success' => false,
+                    'message' => 'Please verify the code sent to your email before setting a new password.',
+                ];
+            }
+
             // TS009: Verify OTP on first login if code is provided
             if ($isFirstLogin && !empty($otp)) {
                 $verifyResult = $this->verifyPasswordResetOtp($user->email, $otp);
@@ -623,6 +661,9 @@
                 } else {
                     $user->credential->password_hash = Hash::make($newPassword);
                     $user->credential->password_change_at = Carbon::now();
+                    if ($user->credential->temporary_password_expires_at !== null) {
+                        $user->credential->temporary_password_expires_at = null;
+                    }
                     $user->credential->failed_login_count = 0;
                     $user->credential->locked_until = null;
                     $user->credential->save();

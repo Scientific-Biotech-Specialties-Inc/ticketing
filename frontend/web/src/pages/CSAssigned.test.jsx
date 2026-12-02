@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as ticketService from '@/services/ticketService';
 import CSAssigned from './CSAssigned';
@@ -156,6 +156,30 @@ vi.mock('@/services/ticketService', () => ({
   getTicketDetails: vi.fn(() => Promise.resolve({})),
   updateTicket: vi.fn(() => Promise.resolve({})),
   respondReassignment: vi.fn(() => Promise.resolve({})),
+  closeTicket: vi.fn(() => Promise.resolve({})),
+  cancelTicket: vi.fn(() => Promise.resolve({})),
+  // Used by the TicketSummary modal once a row is opened.
+  holdTicket: vi.fn(() => Promise.resolve({})),
+  resumeTicket: vi.fn(() => Promise.resolve({})),
+  reclassifyTicket: vi.fn(() => Promise.resolve({})),
+  addInternalNote: vi.fn(() => Promise.resolve({})),
+  getInternalNotes: vi.fn(() => Promise.resolve([])),
+  sendTicketReminder: vi.fn(() => Promise.resolve({})),
+  getEligibleEmployees: vi.fn(() => Promise.resolve([])),
+  recordProofView: vi.fn(() => Promise.resolve({ ok: true })),
+  getAssignableDepartments: vi.fn(() => Promise.resolve([])),
+  routeTicketToDepartment: vi.fn(() => Promise.resolve({})),
+  departmentRoutingErrorMessage: vi.fn(() => ''),
+  updateEmployeeTicketOverride: vi.fn(() => Promise.resolve({})),
+  getTicketTimeline: vi.fn(() => Promise.resolve({ data: [], pagination: { current_page: 1, last_page: 1, total: 0 } })),
+}));
+
+vi.mock('@/hooks/useLiveTicket', () => ({
+  default: (ticket) => ({ ticket, refresh: vi.fn() }),
+}));
+
+vi.mock('@/services/messagingService', () => ({
+  getTicketMessages: vi.fn(() => Promise.resolve([])),
 }));
 
 vi.mock('@/hooks/useRealtimeRefresh', () => ({
@@ -330,5 +354,63 @@ describe('CSAssigned Component Tests (SLA Compliance Monitoring Acceptance Crite
     expect(screen.getByRole('columnheader', { name: /title/i })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /status/i })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /SLA Compliance/i })).toBeInTheDocument();
+  });
+});
+
+describe('CSAssigned close and cancel from the ticket modal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    delete mockIncomingTickets[2].assigned;
+  });
+
+  const openTicketWithTransitions = async (allowedTransitions) => {
+    ticketService.getTicketDetails.mockResolvedValueOnce({
+      ticket_ID: 103,
+      status: 'In Progress',
+      assigned: [{ id: 12, name: 'Tech One', department: 'Service', assignment_status: 'accepted' }],
+      allowed_transitions: allowedTransitions,
+    });
+    // An assigned row opens the summary modal (unassigned rows open the assign modal).
+    mockIncomingTickets[2].assigned = [{ id: 12, name: 'Tech One', department: 'Service', assignment_status: 'accepted' }];
+    render(<CSAssigned />);
+    fireEvent.click(await screen.findByText('Email client synchronization error'));
+  };
+
+  const openMoreActions = async () => {
+    fireEvent.pointerDown(await screen.findByTestId('summary-more-actions'), { button: 0, ctrlKey: false, pointerType: 'mouse' });
+  };
+
+  it('cancels an In Progress (CS-owned) ticket after a confirmed reason', async () => {
+    await openTicketWithTransitions(['Closed', 'Cancelled']);
+    await waitFor(() => expect(ticketService.getTicketDetails).toHaveBeenCalled());
+
+    await openMoreActions();
+    fireEvent.click(await screen.findByTestId('summary-cancel-ticket'));
+    expect(await screen.findByText('Cancel this ticket?')).toBeInTheDocument();
+    expect(ticketService.cancelTicket).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Duplicate ticket'));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, Cancel Ticket' }));
+
+    await waitFor(() => expect(ticketService.cancelTicket).toHaveBeenCalledWith(103, 'Duplicate ticket'));
+    expect(await screen.findByText(/was cancelled/)).toBeInTheDocument();
+  });
+
+  it('closes an In Progress ticket only after the resolve confirmation', async () => {
+    await openTicketWithTransitions(['Closed']);
+    await waitFor(() => expect(ticketService.getTicketDetails).toHaveBeenCalled());
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Resolve ticket' }));
+    expect(ticketService.closeTicket).not.toHaveBeenCalled();
+    fireEvent.change(await screen.findByPlaceholderText('Explain how this ticket was resolved...'), {
+      target: { value: 'Re-synced mailbox' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, Resolve' }));
+
+    await waitFor(() => expect(ticketService.closeTicket).toHaveBeenCalledWith(103, 'Re-synced mailbox'));
+    expect(screen.queryByTestId('summary-cancel-ticket')).not.toBeInTheDocument();
   });
 });

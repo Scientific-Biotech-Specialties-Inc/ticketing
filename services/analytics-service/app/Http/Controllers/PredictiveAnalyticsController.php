@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use App\Services\PredictiveConfigService;
 use App\Models\TicketVolumeSnapshot;
 use App\Models\EmployeePerformanceAnalytic;
 use App\Models\EquipmentRiskAnalytic;
@@ -22,13 +23,23 @@ class PredictiveAnalyticsController extends Controller
      */
     public function getPredictiveMetrics(Request $request)
     {
-        // Spec 0034: staff only, decided by the verified user (never by a header).
+        // Staff only, decided by the verified user (never by a header).
         $principal = $this->verifiedPrincipal($request);
         if (!$principal) {
             return response()->json(['status' => 'error', 'message' => 'Unauthenticated.'], 401);
         }
         if ($principal['type'] !== 'staff') {
             return response()->json(['status' => 'error', 'message' => 'Staff access only.'], 403);
+        }
+
+        $predictiveConfig = app(PredictiveConfigService::class);
+        if (!$predictiveConfig->isEnabled()) {
+            return $predictiveConfig->disabledResponse();
+        }
+
+        $predictiveConfig = app(PredictiveConfigService::class);
+        if (!$predictiveConfig->isEnabled()) {
+            return $predictiveConfig->disabledResponse();
         }
 
         try {

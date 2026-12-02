@@ -517,6 +517,26 @@ export async function updateWindowConfiguration(payload) {
 }
 
 /**
+ * Automatic step up of an escalation from the team lead to the branch admin:
+ * { enabled, reminder_percent, priorities: { [priority_ID]: { minutes, clock } },
+ *   fallback: { minutes, clock }, branches: { [branch_id]: { enabled, priorities } } }.
+ */
+export async function getEscalationStepUpConfig() {
+  const response = await configClient.get('/ticket-configurations/escalation_step_up');
+  return response.data?.value ?? response.data;
+}
+
+export async function saveEscalationStepUpConfig(value) {
+  const response = await configClient.put('/ticket-configurations/escalation_step_up', value);
+  return response.data?.value ?? response.data;
+}
+
+export async function resetEscalationStepUpConfig() {
+  const response = await configClient.post('/ticket-configurations/escalation_step_up/reset');
+  return response.data?.value ?? response.data;
+}
+
+/**
  * Reset ticket lifecycle window configurations to system defaults.
  */
 export async function resetWindowConfiguration() {
@@ -609,7 +629,26 @@ export async function resetLogLevel() {
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch SLA business hours: { enabled, timezone, startTime, endTime, workingDays }.
+ * Default Philippine regular and special non-working holidays for SLA business hours.
+ */
+export const DEFAULT_PH_HOLIDAYS = [
+  { date: '2026-01-01', name: "New Year's Day", recurring: true, enabled: true },
+  { date: '2026-04-09', name: 'Araw ng Kagitingan (Day of Valor)', recurring: true, enabled: true },
+  { date: '2026-05-01', name: 'Labor Day', recurring: true, enabled: true },
+  { date: '2026-06-12', name: 'Independence Day', recurring: true, enabled: true },
+  { date: '2026-08-21', name: 'Ninoy Aquino Day', recurring: true, enabled: true },
+  { date: '2026-08-31', name: 'National Heroes Day', recurring: false, enabled: true },
+  { date: '2026-11-01', name: "All Saints' Day", recurring: true, enabled: true },
+  { date: '2026-11-30', name: 'Bonifacio Day', recurring: true, enabled: true },
+  { date: '2026-12-08', name: 'Feast of the Immaculate Conception', recurring: true, enabled: true },
+  { date: '2026-12-24', name: 'Christmas Eve', recurring: true, enabled: true },
+  { date: '2026-12-25', name: 'Christmas Day', recurring: true, enabled: true },
+  { date: '2026-12-30', name: 'Rizal Day', recurring: true, enabled: true },
+  { date: '2026-12-31', name: 'Last Day of the Year', recurring: true, enabled: true },
+];
+
+/**
+ * Fetch SLA business hours: { enabled, timezone, startTime, endTime, workingDays, holidays }.
  * workingDays uses ISO numbering (1 = Monday ... 7 = Sunday).
  */
 export async function getBusinessHoursConfig() {
@@ -709,5 +748,85 @@ export async function updateMessagingConfiguration(payload) {
 export async function resetMessagingConfiguration() {
   const response = await configClient.post('/ticket-configurations/messaging/reset');
   return response.data?.value || response.data;
+}
+
+// ---------------------------------------------------------------------------
+// Predictive Analytics Feature Toggle
+// ---------------------------------------------------------------------------
+
+export const PREDICTIVE_ANALYTICS_CONFIG_CACHE_KEY = 'predictive_analytics_config';
+
+/**
+ * Retrieve cached predictive analytics config from localStorage, or null if absent.
+ */
+export function getCachedPredictiveAnalyticsConfig() {
+  try {
+    const raw = localStorage.getItem(PREDICTIVE_ANALYTICS_CONFIG_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.enabled === 'boolean') {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+/**
+ * Persist predictive analytics config in localStorage and notify open views.
+ */
+export function setCachedPredictiveAnalyticsConfig(config) {
+  const normalized = { enabled: Boolean(config?.enabled ?? config ?? true) };
+  try {
+    localStorage.setItem(PREDICTIVE_ANALYTICS_CONFIG_CACHE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new CustomEvent('predictive_analytics_config_updated', { detail: normalized }));
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
+
+/**
+ * Fetch the global predictive analytics enabled configuration.
+ * @returns {Promise<{ enabled: boolean }>}
+ */
+export async function getPredictiveAnalyticsConfig() {
+  const response = await configClient.get('/ticket-configurations/predictive-analytics');
+  const val = response.data?.value || response.data;
+  const enabled = typeof val?.enabled === 'boolean'
+    ? val.enabled
+    : Boolean(response.data?.enabled ?? true);
+  return setCachedPredictiveAnalyticsConfig({ enabled });
+}
+
+/**
+ * Enable or disable predictive analytics globally.
+ * @param {boolean} enabled
+ * @returns {Promise<{ enabled: boolean }>}
+ */
+export async function updatePredictiveAnalyticsConfig(enabled) {
+  const response = await configClient.put('/ticket-configurations/predictive-analytics', {
+    enabled: Boolean(enabled),
+  });
+  const val = response.data?.value || response.data;
+  const nextEnabled = typeof val?.enabled === 'boolean'
+    ? val.enabled
+    : Boolean(response.data?.enabled ?? enabled);
+  return setCachedPredictiveAnalyticsConfig({ enabled: nextEnabled });
+}
+
+/**
+ * Reset predictive analytics configuration back to factory defaults (enabled: true).
+ * @returns {Promise<{ enabled: boolean }>}
+ */
+export async function resetPredictiveAnalyticsConfig() {
+  const response = await configClient.post('/ticket-configurations/predictive-analytics/reset');
+  const val = response.data?.value || response.data;
+  const nextEnabled = typeof val?.enabled === 'boolean'
+    ? val.enabled
+    : Boolean(response.data?.enabled ?? true);
+  return setCachedPredictiveAnalyticsConfig({ enabled: nextEnabled });
 }
 

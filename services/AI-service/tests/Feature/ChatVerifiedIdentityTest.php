@@ -5,17 +5,17 @@ namespace Tests\Feature;
 use App\Models\AiConversation;
 use App\Services\GeminiService;
 use Illuminate\Auth\GenericUser;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
- * Spec 0034 (AC-10, AC-13): AI chat routes take identity from the verified token, or from a valid
+ * AI chat routes take identity from the verified token, or from a valid
  * X-Internal-Token, and never from a user_id the caller supplies.
  */
 class ChatVerifiedIdentityTest extends TestCase
 {
-    use DatabaseTransactions;
+    use RefreshDatabase;
 
     protected function setUp(): void
     {

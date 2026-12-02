@@ -1,5 +1,6 @@
 import React from 'react';
-import { statusColors, priorityColors } from '@/constants/employeeTickets';
+import { statusColors } from '@/constants/employeeTickets';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 
@@ -39,7 +40,7 @@ export default function AssignmentSummaryModal({ ticket, onClose }) {
           <div className="flex flex-wrap gap-2">
             <span className="text-badge text-[#252578] bg-blue-50 px-3 py-1 rounded-full">{ticket.id}</span>
             <span className={`text-badge px-3 py-1 rounded-full ${statusColors[ticket.status]}`}>{ticket.status}</span>
-            <span className={`text-badge px-3 py-1 rounded-full ${priorityColors[ticket.priority]}`}>{ticket.priority}</span>
+            <PriorityBadge priority={ticket.priority} color={ticket.priority_color} />
           </div>
 
           <div className="rounded-xl border border-gray-100 bg-gray-50/80 p-4 space-y-3 text-sm">

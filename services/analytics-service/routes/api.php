@@ -14,14 +14,16 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
+use App\Http\Controllers\EtlSyncController;
 use App\Http\Controllers\FeedbackController;
 use App\Http\Controllers\PredictiveAnalyticsController;
+use App\Http\Controllers\PredictiveInsightsController;
 
 Route::middleware('auth:api')->get('/user', function (Request $request) {
     return $request->user();
 });
 
-// Spec 0034: every feedback and stats route needs a verified token (auth.subsystem).
+// Every feedback and stats route needs a verified token (auth.subsystem).
 // Direct routes matching Nginx gateway rewrite: /api/ticketing/analytics/(.*) -> /api/$1
 Route::middleware('auth.subsystem')->group(function () {
     Route::post('/feedback', [FeedbackController::class, 'store']);
@@ -30,6 +32,11 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::delete('/feedback/ticket/{ticketId}', [FeedbackController::class, 'deleteByTicket']);
     Route::get('/csat-stats', [FeedbackController::class, 'csatStats']);
     Route::get('/predictive-metrics', [PredictiveAnalyticsController::class, 'getPredictiveMetrics']);
+
+    // Reporting moved from ticket-service. Registered once each (no alias forms).
+    Route::get('/insights/predictive', [PredictiveInsightsController::class, 'show'])->middleware('no-cache');
+    Route::post('/etl/sync', [EtlSyncController::class, 'sync'])->middleware('no-cache');
+    Route::get('/etl/status', [EtlSyncController::class, 'status'])->middleware('no-cache');
 
     // Prefix routes matching direct service /api/analytics requests
     Route::prefix('analytics')->group(function () {

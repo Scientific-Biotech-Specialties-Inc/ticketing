@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Filter, Plus, Search, Inbox, AlertTriangle, FileText, Edit3, Trash2, AlertCircle } from 'lucide-react';
+import { Filter, Plus, Search, Inbox, AlertTriangle } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import { AssignModal } from '@/components/CSModals';
@@ -18,8 +19,6 @@ import {
   getDepartments,
   acceptTicket,
   assignTicketToEmployees,
-  getTicketDrafts,
-  deleteTicketDraft,
   reopenTicket,
 } from '@/services/ticketService';
 import { statusColors } from '@/constants/employeeTickets';
@@ -30,6 +29,7 @@ import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
+import { DepartmentQueuePanel, useDepartmentQueue } from '@/components/DepartmentQueueTab';
 import Pagination from '@/components/Pagination';
 
 const STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'Resolved', 'Closed', 'Discarded', 'On Hold'];
@@ -68,6 +68,8 @@ export default function EmployeeMyTickets({ roleContext }) {
   );
   const [drafts, setDrafts] = useState([]);
   const [loadingDrafts, setLoadingDrafts] = useState(false);
+  const [draftsSupported, setDraftsSupported] = useState(true);
+  const draftsForbiddenRef = React.useRef(false);
   const [formOptions, setFormOptions] = useState(() => getCachedTicketFormOptions() || {});
   const isHistory = false;
 
@@ -81,7 +83,6 @@ export default function EmployeeMyTickets({ roleContext }) {
   const [csEmployees, setCsEmployees] = useState([]);
   const [csDepartments, setCsDepartments] = useState([]);
   const [csPriorityOptions] = useState(['Low', 'Medium', 'High', 'Critical']);
-  const storageKey = roleContext === 'cs' ? 'cs_created_tickets' : 'employee_created_tickets';
 
   const currentUserId = useMemo(() => {
     const uid = user?.client_ID ?? user?.client_id ?? user?.id ?? user?.emp_id;
@@ -99,11 +100,19 @@ export default function EmployeeMyTickets({ roleContext }) {
   }, [user]);
 
   const loadDrafts = useCallback(async () => {
+    if (draftsForbiddenRef.current) return;
     setLoadingDrafts(true);
     try {
       const list = await getTicketDrafts({ client_id: currentUserId });
       setDrafts(list || []);
     } catch (err) {
+      if (err?.response?.status === 403) {
+        draftsForbiddenRef.current = true;
+        setDraftsSupported(false);
+        setDrafts([]);
+        setActiveTab((prev) => (prev === 'drafts' ? 'tickets' : prev));
+        return;
+      }
       console.warn('Failed to load ticket drafts:', err);
     } finally {
       setLoadingDrafts(false);
@@ -180,46 +189,22 @@ export default function EmployeeMyTickets({ roleContext }) {
     if (source !== 'websocket' && source !== 'poll') setLoading(true);
     setError('');
     try {
-      let mapped = [];
-      try {
-        const apiTickets = await getInternalTickets();
-        if (apiTickets && apiTickets.length > 0) {
-          mapped = apiTickets.map(t => ({
-            ...t,
-            date_created: t.date || t.created_at,
-            last_updated: t.lastUpdate || t.updated_at,
-            is_internal: true,
-            ticket_type: 'Internal',
-            can_discard: t.status === 'Open' && !t.assigned_to,
-          }));
-        }
-      } catch (apiErr) {
-        console.warn('API getInternalTickets failed, falling back to local storage:', apiErr);
-      }
-
-      if (mapped.length === 0) {
-        let stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
-        let healed = false;
-        mapped = stored.map(t => {
-          const numericId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
-          const isMock = !!t.isMock || [1001, 1002, 1003, 1004, 7545, 9091, 9092].includes(numericId) || String(t.id).startsWith('TKT-100');
-          if (isMock && !t.isMock) {
-            healed = true;
-            return { ...t, isMock: true };
-          }
-          return t;
-        });
-        if (healed) {
-          // State updated directly
-        }
-      }
+      const apiTickets = await getInternalTickets();
+      const mapped = (apiTickets || []).map(t => ({
+        ...t,
+        date_created: t.date || t.created_at,
+        last_updated: t.lastUpdate || t.updated_at,
+        is_internal: true,
+        ticket_type: 'Internal',
+        can_discard: t.status === 'Open' && !t.assigned_to,
+      }));
       setTickets(mapped);
     } catch (err) {
       setError('Failed to load tickets. Please try again.');
     } finally {
       setLoading(false);
     }
-  }, [storageKey]);
+  }, []);
 
   useEffect(() => {
     loadTickets({ forceRefresh: false });
@@ -300,7 +285,7 @@ export default function EmployeeMyTickets({ roleContext }) {
 
   useEffect(() => {
     setPage(1);
-  }, [filters, isHistory, activeTab]);
+  }, [filters, isHistory]);
 
   const paginatedTickets = useMemo(() => {
     const start = (page - 1) * itemsPerPage;
@@ -337,7 +322,9 @@ export default function EmployeeMyTickets({ roleContext }) {
     try {
       const options = getCachedTicketFormOptions() || await getTicketFormOptions();
       const category = options.category_options?.find((item) => String(item.value) === String(payload.problem_category_ID))?.label || 'General';
-      const equipment = options.equipment_options?.find((item) => String(item.value) === String(payload.machine_ID))?.label || 'Unspecified equipment';
+      const equipment = payload.equipment_name
+        || options.equipment_options?.find((item) => String(item.value) === String(payload.machine_ID))?.label
+        || 'Unspecified equipment';
       const response = await createInternalTicket(payload);
       const createdTicket = response.ticket || {};
       const numericTicketId = createdTicket.ticket_ID || Number(String(response.id || '').replace(/\D/g, ''));
@@ -367,14 +354,10 @@ export default function EmployeeMyTickets({ roleContext }) {
         requested_by: user?.id ?? user?.emp_id,
       };
 
-      const stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
-      const updatedList = [
+      setTickets((prev) => [
         newTicket,
-        ...stored.filter((ticket) => ticket.id !== newTicket.id && ticket.ticket_ID !== numericTicketId),
-      ];
-
-      // State updated directly
-      setTickets(updatedList);
+        ...prev.filter((ticket) => ticket.id !== newTicket.id && ticket.ticket_ID !== numericTicketId),
+      ]);
       setIsModalOpen(false);
 
       if (isCsRole) {
@@ -431,7 +414,7 @@ export default function EmployeeMyTickets({ roleContext }) {
   const handleConfirmDiscard = async () => {
     if (!confirmDiscard) return;
 
-    setLoadingText('Discarding ticket...');
+    setLoadingText('Cancelling ticket...');
     setModalLoading(true);
     try {
       const ticketId = confirmDiscard.ticket_ID || parseInt(String(confirmDiscard.id || '').replace(/\D/g, ''), 10);
@@ -441,30 +424,17 @@ export default function EmployeeMyTickets({ roleContext }) {
       });
       setConfirmDiscard(null);
       setSelectedTicket(null);
-      window.alert('Ticket discarded successfully.');
+      window.alert('Ticket cancelled successfully.');
       loadTickets({ forceRefresh: true });
     } catch (err) {
-      console.error('Failed to discard ticket:', err);
-      window.alert(err?.response?.data?.message || 'Failed to discard ticket.');
+      console.error('Failed to cancel ticket.', err);
+      window.alert(err?.response?.data?.message || 'Failed to cancel ticket.');
     } finally {
       setModalLoading(false);
     }
   };
 
   const handleViewTicket = async (t) => {
-    const isMock = !!t.isMock;
-    if (isMock) {
-      setSelectedTicket({
-        ...t,
-        description: t.description || '',
-        resolved_at: t.resolved_at || null,
-        proofAttachments: t.proofAttachments || [],
-        proofFiles: t.proofFiles || [],
-        can_discard: t.status === 'Open' && !t.assigned_to,
-      });
-      return;
-    }
-
     setLoadingText('Loading ticket details...');
     setModalLoading(true);
     try {
@@ -495,40 +465,6 @@ export default function EmployeeMyTickets({ roleContext }) {
   };
 
   const handleResolveTicket = async (ticketId) => {
-    const isMock = selectedTicket ? !!selectedTicket.isMock : false;
-    if (isMock) {
-      const stored = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
-      const updatedList = stored.map(t => {
-        if (t.id === ticketId || t.ticket_ID === ticketId) {
-          const timestamp = new Date().toISOString();
-          const timeline = t.timeline || [
-            { id: 'creation', type: 'system', text: 'Ticket created.', timestamp: t.date_created }
-          ];
-          return {
-            ...t,
-            status: 'Resolved',
-            resolved_at: timestamp,
-            last_updated: timestamp,
-            timeline: [
-              ...timeline,
-              {
-                id: `status-resolved-${Date.now()}`,
-                type: 'status',
-                text: 'Ticket resolved by creator.',
-                timestamp,
-              }
-            ]
-          };
-        }
-        return t;
-      });
-      // State updated directly
-      setTickets(updatedList);
-      setSelectedTicket(null);
-      window.alert('Ticket resolved successfully.');
-      return;
-    }
-
     setLoadingText('Resolving ticket...');
     setModalLoading(true);
     try {
@@ -588,6 +524,10 @@ export default function EmployeeMyTickets({ roleContext }) {
     }
   };
 
+  // Spec 0051 (AC-6): a manager of any department that accepts routed tickets gets a Department queue.
+  const departmentQueue = useDepartmentQueue();
+  const [myTicketsView, setMyTicketsView] = useState('all');
+
   return (
     <div className="flex flex-col gap-6 font-sans text-dark-slate">
       <PageHeader
@@ -595,10 +535,7 @@ export default function EmployeeMyTickets({ roleContext }) {
         subtitle="Track and manage your submitted support tickets."
         actions={
           <Button
-            onClick={() => {
-              setEditingDraft(null);
-              setIsModalOpen(true);
-            }}
+            onClick={() => setIsModalOpen(true)}
             icon={<Plus className="h-4 w-4" />}
           >
             Create Ticket
@@ -609,46 +546,60 @@ export default function EmployeeMyTickets({ roleContext }) {
       <div className="flex border-b border-gray-200 gap-2">
         <button
           type="button"
-          onClick={() => {
-            setActiveTab('tickets');
-            setSearchParams({});
-          }}
+          onClick={() => { setMyTicketsView('all'); setActiveTab('tickets'); setSearchParams({}); }}
           className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
-            activeTab === 'tickets'
-              ? 'border-brand-primary text-brand-primary'
-              : 'border-transparent text-muted-slate hover:text-dark-slate'
+            (myTicketsView === 'department' && departmentQueue.available) || activeTab === 'drafts' ? 'border-transparent text-muted-slate hover:text-dark-slate' : 'border-brand-primary text-brand-primary'
           }`}
         >
           All Tickets
-          <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-            activeTab === 'tickets' ? 'bg-brand-primary/10 text-brand-primary' : 'bg-page text-muted-slate'
-          }`}>
+          <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-brand-primary/10 text-brand-primary">
             {visibleTickets.length}
           </span>
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('drafts');
-            setSearchParams({ tab: 'drafts' });
-            loadDrafts();
-          }}
-          className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
-            activeTab === 'drafts'
-              ? 'border-brand-primary text-brand-primary'
-              : 'border-transparent text-muted-slate hover:text-dark-slate'
-          }`}
-        >
-          My Drafts
-          <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-            activeTab === 'drafts' ? 'bg-amber-100 text-amber-800' : 'bg-page text-muted-slate'
-          }`}>
-            {drafts.length}
-          </span>
-        </button>
+        {departmentQueue.available && (
+          <button
+            type="button"
+            onClick={() => { setMyTicketsView('department'); setActiveTab('tickets'); }}
+            data-testid="my-tickets-department-queue"
+            className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
+              myTicketsView === 'department' ? 'border-brand-primary text-brand-primary' : 'border-transparent text-muted-slate hover:text-dark-slate'
+            }`}
+          >
+            Department Queue
+            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-brand-primary/10 text-brand-primary">
+              {departmentQueue.tickets.length}
+            </span>
+          </button>
+        )}
+        {draftsSupported && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('drafts');
+              setMyTicketsView('all');
+              setSearchParams({ tab: 'drafts' });
+              loadDrafts();
+            }}
+            className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
+              activeTab === 'drafts'
+                ? 'border-brand-primary text-brand-primary'
+                : 'border-transparent text-muted-slate hover:text-dark-slate'
+            }`}
+          >
+            My Drafts
+            <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+              activeTab === 'drafts' ? 'bg-amber-100 text-amber-800' : 'bg-page text-muted-slate'
+            }`}>
+              {drafts.length}
+            </span>
+          </button>
+        )}
       </div>
 
-      {activeTab !== 'drafts' ? (
+      {myTicketsView === 'department' && departmentQueue.available && <DepartmentQueuePanel queue={departmentQueue} />}
+
+      {(myTicketsView !== 'department' || !departmentQueue.available) && (
+
         <>
           {/* Filter toolbar: Search bar in the same row as dropdown filters */}
           <div className="flex flex-col lg:flex-row items-center gap-2.5 w-full shrink-0">
@@ -761,9 +712,7 @@ export default function EmployeeMyTickets({ roleContext }) {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                          {ticket.status}
-                        </Badge>
+                        <TicketStatusBadge ticket={ticket} />
                         {(() => {
                           const rawSla = ticket.sla_status || ticket.slaStatus || (ticket.sla_breached ? 'Breached' : null);
                           const normalized = rawSla ? String(rawSla).toLowerCase().replace(/[\s_-]+/g, '') : '';
@@ -805,143 +754,19 @@ export default function EmployeeMyTickets({ roleContext }) {
             )}
           </div>
         </>
-      ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-gray-150 shadow-xs">
-            <div>
-              <h2 className="text-sm font-bold text-gray-800">Your Saved Drafts</h2>
-              <p className="text-xs text-gray-500">Finish and submit in-progress tickets at your convenience.</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
-                drafts.length >= 10
-                  ? 'bg-rose-50 text-rose-700 border-rose-200'
-                  : drafts.length >= 7
-                  ? 'bg-amber-50 text-amber-700 border-amber-200'
-                  : 'bg-blue-50 text-[#252578] border-blue-200'
-              }`}>
-                {drafts.length} / 10 Drafts
-              </span>
-            </div>
-          </div>
-
-          {drafts.length >= 10 && (
-            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs font-semibold text-amber-800 flex items-center gap-2.5">
-              <AlertCircle size={16} className="text-amber-600 shrink-0" />
-              <span>You have reached the maximum allowed limit of 10 drafts. Please submit or delete an existing draft to create new ones.</span>
-            </div>
-          )}
-
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-surface shadow-xs">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Draft Title / Summary</TableHead>
-                  <TableHead>Equipment</TableHead>
-                  <TableHead>Category</TableHead>
-                  <TableHead>Last Saved</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {drafts.length === 0 && loadingDrafts && (
-                  <DataTableSkeleton columns={5} rows={3} />
-                )}
-                {drafts.length === 0 && !loadingDrafts && (
-                  <DataTableEmptyState
-                    colSpan={5}
-                    icon={FileText}
-                    title="No saved drafts"
-                    description="When creating a ticket, you can click 'Save as Draft' to continue anytime."
-                    action={
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          setEditingDraft(null);
-                          setIsModalOpen(true);
-                        }}
-                        icon={<Plus className="h-3.5 w-3.5" />}
-                      >
-                        Create New Ticket
-                      </Button>
-                    }
-                  />
-                )}
-                {drafts.map((draft) => (
-                  <TableRow
-                    key={draft.id}
-                    onClick={() => handleEditDraft(draft)}
-                    className="cursor-pointer hover:bg-muted/50 transition-colors"
-                  >
-                    <TableCell className="max-w-[280px]">
-                      <div className="truncate font-semibold text-dark-slate" title={draft.title}>
-                        {draft.title || 'Untitled Draft'}
-                      </div>
-                      {draft.description && (
-                        <div className="text-xs text-muted-slate truncate mt-0.5">
-                          {draft.description}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-muted-slate max-w-[220px] truncate">
-                      {getEquipmentName(draft.machine_ID)}
-                    </TableCell>
-                    <TableCell className="text-muted-slate">
-                      {getCategoryName(draft.problem_category_ID)}
-                    </TableCell>
-                    <TableCell className="text-muted-slate text-xs whitespace-nowrap">
-                      {formatDate(draft.last_saved_at || draft.updated_at)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleEditDraft(draft)}
-                          icon={<Edit3 className="h-3.5 w-3.5" />}
-                        >
-                          Continue
-                        </Button>
-                        <Button
-                          variant="destructive"
-                          size="sm"
-                          onClick={() => handleDeleteDraft(draft)}
-                          icon={<Trash2 className="h-3.5 w-3.5" />}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        </div>
       )}
 
       <TicketModal
-        showDepartmentSelector
+        departmentFromCategory
+        freeTextEquipment
         isOpen={isModalOpen}
-        onClose={() => {
-          setIsModalOpen(false);
-          setEditingDraft(null);
-        }}
+        allowDrafts={false}
+        onClose={() => setIsModalOpen(false)}
         onSubmit={async (payload) => {
           await handleCreateTicket(payload);
-          setEditingDraft(null);
-          setActiveTab('tickets');
           setSearchParams({});
-          loadDrafts();
         }}
         openTicketsCount={openInternalTicketsCount}
-        initialDraft={editingDraft}
-        onDraftSaved={() => {
-          setEditingDraft(null);
-          setActiveTab('drafts');
-          setSearchParams({ tab: 'drafts' });
-          loadDrafts();
-        }}
       />
 
       {/* Ticket Detail Summary Modal */}
@@ -959,10 +784,10 @@ export default function EmployeeMyTickets({ roleContext }) {
         <ConfirmationModal
           isOpen={!!confirmDiscard}
           onClose={() => setConfirmDiscard(null)}
-          title="Discard this ticket?"
-          description={`This will mark ${confirmDiscard.id} as Discarded.`}
-          confirmLabel="Discard"
-          variant="destructive"
+          title="Cancel this ticket?"
+          description={`${confirmDiscard.id} will be cancelled. This cannot be undone.`}
+          confirmLabel="Cancel Ticket"
+          badgeVariant="destructive"
           onConfirm={handleConfirmDiscard}
         />
       )}

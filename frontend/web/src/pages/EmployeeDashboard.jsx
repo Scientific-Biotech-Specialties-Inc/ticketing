@@ -40,11 +40,13 @@ import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import { DashboardHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton } from '@/components/ui/data-table';
 import { Button } from '@/components/ui/button';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { cn } from '@/lib/utils';
+import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
 
 export default function EmployeeDashboard() {
   const { user } = useAuth();
@@ -121,19 +123,14 @@ export default function EmployeeDashboard() {
     setRequestorError(null);
     try {
       const apiTickets = await getInternalTickets();
-      if (apiTickets && apiTickets.length > 0) {
-        const mapped = apiTickets.map((t) => ({
-          ...t,
-          date_created: t.date || t.created_at,
-          last_updated: t.lastUpdate || t.updated_at || t.last_updated,
-          is_internal: true,
-          ticket_type: 'Internal',
-        }));
-        setMyRequests(mapped);
-      } else {
-        const stored = JSON.parse(localStorage.getItem('employee_created_tickets') || '[]');
-        setMyRequests(stored);
-      }
+      const mapped = (apiTickets || []).map((t) => ({
+        ...t,
+        date_created: t.date || t.created_at,
+        last_updated: t.lastUpdate || t.updated_at || t.last_updated,
+        is_internal: true,
+        ticket_type: 'Internal',
+      }));
+      setMyRequests(mapped);
     } catch {
       setRequestorError('Unable to load your submitted internal tickets.');
     } finally {
@@ -254,15 +251,15 @@ export default function EmployeeDashboard() {
     });
   }, [assignedTickets, search, statusFilter, priorityFilter]);
 
-  // Attention-needed items for Assigned section (spec 0038 AC-20): SLA problems only.
-  // Not yet accepted or Escalated tickets without an SLA risk are not listed.
+  // Attention-needed items for Assigned section
   const assignedAttentionItems = useMemo(() => {
     return assignedTickets.filter((t) => {
       const risk = evaluateSlaRisk(t);
-      const hasSlaProblem = risk === 'breached' || risk === 'at_risk';
-      return hasSlaProblem && !['Resolved', 'Closed', 'Discarded', 'Discarded by Customer'].includes(t.status);
+      const needsAccept = !isTicketAccepted(t);
+      const isUrgent = risk === 'breached' || risk === 'at_risk' || needsAccept || t.status === 'Escalated';
+      return isUrgent && !['Resolved', 'Closed', 'Discarded', 'Discarded by Customer'].includes(t.status);
     }).slice(0, 4);
-  }, [assignedTickets, evaluateSlaRisk]);
+  }, [assignedTickets, evaluateSlaRisk, isTicketAccepted]);
 
   // Attention-needed items for Requestor section
   const requestorAttentionItems = useMemo(() => {
@@ -316,7 +313,7 @@ export default function EmployeeDashboard() {
     try {
       await acceptTicket({ ticketId: numericId });
       setIsAccepting(false);
-      setPendingTicket(null);
+      setPendingTicket((prev) => (prev ? { ...prev, accepted: true, status: 'In Progress' } : null));
       setAssignedTickets((prev) =>
         prev.map((t) => (t.id === id || t.ticket_ID === numericId ? { ...t, accepted: true, status: 'In Progress' } : t))
       );
@@ -329,6 +326,7 @@ export default function EmployeeDashboard() {
         err?.response?.data?.message || 'Could not accept this assignment. It may have been reassigned or updated. Please refresh and try again.',
         'Accept failed'
       );
+      throw err;
     }
   }, [loadAssigned, toast, pendingTicket, assignedTickets]);
 
@@ -673,12 +671,10 @@ export default function EmployeeDashboard() {
                               {t.customer || 'Hospital Facility'}
                             </TableCell>
                             <TableCell>
-                              <Badge variant={getStatusBadgeVariant(t.status)}>{t.status}</Badge>
+                              <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>{holdRequestDisplayStatus(t)}</Badge>
                             </TableCell>
                             <TableCell>
-                              <Badge variant={t.priority === 'Critical' ? 'destructive' : t.priority === 'High' ? 'warning' : 'secondary'}>
-                                {t.priority}
-                              </Badge>
+                              <PriorityBadge priority={t.priority} color={t.priority_color} />
                             </TableCell>
                           </TableRow>
                         ))
@@ -773,7 +769,7 @@ export default function EmployeeDashboard() {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="font-bold text-xs text-primary">{t.id}</span>
-                            <Badge variant={getStatusBadgeVariant(t.status)}>{t.status}</Badge>
+                            <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>{holdRequestDisplayStatus(t)}</Badge>
                           </div>
                           <p className="text-xs font-medium text-foreground truncate mt-1">{t.title}</p>
                           <p className="text-[11px] text-muted-foreground">
@@ -850,7 +846,7 @@ export default function EmployeeDashboard() {
                               {t.equipment || 'General System'}
                             </TableCell>
                             <TableCell>
-                              <Badge variant={getStatusBadgeVariant(t.status)}>{t.status}</Badge>
+                              <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>{holdRequestDisplayStatus(t)}</Badge>
                             </TableCell>
                           </TableRow>
                         ))
@@ -870,9 +866,32 @@ export default function EmployeeDashboard() {
           ticket={pendingTicket}
           onClose={() => setPendingTicket(null)}
           onAccept={handleAcceptAssignment}
-          onRequestReassign={(t) => {
-            setPendingTicket(null);
-            setReassignTicket(t);
+          onRequestReassign={(t, reason) => {
+            setPendingTicket((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    reassignmentRequested: true,
+                    reassignmentStatus: 'Pending',
+                    reassignmentReason: reason,
+                    status: 'Pending Reassignment',
+                  }
+                : null
+            );
+            setAssignedTickets((prev) =>
+              prev.map((item) =>
+                item.id === t.id || item.ticket_ID === t.ticket_ID
+                  ? {
+                      ...item,
+                      reassignmentRequested: true,
+                      reassignmentStatus: 'Pending',
+                      reassignmentReason: reason,
+                      status: 'Pending Reassignment',
+                    }
+                  : item
+              )
+            );
+            loadAssigned({ forceRefresh: true });
           }}
           isAccepting={isAccepting}
         />

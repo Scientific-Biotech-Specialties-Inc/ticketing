@@ -7,6 +7,7 @@ use App\Services\BranchPriorityService;
 use App\Services\TicketConfigurationService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Ticketing\Reporting\SlaMetrics;
 
 class SLAService
 {
@@ -27,7 +28,10 @@ class SLAService
     }
 
     /** The four columns that record where a ticket's SLA came from (spec 0037). */
-    public const SLA_SOURCE_COLUMNS = ['branch_sla_policy_id', 'branch_priority_override_id', 'sla_rule_id', 'sla_ID'];
+    public const SLA_SOURCE_COLUMNS = SlaMetrics::SLA_SOURCE_COLUMNS;
+
+    /** The SLA checker's alert bookkeeping columns, kept in ticket_sla_alerts (spec 0049). */
+    private const SLA_ALERT_COLUMNS = ['sla_risk_notified_at', 'sla_breach_notified_at', 'last_sla_breach_alert_at'];
 
     /**
      * Source column values for a resolveSlaPolicy() result: the resolved source is set
@@ -138,7 +142,8 @@ class SLAService
                     ->first();
 
                 if ($branchCategorySla) {
-                    $responseTimeLimit = (int) ($branchCategorySla->response_time_limit ?: 30);
+                    $priorityDefaults = $this->resolvePriorityDefaultSla($priority);
+                    $responseTimeLimit = (int) ($branchCategorySla->response_time_limit ?: ($priorityDefaults['response_time_limit'] ?? 30));
                     $resolutionTimeLimit = (int) $branchCategorySla->resolution_time_limit;
 
                     return [
@@ -212,6 +217,14 @@ class SLAService
         $responseTimeLimit = $slaRecord ? ($slaRecord->response_time_minutes ?? 1440) : 1440;
         $resolutionTimeLimit = $slaRecord ? ($slaRecord->resolution_time_minutes ?? 2880) : 2880;
 
+        if ($slaRecord && ($policy === 'dynamic' || empty($policy))) {
+            $priorityDefaults = $this->resolvePriorityDefaultSla($priority);
+            if ($priorityDefaults !== null) {
+                $responseTimeLimit = $priorityDefaults['response_time_limit'];
+                $resolutionTimeLimit = $priorityDefaults['resolution_time_limit'];
+            }
+        }
+
         return [
             'sla_rule_id' => null,
             'sla_ID' => $slaId,
@@ -221,6 +234,45 @@ class SLAService
             'resolution_time_limit' => (int) $resolutionTimeLimit,
             'is_fallback' => true,
             'is_branch_override' => false,
+        ];
+    }
+
+    /**
+     * Resolve system-wide Priority SLA limits from ticket_priorities when configured.
+     *
+     * @return array{response_time_limit: int, resolution_time_limit: int}|null
+     */
+    private function resolvePriorityDefaultSla(string $priority): ?array
+    {
+        $trimmed = strtolower(trim($priority));
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (
+            !\Illuminate\Support\Facades\Schema::hasColumn('ticket_priorities', 'response_time_limit')
+            || !\Illuminate\Support\Facades\Schema::hasColumn('ticket_priorities', 'resolution_time_limit')
+        ) {
+            return null;
+        }
+
+        $row = DB::table('ticket_priorities')
+            ->whereRaw('LOWER(priority_name) = ?', [$trimmed])
+            ->first(['response_time_limit', 'resolution_time_limit']);
+
+        if (!$row) {
+            return null;
+        }
+
+        $resp = (int) ($row->response_time_limit ?? 0);
+        $res = (int) ($row->resolution_time_limit ?? 0);
+        if ($resp <= 0 || $res <= 0) {
+            return null;
+        }
+
+        return [
+            'response_time_limit' => $resp,
+            'resolution_time_limit' => $res,
         ];
     }
 
@@ -303,6 +355,48 @@ class SLAService
     }
 
     /**
+     * Business minutes from $from to $to: the inverse of addBusinessHours(), so
+     * addBusinessHours($from, businessMinutesBetween($from, $to)) lands on $to whenever $to is
+     * inside business time, DST days included. Counted in the business timezone; time outside
+     * working hours counts as zero. With business hours disabled it is elapsed minutes.
+     */
+    public function businessMinutesBetween(Carbon $from, Carbon $to, array $config = []): int
+    {
+        if ($to->lte($from)) {
+            return 0;
+        }
+
+        $hours = $this->normalizeBusinessHours(!empty($config) ? $config : TicketConfigurationService::getBusinessHoursConfig());
+        if (!$hours['enabled']) {
+            return intdiv($to->getTimestamp() - $from->getTimestamp(), 60);
+        }
+
+        $end = $to->copy()->setTimezone($hours['timezone']);
+        $current = $this->advanceToNextBusinessWindow($from->copy()->setTimezone($hours['timezone']), $hours);
+        $total = 0;
+
+        // Bounded: one pass per business day, far beyond any step up window or hold. Mirrors
+        // addBusinessHours(): a whole day counts elapsed time to its end, and the last partial day
+        // counts wall clock minutes (as addMinutes() lands there), so the two stay exact inverses.
+        for ($i = 0; $i < 5000 && $current->lt($end); $i++) {
+            $endOfDay = $current->copy()->setTime($hours['endHour'], $hours['endMinute'], 0);
+            if ($end->lt($endOfDay)) {
+                $wall = fn (Carbon $at) => Carbon::parse($at->format('Y-m-d H:i:s'), 'UTC')->getTimestamp();
+                $total += intdiv(max(0, $wall($end) - $wall($current)), 60);
+                break;
+            }
+            $total += intdiv(max(0, $endOfDay->getTimestamp() - $current->getTimestamp()), 60);
+
+            $current = $this->advanceToNextBusinessWindow(
+                $current->copy()->addDay()->setTime($hours['startHour'], $hours['startMinute'], 0),
+                $hours
+            );
+        }
+
+        return $total;
+    }
+
+    /**
      * Advance a timestamp (already in the business timezone) to the next working moment.
      */
     protected function advanceToNextBusinessWindow(Carbon $time, ?array $hours = null): Carbon
@@ -310,12 +404,16 @@ class SLAService
         $hours = $hours ?? $this->normalizeBusinessHours(TicketConfigurationService::getBusinessHoursConfig());
         $current = $time->copy();
 
-        // Bounded loop: skipping at most two weeks guarantees termination.
-        for ($i = 0; $i < 15; $i++) {
+        // Bounded loop: skips weekends, holidays, and after-hours safely.
+        for ($i = 0; $i < 60; $i++) {
             $startOfDay = $current->copy()->setTime($hours['startHour'], $hours['startMinute'], 0);
             $endOfDay = $current->copy()->setTime($hours['endHour'], $hours['endMinute'], 0);
 
-            if (!in_array($current->dayOfWeekIso, $hours['workingDays'], true) || $current->gte($endOfDay)) {
+            if (
+                !in_array($current->dayOfWeekIso, $hours['workingDays'], true)
+                || $this->isHoliday($current, $hours)
+                || $current->gte($endOfDay)
+            ) {
                 $current = $current->addDay()->setTime($hours['startHour'], $hours['startMinute'], 0);
                 continue;
             }
@@ -324,6 +422,19 @@ class SLAService
         }
 
         return $current;
+    }
+
+    /**
+     * Whether a date (already in the business timezone) falls on an enabled holiday.
+     */
+    protected function isHoliday(Carbon $time, array $hours): bool
+    {
+        if (empty($hours['exactHolidays']) && empty($hours['recurringHolidays'])) {
+            return false;
+        }
+
+        return isset($hours['exactHolidays'][$time->format('Y-m-d')])
+            || isset($hours['recurringHolidays'][$time->format('m-d')]);
     }
 
     /**
@@ -338,7 +449,7 @@ class SLAService
 
         $timezone = (string) ($config['timezone'] ?? $defaults['timezone']);
         if (!in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
-            $timezone = 'UTC';
+            $timezone = $defaults['timezone'];
         }
 
         [$startHour, $startMinute] = array_map('intval', explode(':', (string) ($config['startTime'] ?? $defaults['startTime'])) + [0, 0]);
@@ -352,6 +463,30 @@ class SLAService
             fn ($d) => $d >= 1 && $d <= 7
         ));
 
+        $exactHolidays = [];
+        $recurringHolidays = [];
+        foreach ((array) ($config['holidays'] ?? $defaults['holidays'] ?? []) as $holiday) {
+            if (is_string($holiday) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $holiday)) {
+                $exactHolidays[$holiday] = true;
+                continue;
+            }
+            if (!is_array($holiday)) {
+                continue;
+            }
+            if (array_key_exists('enabled', $holiday) && !$holiday['enabled']) {
+                continue;
+            }
+            $date = trim((string) ($holiday['date'] ?? ''));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+                continue;
+            }
+            if (!empty($holiday['recurring'])) {
+                $recurringHolidays[substr($date, 5, 5)] = true;
+            } else {
+                $exactHolidays[$date] = true;
+            }
+        }
+
         return [
             'enabled' => $enabled,
             'timezone' => $timezone,
@@ -360,6 +495,8 @@ class SLAService
             'endHour' => $endHour,
             'endMinute' => $endMinute,
             'workingDays' => $days ?: [1, 2, 3, 4, 5],
+            'exactHolidays' => $exactHolidays,
+            'recurringHolidays' => $recurringHolidays,
         ];
     }
 
@@ -788,7 +925,7 @@ class SLAService
     }
 
     /** Minutes before resolution_due_at when an open ticket counts as At Risk (AC-13 step 6). */
-    public const AT_RISK_MINUTES = 240;
+    public const AT_RISK_MINUTES = SlaMetrics::AT_RISK_MINUTES;
 
     /**
      * Compute comprehensive SLA metrics (status, due date, minutes remaining) for ticket monitoring.
@@ -807,74 +944,7 @@ class SLAService
      */
     public function computeTicketSlaMetrics($ticket): array
     {
-        $result = fn (string $status, $dueAt = null, $remaining = null, array $flags = []) => array_merge([
-            'status' => $status,
-            'due_at' => $dueAt ? $dueAt->toIso8601String() : null,
-            'time_remaining_minutes' => $remaining,
-            'is_breached' => false,
-            'is_at_risk' => false,
-            'is_paused' => false,
-        ], $flags);
-
-        if (!$ticket) {
-            return $result('On Track');
-        }
-
-        $now = now();
-        $statusName = strtolower(trim((string) ($ticket->status_name ?? $ticket->status ?? '')));
-        $isClosedOrResolved = in_array($statusName, ['closed', 'resolved'], true);
-        $isOnHold = in_array($statusName, ['on hold', 'on-hold', 'paused'], true) || ((int) ($ticket->ticket_status_ID ?? 0) === 11);
-
-        $resDueAtRaw = $ticket->resolution_due_at ?? null;
-        $resDueAt = $resDueAtRaw ? Carbon::parse($resDueAtRaw) : null;
-        $resolvedAtRaw = ($ticket->resolved_at ?? null) ?: ($ticket->closed_at ?? null);
-        $resolvedAt = $resolvedAtRaw ? Carbon::parse($resolvedAtRaw) : null;
-
-        // 1. SLA assignment failed at creation; tickets:backfill-sla repairs it.
-        if (($ticket->sla_status ?? null) === 'SLA Unavailable') {
-            return $result('SLA Unavailable', null, null, ['is_unavailable' => true]);
-        }
-
-        // 2. No SLA source and no due date.
-        $hasSource = false;
-        foreach (self::SLA_SOURCE_COLUMNS as $column) {
-            if (!empty($ticket->{$column} ?? null)) {
-                $hasSource = true;
-                break;
-            }
-        }
-        if (!$hasSource && !$resDueAt) {
-            return $result('No SLA Configured', null, null, ['is_unavailable' => true]);
-        }
-
-        // 3. On Hold: the clock is paused.
-        if ($isOnHold) {
-            return $result('Paused', $resDueAt, $resDueAt ? max(0, $now->diffInMinutes($resDueAt, false)) : null, ['is_paused' => true]);
-        }
-
-        // 4. Closed or Resolved.
-        if ($isClosedOrResolved) {
-            $isBreached = $resDueAt !== null && ($resolvedAt ?: $now)->gt($resDueAt);
-            return $result($isBreached ? 'Breached' : 'Compliant', $resDueAt, 0, ['is_breached' => $isBreached]);
-        }
-
-        if (!$resDueAt) {
-            return $result('On Track');
-        }
-
-        // 5. Breached.
-        if ($now->gt($resDueAt)) {
-            return $result('Breached', $resDueAt, 0, ['is_breached' => true]);
-        }
-
-        // 6. At Risk.
-        $remaining = (int) $now->diffInMinutes($resDueAt, false);
-        if ($resDueAt->lte($now->copy()->addMinutes(self::AT_RISK_MINUTES))) {
-            return $result('At Risk', $resDueAt, $remaining, ['is_at_risk' => true]);
-        }
-
-        // 7. On Track.
-        return $result('On Track', $resDueAt, $remaining);
+        return SlaMetrics::compute($ticket);
     }
 
     /**
@@ -899,7 +969,7 @@ class SLAService
         $sql = "(CASE"
             . " WHEN {$t}.sla_status = 'SLA Unavailable' THEN 'unavailable'"
             . " WHEN ({$noSource}) AND {$due} IS NULL THEN 'no_sla'"
-            . " WHEN {$status} IN ('on hold', 'on-hold', 'paused') OR {$t}.ticket_status_ID = 11 THEN 'paused'"
+            . " WHEN {$status} IN ('on hold', 'on-hold', 'paused') OR {$t}.ticket_status_ID = 11 OR {$t}.sla_paused_by_maintenance = 1 THEN 'paused'"
             . " WHEN {$status} IN ('closed', 'resolved') THEN"
             . "   (CASE WHEN {$due} IS NOT NULL AND COALESCE({$t}.resolved_at, {$t}.closed_at, ?) > {$due} THEN 'breached' ELSE 'compliant' END)"
             . " WHEN {$due} IS NULL THEN 'on_track'"
@@ -961,7 +1031,17 @@ class SLAService
                 $q->whereNull('ts.status_name')
                   ->orWhereNotIn(DB::raw('LOWER(ts.status_name)'), ['closed', 'resolved', 'discarded', 'cancelled']);
             })
-            ->select('t.*', 'ts.status_name', 'c.client_name')
+            ->leftJoin('ticket_sla_alerts as a', 'a.ticket_id', '=', 't.ticket_ID')
+            ->select(
+                't.*',
+                'ts.status_name',
+                'c.client_name',
+                // Alert bookkeeping lives only in ticket_sla_alerts (spec 0049, release 2). Aliased so it can
+                // never clash with a same named column on tickets; assigned back under the original names below.
+                'a.sla_risk_notified_at as alert_sla_risk_notified_at',
+                'a.sla_breach_notified_at as alert_sla_breach_notified_at',
+                'a.last_sla_breach_alert_at as alert_last_sla_breach_alert_at'
+            )
             ->get();
 
         $breachNotifiedCount = 0;
@@ -972,6 +1052,9 @@ class SLAService
         foreach ($activeTickets as $ticket) {
             $evaluatedCount++;
             $ticketId = (int) $ticket->ticket_ID;
+            $ticket->sla_risk_notified_at = $ticket->alert_sla_risk_notified_at;
+            $ticket->sla_breach_notified_at = $ticket->alert_sla_breach_notified_at;
+            $ticket->last_sla_breach_alert_at = $ticket->alert_last_sla_breach_alert_at;
             $metrics = $this->computeTicketSlaMetrics($ticket);
             $status = $metrics['status'];
 
@@ -985,12 +1068,16 @@ class SLAService
 
                 if ($shouldAlert) {
                     $this->dispatchSlaBreachAlert($ticket, $metrics, $notificationService);
-                    DB::table('tickets')->where('ticket_ID', $ticketId)->update([
-                        'sla_status' => 'Breached',
-                        'sla_breach_notified_at' => $ticket->sla_breach_notified_at ?: $now,
-                        'last_sla_breach_alert_at' => $now,
-                        'updated_at' => $now,
-                    ]);
+                    DB::transaction(function () use ($ticketId, $ticket, $now) {
+                        DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                            'sla_status' => 'Breached',
+                            'updated_at' => $now,
+                        ]);
+                        // The first breach time is "existing value, else now": filled only when the row has none.
+                        $this->upsertSlaAlert($ticketId, $ticket, ['last_sla_breach_alert_at' => $now], $now, [
+                            'sla_breach_notified_at' => $ticket->sla_breach_notified_at ?: $now,
+                        ]);
+                    });
                     $breachNotifiedCount++;
                 } elseif (($ticket->sla_status ?? '') !== 'Breached') {
                     DB::table('tickets')->where('ticket_ID', $ticketId)->update([
@@ -1005,11 +1092,13 @@ class SLAService
             if ($status === 'At Risk') {
                 if (empty($ticket->sla_risk_notified_at)) {
                     $this->dispatchSlaRiskAlert($ticket, $metrics, $notificationService);
-                    DB::table('tickets')->where('ticket_ID', $ticketId)->update([
-                        'sla_status' => 'At Risk',
-                        'sla_risk_notified_at' => $now,
-                        'updated_at' => $now,
-                    ]);
+                    DB::transaction(function () use ($ticketId, $ticket, $now) {
+                        DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                            'sla_status' => 'At Risk',
+                            'updated_at' => $now,
+                        ]);
+                        $this->upsertSlaAlert($ticketId, $ticket, ['sla_risk_notified_at' => $now], $now);
+                    });
                     $riskNotifiedCount++;
                 } elseif (($ticket->sla_status ?? '') !== 'At Risk') {
                     DB::table('tickets')->where('ticket_ID', $ticketId)->update([
@@ -1034,6 +1123,41 @@ class SLAService
             'breach_notifications_sent' => $breachNotifiedCount,
             'risk_notifications_sent' => $riskNotifiedCount,
         ];
+    }
+
+    /**
+     * Record SLA alert bookkeeping in ticket_sla_alerts (one row per ticket, keyed by ticket_id).
+     *
+     * $set columns are written as given. Every other alert column is carried over (spec 0049, AC-10):
+     * a new row takes the value the checker loaded for the ticket (or the $fill override), and an existing row
+     * keeps its own value when it has one, else takes that same value ("fill if empty"). So a write never clears
+     * another run's timestamp. Since release 2 the loaded value is the row's own value, so for an existing row
+     * the carry over is a no op; it is kept as a guard against overlapping checker runs.
+     */
+    private function upsertSlaAlert(int $ticketId, object $ticket, array $set, $now, array $fill = []): void
+    {
+        $useAlias = (bool) DB::connection()->getConfig('use_upsert_alias');
+        $row = ['ticket_id' => $ticketId];
+        $update = [];
+
+        foreach (self::SLA_ALERT_COLUMNS as $column) {
+            if (array_key_exists($column, $set)) {
+                $row[$column] = $set[$column];
+                $update[] = $column;
+                continue;
+            }
+
+            $row[$column] = array_key_exists($column, $fill) ? $fill[$column] : ($ticket->{$column} ?? null);
+            // The incoming (inserted) value is the carried value, referenced the same way Laravel's MySQL grammar does.
+            $incoming = $useAlias ? "`laravel_upsert_alias`.`{$column}`" : "VALUES(`{$column}`)";
+            $update[$column] = DB::raw("COALESCE(`ticket_sla_alerts`.`{$column}`, {$incoming})");
+        }
+
+        $row['created_at'] = $now;
+        $row['updated_at'] = $now;
+        $update[] = 'updated_at';
+
+        DB::table('ticket_sla_alerts')->upsert([$row], ['ticket_id'], $update);
     }
 
     /**
@@ -1182,6 +1306,22 @@ class SLAService
                         'overdue_duration' => $overdueDuration,
                     ]
                 );
+            }
+        }
+
+        // The first breach alert escalates the ticket to these managers: record them so they see it as
+        // escalated to them (queue, conversation access) and CS sees who it went to. Re-alerts do not.
+        if (empty($ticket->sla_breach_notified_at)) {
+            try {
+                app(EscalationParticipants::class)->record(
+                    $ticketId,
+                    collect($managers)->filter()->map(fn ($m) => (int) $m->emp_id)->all(),
+                    (int) (DB::table('employees')->value('emp_id') ?? 1),
+                    'system',
+                    "SLA breached ({$overdueDuration}): escalated automatically."
+                );
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning("Failed to record SLA breach escalation for ticket #{$ticketId}: {$e->getMessage()}");
             }
         }
 
@@ -1421,6 +1561,14 @@ class SLAService
      */
     public function resolveDepartmentManagersForTicket($ticket): array
     {
+        // Escalation follows the people working the ticket: the manager of each assignee's
+        // department (an IT assignee and a Service assignee reach both managers). The category
+        // based lookup below only runs when the ticket has no assignee to follow.
+        $assigneeManagers = $this->resolveAssigneeDepartmentManagers($ticket);
+        if (!empty($assigneeManagers)) {
+            return $assigneeManagers;
+        }
+
         $categoryName = '';
         if (!empty($ticket->problem_category_ID)) {
             $categoryName = (string) (DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '');
@@ -1442,8 +1590,11 @@ class SLAService
 
         $managers = collect();
 
+        // Without an assignee to follow, only managers in the ticket's own branch are alerted.
+        $branchId = $this->ticketBranchId($ticket);
+
         if (!empty($targetDept)) {
-            $directManagers = DB::table('employees')
+            $directManagers = $this->whereEmployeeBranch(DB::table('employees'), $branchId)
                 ->whereRaw('LOWER(department) = ?', [strtolower(trim($targetDept))])
                 ->where(function ($q) use ($hasPosLevel) {
                     if ($hasPosLevel) {
@@ -1492,7 +1643,7 @@ class SLAService
             }
         }
 
-        $query = DB::table('employees')
+        $query = $this->whereEmployeeBranch(DB::table('employees'), $branchId)
             ->where(function ($q) use ($hasPosLevel) {
                 if ($hasPosLevel) {
                     $q->whereRaw('LOWER(COALESCE(position_level, "")) = ?', ['manager'])
@@ -1544,7 +1695,7 @@ class SLAService
                 $val = $res->json('value') ?? $res->json();
                 if (!empty($val[$deptType]['id'])) {
                     $cfgManager = DB::table('employees')->where('emp_id', $val[$deptType]['id'])->first();
-                    if ($cfgManager) {
+                    if ($cfgManager && $this->employeeBranchId($cfgManager) === $branchId) {
                         $managers->push($cfgManager);
                     }
                 }
@@ -1558,12 +1709,183 @@ class SLAService
                 default => 1028,
             };
             $defManager = DB::table('employees')->where('emp_id', $defaultMgrId)->first();
-            if ($defManager) {
+            if ($defManager && $this->employeeBranchId($defManager) === $branchId) {
                 $managers->push($defManager);
             }
         }
 
         return $managers->unique('emp_id')->values()->all();
+    }
+
+    /**
+     * One manager per department among the ticket's active assignees.
+     *
+     * A superadmin configured manager (configuration-service `department_managers`) wins for the
+     * departments it covers; otherwise the department's highest ranked active manager is used.
+     * Assignees themselves are never returned as their own escalation manager.
+     *
+     * @param  int|null  $branchId  look for managers in this branch instead of each assignee's own
+     *                              branch (the escalation chain passes the ticket's branch)
+     * @return array<int, object> employee rows, unique by emp_id
+     */
+    public function resolveAssigneeDepartmentManagers($ticket, ?int $branchId = null): array
+    {
+        $ticketId = (int) ($ticket->ticket_ID ?? 0);
+
+        $assigneeIds = $ticketId > 0
+            ? DB::table('ticket_assignments')
+                ->where('ticket_ID', $ticketId)
+                ->whereNull('completed_at')
+                ->pluck('employee_ID')
+                ->map(fn ($id) => (int) $id)
+                ->all()
+            : [];
+        if (!empty($ticket->assigned_to)) {
+            $assigneeIds[] = (int) $ticket->assigned_to;
+        }
+        return $this->resolveManagersForEmployees($assigneeIds, $branchId);
+    }
+
+    /**
+     * One manager set per department among the given employees, each in that employee's own branch.
+     * Same rules as resolveAssigneeDepartmentManagers; used to preview escalation recipients for
+     * employees CS is about to assign.
+     *
+     * @param  int[]  $assigneeIds
+     * @param  int|null  $branchId  look for managers in this branch instead of each employee's own
+     *                              branch, so a ticket's escalation stays inside the ticket's branch
+     * @return array<int, object> employee rows, unique by emp_id
+     */
+    public function resolveManagersForEmployees(array $assigneeIds, ?int $branchId = null): array
+    {
+        $assigneeIds = array_values(array_unique(array_filter(array_map('intval', $assigneeIds))));
+        if (empty($assigneeIds)) {
+            return [];
+        }
+
+        // One (department, branch) pair per assignee: an escalation only reaches the manager of the
+        // assignee's department in the assignee's own branch, never a manager in another branch.
+        $departmentBranches = DB::table('employees')
+            ->whereIn('emp_id', $assigneeIds)
+            ->get(['department', 'branch_id'])
+            ->map(fn ($e) => ['department' => trim((string) $e->department), 'branch_id' => $branchId ?? $this->employeeBranchId($e)])
+            ->filter(fn ($p) => $p['department'] !== '')
+            ->unique(fn ($p) => strtolower($p['department']) . '|' . $p['branch_id'])
+            ->values()
+            ->all();
+        if (empty($departmentBranches)) {
+            return [];
+        }
+
+        $configured = [];
+        try {
+            $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
+            $res = \Illuminate\Support\Facades\Http::timeout(2)->get("{$configUrl}/api/ticket-configurations/department_managers");
+            if ($res->successful()) {
+                $configured = (array) ($res->json('value') ?? $res->json() ?? []);
+            }
+        } catch (\Throwable $e) {
+            // The directory lookup below still finds a manager.
+        }
+
+        $managers = [];
+        foreach ($departmentBranches as $pair) {
+            $department = $pair['department'];
+            $branchId = $pair['branch_id'];
+            $deptLower = strtolower($department);
+            $configKey = match (true) {
+                in_array($deptLower, ['it', 'it support'], true) => 'it',
+                in_array($deptLower, ['customer service', 'cs'], true) => 'cs',
+                $deptLower === 'service' => 'service',
+                default => null,
+            };
+
+            // The configured department manager, when that employee actually exists and works in
+            // the assignee's branch.
+            // Managers on approved leave today are left out at every step, so no fallback adds them back.
+            $leave = app(ActiveLeaveLookup::class);
+
+            if ($configKey && !empty($configured[$configKey]['id'])) {
+                $configuredManager = DB::table('employees')->where('emp_id', (int) $configured[$configKey]['id'])->first();
+                if ($configuredManager
+                    && !in_array((int) $configuredManager->emp_id, $assigneeIds, true)
+                    && $this->employeeBranchId($configuredManager) === $branchId
+                    && $leave->onLeaveIds([(int) $configuredManager->emp_id]) === []) {
+                    $managers[(int) $configuredManager->emp_id] = $configuredManager;
+                }
+            }
+
+            // Every active manager of the department in that branch is alerted, not only the first
+            // one found: a department can have several managers and each watches its escalations/breaches.
+            $deptManagers = $leave->excludeOnLeave($this->whereEmployeeBranch(DB::table('employees'), $branchId))
+                ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$deptLower])
+                ->where('is_active', 1)
+                ->whereNotIn('emp_id', $assigneeIds)
+                ->whereRaw('LOWER(COALESCE(position_level, "")) = ?', ['manager'])
+                ->orderBy('emp_id')
+                ->get();
+
+            // Older directories mark managers by role name instead of position level.
+            if ($deptManagers->isEmpty()) {
+                $deptManagers = $leave->excludeOnLeave($this->whereEmployeeBranch(DB::table('employees'), $branchId))
+                    ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$deptLower])
+                    ->where('is_active', 1)
+                    ->whereNotIn('emp_id', $assigneeIds)
+                    ->whereRaw('LOWER(COALESCE(role, "")) LIKE ?', ['%manager%'])
+                    ->orderBy('emp_id')
+                    ->get();
+            }
+
+            foreach ($deptManagers as $manager) {
+                $managers[(int) $manager->emp_id] = $manager;
+            }
+        }
+
+        return array_values($managers);
+    }
+
+    /**
+     * An employee's branch id. Employees without one belong to the main branch (id 1), the same
+     * rule the manager dashboard and admin scoping use.
+     */
+    public function employeeBranchId(?object $employee): int
+    {
+        $id = (int) ($employee->branch_id ?? 0);
+        return $id > 0 ? $id : 1;
+    }
+
+    /**
+     * A ticket's branch id. tickets.branch_id may hold an id, slug or code; empty means the main branch.
+     */
+    public function ticketBranchId(?object $ticket): int
+    {
+        $raw = trim((string) ($ticket->branch_id ?? ''));
+        if ($raw === '') {
+            return 1;
+        }
+        if (ctype_digit($raw)) {
+            return (int) $raw > 0 ? (int) $raw : 1;
+        }
+
+        $id = DB::table('branches')
+            ->where('slug', strtolower($raw))
+            ->orWhereRaw('LOWER(code) = ?', [strtolower($raw)])
+            ->value('id');
+
+        return (int) $id > 0 ? (int) $id : 1;
+    }
+
+    /**
+     * Limit an employees query to one branch; the main branch also covers employees with no branch.
+     */
+    protected function whereEmployeeBranch($query, int $branchId)
+    {
+        return $query->where(function ($q) use ($branchId) {
+            $q->where('branch_id', $branchId);
+            if ($branchId === 1) {
+                $q->orWhereNull('branch_id')->orWhere('branch_id', 0);
+            }
+        });
     }
 
     public function resolveDepartmentManagerForTicket($ticket): ?object

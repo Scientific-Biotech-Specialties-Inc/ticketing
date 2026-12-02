@@ -37,7 +37,7 @@ class TicketOwnershipController extends Controller
         }
 
         if ($user instanceof \App\Models\Client) {
-            if ((bool) $ticket->is_internal || (int) $ticket->created_by !== (int) $user->id) {
+            if ((bool) $ticket->is_internal || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return $notFound;
             }
         }
@@ -48,6 +48,9 @@ class TicketOwnershipController extends Controller
             'client_ID' => (bool) $ticket->is_internal ? null : (int) $ticket->created_by,
             'status_name' => $ticket->status_name,
             'is_internal' => (bool) $ticket->is_internal,
+            // A customer caller only gets this far when the ticket belongs to their hospital, so
+            // callers may act on it even when they are not the creator (client_ID).
+            'caller_shares_hospital' => $user instanceof \App\Models\Client,
         ]);
     }
 }

@@ -4,6 +4,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ProvisionController;
+use App\Http\Controllers\InternalCustomerDirectoryController;
+use App\Http\Controllers\InternalHospitalController;
 
 /*
 |--------------------------------------------------------------------------
@@ -18,6 +20,19 @@ use App\Http\Controllers\ProvisionController;
 
 // Internal only: callers must send X-Internal-Secret (spec 0044, AC-8). Never exposed on the customer portal.
 Route::post('/customers/provision', [ProvisionController::class, 'provision'])->middleware('internal.secret');
+
+// Internal only hospital and account lookups for ticket-service. Never routed through the gateway.
+Route::middleware('internal.secret')->prefix('/internal')->group(function () {
+    Route::get('/organizations', [InternalCustomerDirectoryController::class, 'organizations']);
+    Route::get('/customers/lookup', [InternalCustomerDirectoryController::class, 'lookup']);
+    Route::get('/customers/by-ids', [InternalCustomerDirectoryController::class, 'byIds']);
+    Route::get('/customers/{id}/hospital', [InternalHospitalController::class, 'hospital'])->whereNumber('id');
+    Route::patch('/customers/{id}/status', [InternalHospitalController::class, 'status'])->whereNumber('id');
+    Route::post('/organizations/for-clients', [InternalHospitalController::class, 'forClients']);
+    Route::post('/organizations/directory', [InternalHospitalController::class, 'directory']);
+    Route::patch('/organizations/{id}/status', [InternalHospitalController::class, 'organizationStatus'])->whereNumber('id');
+    Route::delete('/organizations/{id}', [InternalHospitalController::class, 'destroyOrganization'])->whereNumber('id');
+});
 
 Route::get('/encryption-key', [AuthController::class, 'getEncryptionKey']);
 Route::post('/login', [AuthController::class, 'login'])->middleware(['throttle:ip_auth', 'decrypt.rsa:password']);
@@ -38,7 +53,7 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::post('/first-login/resend-otp', [AuthController::class, 'resendFirstLoginOtp'])->middleware('throttle:otp_request');
     Route::post('/first-login/verify-otp', [AuthController::class, 'verifyFirstLoginOtp'])->middleware('throttle:otp_request');
     Route::get('/me', [AuthController::class, 'me']);
-    Route::get('/employee-statuses', [AuthController::class, 'employeeStatuses']);
+    Route::get('/employee-statuses', [AuthController::class, 'employeeStatuses'])->middleware('ticketing.employee');
     Route::get('/user', function (Request $request) {
         return $request->user();
     });

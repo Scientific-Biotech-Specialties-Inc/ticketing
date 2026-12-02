@@ -16,6 +16,7 @@ import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
+import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
 
 const CLOSED_STATUSES = ['Closed', 'Resolved', 'Discarded', 'Discarded by Customer'];
 
@@ -35,7 +36,7 @@ const isPendingEvaluationTicket = (ticket) => {
 const getDisplayStatus = (ticket) => (
   ticket.proofRejected
     ? 'Proof Rejected'
-    : ticket.status
+    : holdRequestDisplayStatus(ticket) // Spec 0048
 );
 
 const isInternalTicket = (ticket) => (
@@ -165,7 +166,11 @@ export default function EmployeeMachine() {
   const [priorityFilter, setPriorityFilter] = useState('All Priority');
 
   const [typeFilter, setTypeFilter] = useState('all');
-  const [assignedTab, setAssignedTab] = useState('in_progress'); // 'in_progress' | 'pending_evaluation' | 'all'
+  // Start on the tab a redirect asked for, so the page never flashes the default tab first.
+  const [assignedTab, setAssignedTab] = useState(() => {
+    const requested = location.state?.tab || new URLSearchParams(location.search).get('tab');
+    return ['in_progress', 'pending_evaluation', 'all'].includes(requested) ? requested : 'in_progress';
+  }); // 'in_progress' | 'pending_evaluation' | 'all'
 
   // Compute tab counts
   const inProgressCount = useMemo(() => {
@@ -215,6 +220,14 @@ export default function EmployeeMachine() {
   useEffect(() => {
     loadTickets({ forceRefresh: true });
   }, [loadTickets]);
+
+  // Open the tab requested by navigation (e.g. Pending Evaluation after a proof upload).
+  useEffect(() => {
+    const requested = location.state?.tab || new URLSearchParams(location.search).get('tab');
+    if (['in_progress', 'pending_evaluation', 'all'].includes(requested)) {
+      setAssignedTab(requested);
+    }
+  }, [location.state, location.search]);
 
   useEffect(() => {
     const focusId = location.state?.focusTicketId;
@@ -699,7 +712,14 @@ export default function EmployeeMachine() {
       ) : infoTicket && (
         <TicketInfoModal
           ticket={infoTicket}
-          onClose={() => setInfoTicket(null)}
+          onClose={() => {
+            const isApproved = infoTicket?.reassignmentStatus === 'Approved' ||
+              infoTicket?.notificationData?.type === 'reassignment_approved';
+            setInfoTicket(null);
+            if (isApproved) {
+              navigate('/employee/assigned?tab=incoming', { state: { tab: 'incoming' } });
+            }
+          }}
           onReassignSuccess={(id, reason) => {
             setTickets((prev) =>
               prev.map((t) =>

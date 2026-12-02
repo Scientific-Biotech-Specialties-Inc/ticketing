@@ -11,13 +11,8 @@ export const formatProperTitleCase = (str) => {
     'a', 'an', 'the', 'and', 'but', 'or', 'for', 'nor', 'on', 'at', 'to', 'from', 'by', 'in', 'of', 'with'
   ]);
   const acronyms = new Set([
-    'ai', 'id', 'uv', 'pc', 'ram', 'cpu', 'usb', 'sla', 'xl', 'cs', 'it', 'api', 'db', 'sql'
+    'ai', 'id', 'uv', 'pc', 'ram', 'cpu', 'usb', 'sla', 'xl', 'cs', 'it', 'api', 'db', 'sql', 'lis'
   ]);
-
-  // When the whole title is shouted ("PRINTER NOT WORKING") every word gets recased. Otherwise words the
-  // customer typed with capitals inside (model codes like BC-5390, acronyms like LIS) are kept as typed.
-  const letters = trimmed.replace(/[^a-zA-Z]/g, '');
-  const isShouting = letters.length > 4 && letters === letters.toUpperCase();
 
   const words = trimmed.split(/\s+/);
   return words.map((word, index) => {
@@ -31,9 +26,7 @@ export const formatProperTitleCase = (str) => {
     const lower = cleanWord.toLowerCase();
     let formattedClean = '';
 
-    if (!isShouting && (/\d/.test(cleanWord) || /[A-Z]/.test(cleanWord.slice(1)))) {
-      formattedClean = cleanWord.charAt(0).toUpperCase() + cleanWord.slice(1);
-    } else if (acronyms.has(lower)) {
+    if (acronyms.has(lower)) {
       formattedClean = lower.toUpperCase();
     } else if (index > 0 && index < words.length - 1 && minorWords.has(lower)) {
       formattedClean = lower;
@@ -62,7 +55,7 @@ export const formatProperSentenceCase = (str) => {
   if (!trimmed) return '';
 
   const acronyms = new Set([
-    'ai', 'id', 'uv', 'pc', 'ram', 'cpu', 'usb', 'sla', 'xl', 'cs', 'it', 'api', 'db', 'sql'
+    'ai', 'id', 'uv', 'pc', 'ram', 'cpu', 'usb', 'sla', 'xl', 'cs', 'it', 'api', 'db', 'sql', 'lis'
   ]);
 
   const sentences = trimmed.split(/([.!?]\s+)/);

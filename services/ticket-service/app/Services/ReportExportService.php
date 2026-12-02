@@ -16,6 +16,7 @@ class ReportExportService
 {
     public const REPORT_TYPES = [
         'ticket_volume',
+        'branch_performance',
         'sla_compliance',
         'department_performance',
         'employee_performance',

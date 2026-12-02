@@ -41,6 +41,7 @@ class User extends Authenticatable
         'phone_number',
         'last_synced_at',
         'is_active',
+        'is_ticketing_employee',
     ];
 
     /**

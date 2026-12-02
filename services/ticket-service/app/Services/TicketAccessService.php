@@ -43,7 +43,7 @@ class TicketAccessService
         if ($user instanceof \App\Models\Client) {
             return empty($ticket->is_internal)
                 && !empty($ticket->created_by)
-                && (int) $ticket->created_by === (int) $user->id;
+                && app(HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by);
         }
 
         $empId = (int) ($user->emp_id ?? $user->id ?? 0);

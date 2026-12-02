@@ -37,10 +37,11 @@ class BranchCategoryService
 
     public const STANDARD_PRIORITIES = ['Critical', 'High', 'Medium', 'Low'];
 
-    private const CLOSED_STATUSES = ['closed', 'cancelled', 'discarded', 'resolved'];
-
-    public function __construct(private readonly TicketCacheService $cacheService)
-    {
+    public function __construct(
+        private readonly TicketCacheService $cacheService,
+        private readonly CategoryVisibilityService $visibility,
+        private readonly TicketCategoryRules $categoryRules
+    ) {
     }
 
     /**
@@ -89,14 +90,17 @@ class BranchCategoryService
         $branch = $this->requireBranch($branchId);
         $isSystem = ($branch->slug === 'system');
 
-        // 1. Fetch categories
+        // 1. Fetch categories: a branch sees the ones visible to every branch plus those scoped to it.
+        // The system scope lists only the categories visible to every branch.
         $categoryQuery = DB::table('problem_categories');
         if ($isSystem) {
-            $categoryQuery->whereNull('branch_id');
-        } else {
-            $categoryQuery->where(function ($q) use ($branch) {
-                $q->whereNull('branch_id')->orWhere('branch_id', $branch->slug);
+            $categoryQuery->whereNotExists(function ($sub) {
+                $sub->select(DB::raw(1))
+                    ->from('problem_category_branches as pcb')
+                    ->whereColumn('pcb.problem_category_id', 'problem_categories.problem_category_ID');
             });
+        } else {
+            $this->visibility->scopeVisibleTo($categoryQuery, $branch->slug);
         }
 
         $categories = $categoryQuery->orderByDesc('is_system_default')
@@ -104,23 +108,28 @@ class BranchCategoryService
             ->get();
 
         $categoryIds = $categories->pluck('problem_category_ID')->all();
-        $ticketCounts = $this->categoryTicketCounts($categoryIds, $isSystem ? null : $branch->slug);
+        $ticketCounts = $this->categoryRules->ticketCounts($categoryIds, $isSystem ? null : $branch->slug);
+        $branchIdsMap = $this->visibility->branchIdsFor($categoryIds);
+        $branchNamesMap = $this->visibility->branchNamesFor($categoryIds);
 
-        $categoryList = $categories->map(function ($cat) use ($branch, $ticketCounts) {
+        $categoryList = $categories->map(function ($cat) use ($ticketCounts, $branchIdsMap, $branchNamesMap) {
             $counts = $ticketCounts[$cat->problem_category_ID] ?? ['open' => 0, 'total' => 0];
-            $isBranchSpecific = !empty($cat->branch_id);
+            $branchIds = $branchIdsMap[(int) $cat->problem_category_ID] ?? [];
+            $visibleIn = $branchNamesMap[(int) $cat->problem_category_ID] ?? [];
 
             return [
                 'id' => (int) $cat->problem_category_ID,
                 'key' => "cat-{$cat->problem_category_ID}",
                 'name' => $cat->category_name,
-                'description' => $cat->description,
-                'branchId' => $cat->branch_id,
+                'branchIds' => $branchIds,
+                'visibleIn' => $visibleIn,
+                'visibleInLabel' => $branchIds === [] ? 'All branches' : implode(', ', $visibleIn),
                 'isSystemDefault' => (bool) $cat->is_system_default,
-                'isBranchSpecific' => $isBranchSpecific,
+                'isBranchSpecific' => $branchIds !== [],
                 'isActive' => (bool) $cat->is_active,
                 'openTicketCount' => $counts['open'],
                 'totalTicketCount' => $counts['total'],
+                'ticketCount' => $counts['total'],
                 'inUse' => $counts['open'] > 0,
                 'canDelete' => !$cat->is_system_default && $counts['open'] === 0,
                 'createdAt' => $cat->created_at,
@@ -139,11 +148,16 @@ class BranchCategoryService
                 });
         }
 
+        $priorities = $this->systemPriorities();
         $slaPolicies = [];
         foreach ($categoryList as $cat) {
-            foreach (self::STANDARD_PRIORITIES as $priority) {
+            foreach ($priorities as $prio) {
+                $priority = $prio['name'];
                 $prioKey = strtolower($priority);
-                $sysDefault = self::SYSTEM_DEFAULT_SLAS[$prioKey] ?? self::FALLBACK_SLA;
+                $sysDefault = [
+                    'responseTimeLimit' => $prio['responseTimeLimit'],
+                    'resolutionTimeLimit' => $prio['resolutionTimeLimit'],
+                ];
                 $lookupKey = strtolower(trim($cat['name'])) . ':' . $prioKey;
                 $override = $branchSlas->get($lookupKey);
 
@@ -172,7 +186,7 @@ class BranchCategoryService
             ],
             'categories' => $categoryList,
             'slaPolicies' => $slaPolicies,
-            'priorities' => self::STANDARD_PRIORITIES,
+            'priorities' => array_column($priorities, 'name'),
             'slaChangePolicy' => self::slaChangePolicy(),
         ];
     }
@@ -190,28 +204,27 @@ class BranchCategoryService
             throw new BranchCategoryException('Category name is required.', 422);
         }
 
-        // Check duplicate name in same scope
-        $existsQuery = DB::table('problem_categories')->whereRaw('LOWER(category_name) = ?', [strtolower($name)]);
-        if ($targetBranchId === null) {
-            $existsQuery->whereNull('branch_id');
-        } else {
-            $existsQuery->where('branch_id', $targetBranchId);
-        }
+        // Names are unique across the whole table, whatever the visibility.
+        $this->visibility->assertNameAvailable($name);
 
-        if ($existsQuery->exists()) {
-            $scopeName = $targetBranchId ? $branch->name : 'system-wide';
-            throw new BranchCategoryException("A ticket category named '{$name}' already exists for {$scopeName}.", 409);
-        }
+        // Omitted branch_ids default to the branch the request came from (all branches for system).
+        $requested = array_key_exists('branch_ids', $data)
+            ? $data['branch_ids']
+            : ($targetBranchId !== null ? [$targetBranchId] : []);
+        $branchIds = $this->visibility->validateBranchIds($requested);
 
-        $id = DB::table('problem_categories')->insertGetId([
-            'category_name' => $name,
-            'description' => $data['description'] ?? null,
-            'branch_id' => $targetBranchId,
-            'is_active' => $data['is_active'] ?? true,
-            'is_system_default' => false,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $id = DB::transaction(function () use ($name, $data, $branchIds) {
+            $id = DB::table('problem_categories')->insertGetId([
+                'category_name' => $name,
+                'is_active' => $data['is_active'] ?? true,
+                'is_system_default' => false,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $this->visibility->replace($id, $branchIds);
+
+            return $id;
+        });
 
         $created = DB::table('problem_categories')->where('problem_category_ID', $id)->first();
         $snapshot = $this->categorySnapshot($created);
@@ -242,8 +255,8 @@ class BranchCategoryService
             throw new BranchCategoryException('Category not found.', 404);
         }
 
-        // Branch authorization check: non-system users can only edit their branch categories
-        if ($branch->slug !== 'system' && !empty($category->branch_id) && $category->branch_id !== $branch->slug) {
+        // A branch can only edit categories it can see.
+        if ($branch->slug !== 'system' && !$this->visibility->visibleTo($id, $branch->slug)) {
             throw new BranchCategoryException("Category does not belong to branch {$branch->name}.", 403);
         }
 
@@ -252,39 +265,30 @@ class BranchCategoryService
             throw new BranchCategoryException('Category name cannot be empty.', 422);
         }
 
-        // Check unique name if changed
+        // Check unique name if changed (whole table, case insensitive)
         if (strtolower($name) !== strtolower($category->category_name)) {
-            $existsQuery = DB::table('problem_categories')
-                ->where('problem_category_ID', '!=', $id)
-                ->whereRaw('LOWER(category_name) = ?', [strtolower($name)]);
-            if ($category->branch_id === null) {
-                $existsQuery->whereNull('branch_id');
-            } else {
-                $existsQuery->where('branch_id', $category->branch_id);
-            }
-            if ($existsQuery->exists()) {
-                throw new BranchCategoryException("Another category with name '{$name}' already exists in this scope.", 409);
-            }
+            $this->visibility->assertNameAvailable($name, $id);
         }
+
+        $branchIds = array_key_exists('branch_ids', $data)
+            ? $this->visibility->validateBranchIds($data['branch_ids'], (bool) $category->is_system_default)
+            : null;
 
         $before = $this->categorySnapshot($category);
 
         $updateData = [
             'category_name' => $name,
-            'description' => array_key_exists('description', $data) ? $data['description'] : $category->description,
             'is_active' => array_key_exists('is_active', $data) ? (bool) $data['is_active'] : (bool) $category->is_active,
             'updated_at' => now(),
         ];
 
-        DB::table('problem_categories')->where('problem_category_ID', $id)->update($updateData);
-
-        // If category name changed, update branch_sla_policies referencing it
-        if ($name !== $category->category_name) {
-            DB::table('branch_sla_policies')
-                ->where('category_id', $id)
-                ->orWhere('category_name', $category->category_name)
-                ->update(['category_name' => $name, 'updated_at' => now()]);
-        }
+        DB::transaction(function () use ($id, $updateData, $branchIds, $category, $name) {
+            DB::table('problem_categories')->where('problem_category_ID', $id)->update($updateData);
+            if ($branchIds !== null) {
+                $this->visibility->replace($id, $branchIds);
+            }
+            $this->categoryRules->syncRename($id, $category->category_name, $name);
+        });
 
         $updated = DB::table('problem_categories')->where('problem_category_ID', $id)->first();
         $after = $this->categorySnapshot($updated);
@@ -299,7 +303,7 @@ class BranchCategoryService
             "Updated category '{$before['name']}'" . ($before['name'] !== $after['name'] ? " to '{$after['name']}'" : '')
         );
 
-        $this->publishCategory(BranchCategoryChanged::ACTION_UPDATED, $category->branch_id, $before, $after, $user);
+        $this->publishCategory(BranchCategoryChanged::ACTION_UPDATED, $branch->slug === 'system' ? null : $branch->slug, $before, $after, $user);
 
         return $after + ['id' => $id];
     }
@@ -325,47 +329,17 @@ class BranchCategoryService
             );
         }
 
-        // Scope check
-        if ($branch->slug !== 'system' && !empty($category->branch_id) && $category->branch_id !== $branch->slug) {
+        // Scope check: a branch can only remove categories it can see.
+        if ($branch->slug !== 'system' && !$this->visibility->visibleTo($id, $branch->slug)) {
             throw new BranchCategoryException("Category does not belong to branch {$branch->name}.", 403);
-        }
-
-        // Check: BLOCK removal if open tickets currently reference this category
-        $openTicketsCount = DB::table('tickets as t')
-            ->leftJoin('ticket_statuses as s', 's.ticket_status_ID', '=', 't.ticket_status_ID')
-            ->where('t.problem_category_ID', $id)
-            ->where(function ($q) {
-                $q->whereNotIn('t.ticket_status_ID', [3, 4, 5, 9])
-                    ->whereNotIn(DB::raw('LOWER(s.status_name)'), self::CLOSED_STATUSES);
-            })
-            ->count();
-
-        if ($openTicketsCount > 0) {
-            throw new BranchCategoryException(
-                "Cannot remove category '{$category->category_name}': it is referenced by {$openTicketsCount} active open ticket(s). Resolve or reassign active tickets before deleting.",
-                409,
-                ['code' => 'CATEGORY_IN_USE_OPEN_TICKETS', 'open_ticket_count' => $openTicketsCount]
-            );
         }
 
         $before = $this->categorySnapshot($category);
 
-        // Check if historical/closed tickets exist
-        $totalReferencedTickets = DB::table('tickets')->where('problem_category_ID', $id)->count();
-
-        if ($totalReferencedTickets > 0) {
-            // Soft-archive/deactivate to preserve historical integrity & RESTRICT foreign keys
-            DB::table('problem_categories')->where('problem_category_ID', $id)->update([
-                'is_active' => false,
-                'updated_at' => now(),
-            ]);
-            $actionNote = "Category '{$category->category_name}' has been deactivated (archived) because {$totalReferencedTickets} historical ticket(s) reference it.";
-        } else {
-            // Permanently remove
-            DB::table('branch_sla_policies')->where('category_id', $id)->delete();
-            DB::table('problem_categories')->where('problem_category_ID', $id)->delete();
-            $actionNote = "Removed category '{$category->category_name}' permanently.";
-        }
+        $deleted = $this->categoryRules->remove($category);
+        $actionNote = $deleted
+            ? "Removed category '{$category->category_name}' permanently."
+            : "Category '{$category->category_name}' has been deactivated (archived) because historical ticket(s) reference it.";
 
         $this->audit(
             'config_delete',
@@ -377,12 +351,12 @@ class BranchCategoryService
             $actionNote
         );
 
-        $this->publishCategory(BranchCategoryChanged::ACTION_REMOVED, $category->branch_id, $before, null, $user);
+        $this->publishCategory(BranchCategoryChanged::ACTION_REMOVED, $branch->slug === 'system' ? null : $branch->slug, $before, null, $user);
 
         return [
             'id' => $id,
             'name' => $category->category_name,
-            'status' => $totalReferencedTickets > 0 ? 'archived' : 'deleted',
+            'status' => $deleted ? 'deleted' : 'archived',
             'message' => $actionNote,
         ];
     }
@@ -398,25 +372,27 @@ class BranchCategoryService
         }
 
         $categoryName = trim($data['category_name'] ?? '');
-        $priority = ucfirst(strtolower(trim($data['priority'] ?? '')));
+        $rawPriority = trim($data['priority'] ?? '');
+        $matchedPriority = collect($this->systemPriorities())
+            ->first(fn ($p) => strcasecmp($p['name'], $rawPriority) === 0);
+        $priority = $matchedPriority ? $matchedPriority['name'] : ucfirst(strtolower($rawPriority));
         $resolutionLimit = (int) ($data['resolution_time_limit'] ?? 0);
         $responseLimit = isset($data['response_time_limit']) ? (int) $data['response_time_limit'] : null;
 
         if (empty($categoryName)) {
             throw new BranchCategoryException('Category name is required.', 422);
         }
-        if (!in_array($priority, self::STANDARD_PRIORITIES, true)) {
-            throw new BranchCategoryException("Priority must be one of: " . implode(', ', self::STANDARD_PRIORITIES), 422);
+        $validNames = array_column($this->systemPriorities(), 'name');
+        if (!in_array($priority, $validNames, true)) {
+            throw new BranchCategoryException("Priority must be one of: " . implode(', ', $validNames), 422);
         }
         if ($resolutionLimit < 1) {
             throw new BranchCategoryException('Resolution time limit must be at least 1 minute.', 422);
         }
 
-        $categoryId = DB::table('problem_categories')
-            ->where(function ($q) use ($branch) {
-                $q->whereNull('branch_id')->orWhere('branch_id', $branch->slug);
-            })
-            ->whereRaw('LOWER(category_name) = ?', [strtolower($categoryName)])
+        $categoryQuery = DB::table('problem_categories')
+            ->whereRaw('LOWER(category_name) = ?', [strtolower($categoryName)]);
+        $categoryId = $this->visibility->scopeVisibleTo($categoryQuery, $branch->slug)
             ->value('problem_category_ID');
 
         $existing = DB::table('branch_sla_policies')
@@ -543,8 +519,13 @@ class BranchCategoryService
         // Delete all SLA overrides for this branch
         $deletedSlaCount = DB::table('branch_sla_policies')->where('branch_id', $branch->slug)->delete();
 
-        // Check any branch-specific categories
-        $branchCats = DB::table('problem_categories')->where('branch_id', $branch->slug)->get();
+        // Categories scoped only to this branch. A category shared with other branches is left alone.
+        $scopedIds = $this->visibility->categoryIdsScopedTo($branch->slug);
+        $branchIdsMap = $this->visibility->branchIdsFor($scopedIds);
+        $exclusiveIds = array_keys(array_filter($branchIdsMap, fn ($slugs) => $slugs === [$branch->slug]));
+        $branchCats = $exclusiveIds === []
+            ? collect()
+            : DB::table('problem_categories')->whereIn('problem_category_ID', $exclusiveIds)->get();
         $deactivatedCats = 0;
         $deletedCats = 0;
 
@@ -584,47 +565,56 @@ class BranchCategoryService
         ];
     }
 
-    private function categoryTicketCounts(array $categoryIds, ?string $branchId): array
+    /**
+     * System-wide priorities with their configured SLA defaults.
+     * Falls back to STANDARD_PRIORITIES if ticket_priorities is empty.
+     *
+     * @return array<int, array{id: int|null, name: string, color: string|null, responseTimeLimit: int, resolutionTimeLimit: int}>
+     */
+    private function systemPriorities(): array
     {
-        if (empty($categoryIds)) {
-            return [];
+        $rows = DB::table('ticket_priorities')
+            ->orderByDesc('priority_ID')
+            ->get();
+
+        if ($rows->isEmpty()) {
+            return array_map(function ($name) {
+                $def = self::SYSTEM_DEFAULT_SLAS[strtolower($name)] ?? self::FALLBACK_SLA;
+
+                return [
+                    'id' => null,
+                    'name' => $name,
+                    'color' => null,
+                    'responseTimeLimit' => $def['responseTimeLimit'],
+                    'resolutionTimeLimit' => $def['resolutionTimeLimit'],
+                ];
+            }, self::STANDARD_PRIORITIES);
         }
 
-        $query = DB::table('tickets as t')
-            ->leftJoin('ticket_statuses as s', 's.ticket_status_ID', '=', 't.ticket_status_ID')
-            ->whereIn('t.problem_category_ID', $categoryIds);
+        return $rows->map(function ($row) {
+            $def = self::SYSTEM_DEFAULT_SLAS[strtolower(trim((string) $row->priority_name))] ?? self::FALLBACK_SLA;
+            $resp = isset($row->response_time_limit) && (int) $row->response_time_limit > 0
+                ? (int) $row->response_time_limit
+                : $def['responseTimeLimit'];
+            $res = isset($row->resolution_time_limit) && (int) $row->resolution_time_limit > 0
+                ? (int) $row->resolution_time_limit
+                : $def['resolutionTimeLimit'];
 
-        if ($branchId !== null) {
-            $query->where(function ($q) use ($branchId) {
-                $q->where('t.branch_id', $branchId)->orWhereNull('t.branch_id');
-            });
-        }
-
-        $rows = $query->select('t.problem_category_ID as cid', 't.ticket_status_ID', 's.status_name')->get();
-
-        $counts = [];
-        foreach ($rows as $row) {
-            $cid = $row->cid;
-            $counts[$cid] ??= ['open' => 0, 'total' => 0];
-            $counts[$cid]['total']++;
-
-            $isClosed = in_array((int) $row->ticket_status_ID, [3, 4, 5, 9], true)
-                || in_array(strtolower((string) $row->status_name), self::CLOSED_STATUSES, true);
-
-            if (!$isClosed) {
-                $counts[$cid]['open']++;
-            }
-        }
-
-        return $counts;
+            return [
+                'id' => (int) $row->priority_ID,
+                'name' => $row->priority_name,
+                'color' => $row->color_code ?? null,
+                'responseTimeLimit' => $resp,
+                'resolutionTimeLimit' => $res,
+            ];
+        })->values()->all();
     }
 
     private function categorySnapshot(object $row): array
     {
         return [
             'name' => $row->category_name,
-            'description' => $row->description,
-            'branch_id' => $row->branch_id,
+            'branch_ids' => $this->visibility->branchIdsFor([(int) $row->problem_category_ID])[(int) $row->problem_category_ID] ?? [],
             'is_active' => (bool) $row->is_active,
             'is_system_default' => (bool) $row->is_system_default,
         ];
@@ -667,6 +657,8 @@ class BranchCategoryService
 
     private function publishCategory(string $action, ?string $branchId, ?array $before, ?array $after, $user): void
     {
+        $this->cacheService->forgetFormOptions();
+
         try {
             $this->cacheService->clearTicketCaches();
         } catch (\Throwable $e) {

@@ -1,149 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, Search } from 'lucide-react';
 import { getCachedTicketFormOptions, getTicketFormOptions, saveTicketDraft, deleteTicketDraft } from '@/services/ticketService';
+import BoundedSelect from '@/components/BoundedSelect';
 import TitleCasingModal from '@/components/TitleCasingModal';
 import { formatProperTitleCase, needsProperCasing } from '@/utils/titleCaseUtils';
 import { getMaxOpenTicketsLimit } from '@/data/ticketLimitConfig';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useMaxFileCount from '@/hooks/useMaxFileCount';
-
-function BoundedSelect({
-  value,
-  onChange,
-  onBlur,
-  options = [],
-  placeholder = 'Select an option',
-  disabled = false,
-  hasError = false,
-  searchable = false,
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const containerRef = useRef(null);
-
-  const selectedOption = options.find((opt) => String(opt.value) === String(value));
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (event) => {
-      if (containerRef.current && !containerRef.current.contains(event.target)) {
-        setIsOpen(false);
-        setSearchQuery('');
-        onBlur?.();
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen, onBlur]);
-
-  const filteredOptions = searchable && searchQuery.trim()
-    ? options.filter((opt) => String(opt.label || '').toLowerCase().includes(searchQuery.trim().toLowerCase()))
-    : options;
-
-  return (
-    <div ref={containerRef} className="relative w-full min-w-0">
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => {
-          if (disabled) return;
-          setIsOpen((prev) => {
-            if (prev) {
-              setSearchQuery('');
-              onBlur?.();
-            }
-            return !prev;
-          });
-        }}
-        className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border bg-white px-4 py-3 text-left text-sm outline-none transition-all focus:border-transparent focus:ring-2 focus:ring-[#252578] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer ${
-          hasError ? 'border-red-400 bg-red-50' : isOpen ? 'border-[#252578] ring-2 ring-[#252578]/20' : 'border-gray-200'
-        }`}
-      >
-        <span className={`min-w-0 flex-1 truncate ${selectedOption ? 'text-dark-slate font-medium' : 'text-gray-500'}`}>
-          {selectedOption ? selectedOption.label : placeholder}
-        </span>
-        <ChevronDown
-          className={`h-4 w-4 shrink-0 text-gray-500 transition-transform duration-150 ${isOpen ? 'rotate-180 text-[#252578]' : ''}`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 right-0 z-50 mt-1.5 w-full overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl">
-          {(searchable || options.length > 6) && (
-            <div className="border-b border-gray-100 p-2 bg-gray-50/60">
-              <div className="relative flex items-center">
-                <Search className="absolute left-2.5 h-3.5 w-3.5 text-gray-400 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search options..."
-                  className="w-full rounded-lg border border-gray-200 bg-white pl-8 pr-3 py-1.5 text-xs text-dark-slate outline-none focus:border-[#252578]"
-                  autoFocus
-                />
-              </div>
-            </div>
-          )}
-          <div className="max-h-56 overflow-y-auto p-1">
-            <button
-              type="button"
-              onClick={() => {
-                onChange('');
-                setIsOpen(false);
-                setSearchQuery('');
-                onBlur?.();
-              }}
-              className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs sm:text-sm transition-colors cursor-pointer ${
-                !value ? 'bg-[#252578]/10 font-semibold text-[#252578]' : 'text-gray-500 hover:bg-gray-50'
-              }`}
-            >
-              <span className="truncate">{placeholder}</span>
-              {!value && <Check className="h-3.5 w-3.5 shrink-0 text-[#252578]" />}
-            </button>
-            {filteredOptions.length === 0 ? (
-              <div className="px-3 py-3 text-center text-xs text-gray-400">No matching options found</div>
-            ) : (
-              filteredOptions.map((opt) => {
-                const isSelected = String(opt.value) === String(value);
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onChange(String(opt.value));
-                      setIsOpen(false);
-                      setSearchQuery('');
-                      onBlur?.();
-                    }}
-                    className={`flex w-full items-start justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs sm:text-sm transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#252578] font-semibold text-white'
-                        : 'text-dark-slate hover:bg-[#252578]/5'
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1 break-words leading-snug">{opt.label}</span>
-                    {isSelected && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-white" />}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+import { CATEGORY_UNAVAILABLE_MESSAGE, filterCategoriesForOptions } from '@/utils/categoryVisibility';
 
 const initialFormData = {
   title: '',
   department_id: 1,
   machine_ID: '',
+  equipment_name: '',
   problem_category_ID: '',
   description: '',
   created_by: 1,
 };
+
+const MAX_EQUIPMENT_NAME_CHARS = 150;
 
 const allowedFileTypes = [
   'application/pdf',
@@ -166,6 +43,14 @@ export default function TicketModal({
   initialDraft = null,
   onDraftSaved = null,
   showDepartmentSelector = false,
+  // Internal tickets: no department picker; the department follows the chosen category
+  // (the server derives it too). IT categories make equipment optional.
+  departmentFromCategory = false,
+  // Staff (CS, employees, managers) type the equipment / software name as text.
+  // Customers pick one of their registered machines from a dropdown.
+  freeTextEquipment = false,
+  // Customers can save drafts; internal (staff) tickets are submitted directly.
+  allowDrafts = true,
 }) {
   useLockBodyScroll(isOpen);
   const { user } = useAuth();
@@ -190,6 +75,7 @@ export default function TicketModal({
   const [touched, setTouched] = useState({});
   const [titleCasingData, setTitleCasingData] = useState(null);
   const [showTitleCasingModal, setShowTitleCasingModal] = useState(false);
+  const [categoryUnavailable, setCategoryUnavailable] = useState(false);
 
   const resolveCurrentUserId = () => {
     const authId = user?.client_ID ?? user?.client_id ?? user?.id ?? user?.emp_id;
@@ -239,8 +125,21 @@ export default function TicketModal({
     : '';
   const categoryError = !formData.problem_category_ID ? 'Category is required.' : '';
   // Equipment is required for Service (1) and optional for IT (2).
-  const isItDepartment = showDepartmentSelector && Number(formData.department_id) === 2;
-  const equipmentError = !isItDepartment && !formData.machine_ID ? 'Equipment is required.' : '';
+  const selectedCategoryTrack = String(
+    options.category_options?.find((o) => String(o.value) === String(formData.problem_category_ID))?.track || ''
+  ).toLowerCase();
+  const isItDepartment = showDepartmentSelector
+    ? Number(formData.department_id) === 2
+    : departmentFromCategory && selectedCategoryTrack === 'it';
+  const equipmentNameTrimmed = (formData.equipment_name || '').trim();
+  const hasEquipment = freeTextEquipment ? Boolean(equipmentNameTrimmed) : Boolean(formData.machine_ID);
+  const equipmentError = freeTextEquipment
+    ? (!isItDepartment && !equipmentNameTrimmed
+      ? 'Equipment / software name is required.'
+      : equipmentNameTrimmed.length > MAX_EQUIPMENT_NAME_CHARS
+      ? `Equipment / software name exceeds ${MAX_EQUIPMENT_NAME_CHARS} characters.`
+      : '')
+    : (!isItDepartment && !formData.machine_ID ? 'Equipment is required.' : '');
   const descriptionError = !descTrimmed
     ? 'Description is required.'
     : descTrimmed.length < MIN_DESCRIPTION_CHARS
@@ -258,6 +157,7 @@ export default function TicketModal({
     setTouched({});
     setTitleCasingData(null);
     setShowTitleCasingModal(false);
+    setCategoryUnavailable(false);
   };
 
   useEffect(() => {
@@ -270,6 +170,7 @@ export default function TicketModal({
       setFormData({
         title: initialDraft.title || '',
         machine_ID: initialDraft.machine_ID ? String(initialDraft.machine_ID) : '',
+        equipment_name: initialDraft.equipment_name || '',
         problem_category_ID: initialDraft.problem_category_ID ? String(initialDraft.problem_category_ID) : '',
         description: initialDraft.description || '',
         created_by: resolveCurrentUserId(),
@@ -357,8 +258,11 @@ export default function TicketModal({
   };
 
   const buildSubmitData = () => {
-    const { department_id, ...rest } = formData;
-    return showDepartmentSelector ? { ...rest, department_id } : rest;
+    const { department_id, machine_ID, equipment_name, ...rest } = formData;
+    const equipment = freeTextEquipment
+      ? { equipment_name: (equipment_name || '').trim() }
+      : { machine_ID };
+    return showDepartmentSelector ? { ...rest, ...equipment, department_id } : { ...rest, ...equipment };
   };
 
   const handleSubmit = async (event) => {
@@ -387,7 +291,7 @@ export default function TicketModal({
       setTouched((p) => ({ ...p, description: true }));
       return;
     }
-    if (!formData.problem_category_ID || (!isItDepartment && !formData.machine_ID)) {
+    if (!formData.problem_category_ID || (!isItDepartment && !hasEquipment) || equipmentError) {
       setSubmitError('Please complete all required fields.');
       return;
     }
@@ -473,7 +377,8 @@ export default function TicketModal({
       const draftPayload = {
         client_id: clientId,
         title: (formData.title || '').trim() || 'Untitled Draft',
-        machine_ID: formData.machine_ID ? Number(formData.machine_ID) : null,
+        machine_ID: !freeTextEquipment && formData.machine_ID ? Number(formData.machine_ID) : null,
+        ...(freeTextEquipment ? { equipment_name: (formData.equipment_name || '').trim() || null } : {}),
         problem_category_ID: formData.problem_category_ID ? Number(formData.problem_category_ID) : null,
         description: formData.description || '',
         priority_ID: 1,
@@ -512,18 +417,35 @@ export default function TicketModal({
       label: `${machine.machine_name} - ${machine.serial_number}`,
     }));
 
-  const categoryOptions = options.category_options?.length
-    ? options.category_options
-    : options.problem_categories.map((category) => ({
-      value: category.problem_category_ID,
-      label: category.category_name,
-    }));
+  // Staff only see categories visible to their branch (no filter for customers).
+  const categoryOptions = filterCategoriesForOptions(
+    options.category_options?.length
+      ? options.category_options
+      : (options.problem_categories || []).map((category) => ({
+        value: category.problem_category_ID,
+        label: category.category_name,
+        branch_ids: category.branch_ids,
+      })),
+    options
+  );
+
+  // A selected category that is not visible for this branch (a stale draft, or a rescope) resets.
+  const selectedCategoryHidden = Boolean(formData.problem_category_ID)
+    && !loadingOptions
+    && categoryOptions.length > 0
+    && !categoryOptions.some((o) => String(o.value) === String(formData.problem_category_ID));
+  useEffect(() => {
+    if (!selectedCategoryHidden) return;
+    setFormData((prev) => ({ ...prev, problem_category_ID: '' }));
+    setCategoryUnavailable(true);
+  }, [selectedCategoryHidden]);
 
   const isFormValid = Boolean(
     titleTrimmed.length >= MIN_TITLE_CHARS &&
     titleChars <= MAX_TITLE_CHARS &&
     formData.problem_category_ID &&
-    (isItDepartment || formData.machine_ID) &&
+    (isItDepartment || hasEquipment) &&
+    !equipmentError &&
     descTrimmed.length >= MIN_DESCRIPTION_CHARS &&
     descriptionChars <= MAX_DESCRIPTION_CHARS
   );
@@ -591,26 +513,54 @@ export default function TicketModal({
           </div>
           )}
 
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+          <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-2">
             <div className="min-w-0">
               <label className="mb-2 block text-sm font-medium text-gray-700">Category</label>
               <BoundedSelect
+                name="problem_category_ID"
                 value={formData.problem_category_ID}
-                onChange={(val) => setFormData((prev) => ({ ...prev, problem_category_ID: val }))}
+                onChange={(val) => {
+                  setCategoryUnavailable(false);
+                  setFormData((prev) => ({ ...prev, problem_category_ID: val }));
+                }}
                 onBlur={() => touch('category')}
                 options={categoryOptions}
                 placeholder="Select Category"
                 disabled={loadingOptions || isSubmitting}
                 hasError={Boolean(touched.category && categoryError)}
+                required
               />
-              {touched.category && categoryError && <p className="mt-1.5 text-xs text-red-500">{categoryError}</p>}
+              {categoryUnavailable
+                ? <p className="mt-1.5 text-xs text-red-500">{CATEGORY_UNAVAILABLE_MESSAGE}</p>
+                : touched.category && categoryError && <p className="mt-1.5 text-xs text-red-500">{categoryError}</p>}
+              {departmentFromCategory && formData.problem_category_ID && selectedCategoryTrack && (
+                <p className="mt-1.5 text-xs text-muted-slate" data-testid="derived-department">
+                  Routed to the {selectedCategoryTrack === 'it' ? 'IT' : 'Service'} department based on this category.
+                </p>
+              )}
             </div>
 
             <div className="min-w-0">
-              <label className="mb-2 block text-sm font-medium text-gray-700">
-                Equipment Name / ID{isItDepartment && <span className="ml-1 text-xs font-normal text-muted-slate">(Optional for IT)</span>}
+              <label htmlFor={freeTextEquipment ? 'ticket-modal-equipment-name' : undefined} className="mb-2 block text-sm font-medium text-gray-700">
+                {freeTextEquipment ? 'Equipment / Software Name' : 'Equipment Name / ID'}
+                {isItDepartment && <span className="ml-1 text-xs font-normal text-muted-slate">(Optional for IT)</span>}
               </label>
+              {freeTextEquipment ? (
+              <input
+                id="ticket-modal-equipment-name"
+                name="equipment_name"
+                type="text"
+                maxLength={MAX_EQUIPMENT_NAME_CHARS}
+                placeholder="e.g. Office printer, Microsoft Outlook"
+                value={formData.equipment_name}
+                onChange={handleChange}
+                onBlur={() => touch('equipment')}
+                disabled={isSubmitting}
+                className={`w-full rounded-xl border bg-white px-4 py-3 text-sm outline-none transition-all focus:border-transparent focus:ring-2 focus:ring-[#252578] ${touched.equipment && equipmentError ? 'border-red-400 bg-red-50' : 'border-gray-200'}`}
+              />
+              ) : (
               <BoundedSelect
+                name="machine_ID"
                 value={formData.machine_ID}
                 onChange={(val) => setFormData((prev) => ({ ...prev, machine_ID: val }))}
                 onBlur={() => touch('equipment')}
@@ -618,8 +568,10 @@ export default function TicketModal({
                 placeholder={isItDepartment ? 'No equipment' : 'Select Equipment'}
                 disabled={loadingOptions || isSubmitting}
                 hasError={Boolean(touched.equipment && equipmentError)}
+                required={!isItDepartment}
                 searchable
               />
+              )}
               {touched.equipment && equipmentError && <p className="mt-1.5 text-xs text-red-500">{equipmentError}</p>}
             </div>
           </div>
@@ -707,6 +659,7 @@ export default function TicketModal({
             >
               Cancel
             </button>
+            {allowDrafts && (
             <button
               type="button"
               onClick={handleSaveAsDraft}
@@ -715,6 +668,7 @@ export default function TicketModal({
             >
               {isSavingDraft ? 'Saving Draft...' : 'Save as Draft'}
             </button>
+            )}
             <button
               type="submit"
               disabled={loadingOptions || isSubmitting || isSavingDraft || !isFormValid}

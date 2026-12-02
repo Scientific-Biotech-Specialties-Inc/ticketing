@@ -106,7 +106,9 @@ class TicketService
             ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
             ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
             ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
+            ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
+            ->leftJoin('machine_categories as mc', 'mc.category_ID', '=', 'm.category_ID')
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->leftJoin('employees as e', 'e.emp_id', '=', 't.assigned_to')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
@@ -119,11 +121,16 @@ class TicketService
                 DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 'e.department',
                 't.created_at',
                 'c.client_name',
+                'c.email as client_email',
+                'req.email as requester_employee_email',
                 'm.machine_name',
                 'm.serial_number',
+                'mc.category_name as equipment_type',
+                't.equipment_name',
                 'tt.type_name as ticket_type',
                 't.sla_rule_id',
                 't.response_due_at',
@@ -135,6 +142,7 @@ class TicketService
                 't.hold_reason',
                 't.escalation_reason'
             )
+            ->tap(fn ($q) => CustomStatusLabel::joinOnto($q))
             ->where('t.ticket_ID', $ticketId)
             ->first();
 
@@ -144,6 +152,7 @@ class TicketService
 
         $assignments = DB::table('ticket_assignments')
             ->where('ticket_ID', $ticketId)
+            ->where('assignment_status', '!=', 'department_closed')
             ->get();
 
         $assignedIds = $assignments->pluck('employee_ID')->map(fn($id) => (int)$id)->all();
@@ -164,12 +173,24 @@ class TicketService
             'ticket_number' => $displayNumber,
             'ticket_ID' => (int) $row->ticket_ID,
             'customer' => $row->client_name ?: 'Unknown Customer',
+            // The requester's email (customer, or the employee for internal tickets), when on file.
+            'customer_email' => (bool) $row->is_internal
+                ? ($row->requester_employee_email ?: null)
+                : ($row->client_email ?: null),
             'title' => $row->title,
             'category' => $row->category_name,
             'status' => $row->status_name,
+            'custom_status' => CustomStatusLabel::fromJoinedRow($row),
             'priority' => $row->priority_name,
+            'priority_color' => $row->priority_color ?? null,
             'department' => $row->department,
-            'equipment' => $row->machine_name . ' - ' . $row->serial_number,
+            'equipment' => $row->machine_name
+                ? $row->machine_name . ' - ' . $row->serial_number
+                : ($row->equipment_name ?: 'Not specified'),
+            'equipment_name' => $row->equipment_name ?? null,
+            'equipment_type' => $row->equipment_type ?: ($row->category_name ? ($row->category_name . ' Equipment') : 'Medical Equipment'),
+            'equipmentType' => $row->equipment_type ?: ($row->category_name ? ($row->category_name . ' Equipment') : 'Medical Equipment'),
+            'equipment_category' => $row->equipment_type ?: ($row->category_name ? ($row->category_name . ' Equipment') : 'Medical Equipment'),
             'sla' => $this->slaLabel($createdAtObj),
             'date' => $createdAtObj ? $createdAtObj->format('m/d/Y') : now()->format('m/d/Y'),
             'assigned' => $assignedIds,
@@ -196,7 +217,7 @@ class TicketService
      */
     public function getFormOptions(): array
     {
-        return \Illuminate\Support\Facades\Cache::remember('ticket_form_options_cache', 3600, function () {
+        return \Illuminate\Support\Facades\Cache::remember(TicketCacheService::FORM_OPTIONS_KEY, 3600, function () {
             $machines = DB::table('machines')
                 ->select('machine_ID', 'machine_name', 'serial_number')
                 ->orderBy('machine_name')
@@ -208,13 +229,21 @@ class TicketService
                 ->orderBy('category_name')
                 ->get();
 
+            // Branch visibility per category (empty array = every branch). The intake forms filter
+            // on this; ticket create re-checks it on the server.
+            $branchIds = app(CategoryVisibilityService::class)->branchIdsFor($problemCategories->pluck('problem_category_ID')->all());
+            $problemCategories = $problemCategories->map(function ($row) use ($branchIds) {
+                $row->branch_ids = $branchIds[(int) $row->problem_category_ID] ?? [];
+                return $row;
+            });
+
             $ticketTypes = DB::table('ticket_types')
                 ->select('ticket_type_ID', 'type_name')
                 ->orderBy('type_name')
                 ->get();
 
             $priorities = DB::table('ticket_priorities')
-                ->select('priority_ID', 'priority_name')
+                ->select('priority_ID', 'priority_name', 'color_code')
                 ->orderBy('priority_ID')
                 ->get();
 
@@ -231,13 +260,18 @@ class TicketService
                     'value' => $row->machine_ID,
                     'label' => $row->machine_name . ' - ' . $row->serial_number,
                 ])->values()->all(),
+                // track: the department the category belongs to (internal tickets: 'it' makes equipment optional).
                 'category_options' => $problemCategories->map(fn ($row) => [
                     'value' => $row->problem_category_ID,
                     'label' => $row->category_name,
+                    'track' => app(CategoryTrack::class)->forName((string) $row->category_name),
+                    'branch_ids' => $row->branch_ids,
                 ])->values()->all(),
+                'default_branch_id' => app(TicketBranchResolver::class)->toSlug(config('services.tickets.default_branch')),
                 'priority_options' => $priorities->map(fn ($row) => [
                     'value' => $row->priority_ID,
                     'label' => $row->priority_name,
+                    'color' => $row->color_code,
                 ])->values()->all(),
                 'ticket_type_options' => $ticketTypes->map(fn ($row) => [
                     'value' => $row->ticket_type_ID,
@@ -257,17 +291,34 @@ class TicketService
         }
 
         $clientId = (int) $user->id;
+
+        // CRMS machine sync: a ticket on a registered machine belongs to that machine's SBSI branch
+        // unless the request names a branch itself.
+        if (empty($validated['branch_id']) && !empty($validated['machine_ID'])) {
+            $validated['branch_id'] = DB::table('machines')
+                ->where('machine_ID', (int) $validated['machine_ID'])
+                ->value('branch_id');
+        }
+
         $rawTitle = trim(strip_tags((string) $validated['title']));
         $cleanedTitle = preg_replace('/^(?:\d+[\.\)\-:](?!\d)|\b[qQ]\d+[:\.]|\b(?:machine|problem|issue|item)[:\-])\s*/i', '', $rawTitle);
         $finalTitle = !empty(trim($cleanedTitle)) ? trim($cleanedTitle) : $rawTitle;
 
         $externalTypeId = DB::table('ticket_types')->where('type_name', 'External')->value('ticket_type_ID') ?? 2;
 
-        // Spec 0043 (AC-7): the department segment is the department's own code.
-        $deptCodeParam = $departmentId
-            ? (DB::table('departments')->where('id', $departmentId)->value('code') ?: null)
-            : null;
-        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber($deptCodeParam);
+        // Every ticket gets a branch (request, then equipment, then the default), so branch staff see it.
+        // Resolved before the number so the branch code segment and the visibility check use it.
+        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
+            $validated['branch_id'] ?? null,
+            $validated['machine_ID'] ?? null
+        );
+        app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
+
+        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
+            null,
+            null,
+            $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
+        );
 
         $defaults = TicketConfigurationService::getDefaultsConfig();
 
@@ -291,6 +342,7 @@ class TicketService
         $ticketData = [
             'ticket_number' => $ticketNumber,
             'machine_ID' => !empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null,
+            'contract_status_at_open' => app(ContractService::class)->statusForMachine(!empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null),
             'problem_category_ID' => $validated['problem_category_ID'],
             'created_by' => $clientId,
             'requested_by' => null,
@@ -461,6 +513,54 @@ class TicketService
     }
 
     /**
+     * The branch slug of the employee's own branch, read from the employees row (not the cached
+     * session). Matches by branch id first, then by branch name. Null when it cannot be resolved.
+     */
+    protected function requesterBranchSlug(int $empId): ?string
+    {
+        $employee = DB::table('employees')->where('emp_id', $empId)->first(['branch_id', 'branch']);
+        if (!$employee) {
+            return null;
+        }
+
+        if (!empty($employee->branch_id)) {
+            $slug = DB::table('branches')->where('id', (int) $employee->branch_id)->value('slug');
+            if ($slug) {
+                return $slug;
+            }
+        }
+
+        if (!empty($employee->branch)) {
+            return DB::table('branches')
+                ->whereRaw('LOWER(name) = ?', [strtolower(trim((string) $employee->branch))])
+                ->value('slug') ?: null;
+        }
+
+        return null;
+    }
+
+    /**
+     * The 422 response used when a reclassification picks a category hidden from the ticket's branch,
+     * or null when the category is visible there.
+     */
+    protected function categoryVisibilityError(int $categoryId, ?string $branchSlug): ?array
+    {
+        if (app(CategoryVisibilityService::class)->visibleTo($categoryId, $branchSlug)) {
+            return null;
+        }
+
+        $message = CategoryVisibilityService::NOT_AVAILABLE_MESSAGE;
+
+        return [
+            'status' => 422,
+            'data' => [
+                'message' => $message,
+                'errors' => ['problem_category_ID' => [$message]],
+            ],
+        ];
+    }
+
+    /**
      * Create internal ticket submitted by an employee.
      */
     public function createInternalTicket(array $validated, $user, ?int $requestedDepartmentId = null): array
@@ -471,11 +571,27 @@ class TicketService
         $internalTypeId = DB::table('ticket_types')->where('type_name', 'Internal')->value('ticket_type_ID');
         $empId = (int) $user->emp_id;
 
-        // Spec 0043 (AC-7): use the requester department's own code.
-        $deptCodeParam = !empty($user->department)
-            ? (DB::table('departments')->whereRaw('LOWER(name) = ?', [strtolower(trim((string) $user->department))])->value('code') ?: null)
-            : null;
-        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber($deptCodeParam);
+        // An internal ticket belongs to the requester's own branch unless the request names one.
+        // Without this it is saved with no branch, and branch scoped queues (CS dashboard, incoming)
+        // only show branchless tickets to the main branch, so every other branch's CS never sees it.
+        if (empty($validated['branch_id'])) {
+            $validated['branch_id'] = $this->requesterBranchSlug($empId);
+        }
+
+        // Internal tickets: request, then equipment, then the requesting employee's branch, then the default.
+        // Resolved before the number so the branch code segment and the visibility check use it.
+        $validated['branch_id'] = app(TicketBranchResolver::class)->resolve(
+            $validated['branch_id'] ?? null,
+            $validated['machine_ID'] ?? null,
+            $user->branch_id ?? $user->branch ?? null
+        );
+        app(CategoryVisibilityService::class)->assertVisible($validated['problem_category_ID'] ?? null, $validated['branch_id']);
+
+        $ticketNumber = $this->numberGeneratorService->generateNextTicketNumber(
+            null,
+            null,
+            $this->numberGeneratorService->branchCodeFor($validated['branch_id'])
+        );
 
         $defaults = TicketConfigurationService::getDefaultsConfig();
 
@@ -502,6 +618,8 @@ class TicketService
             fn () => DB::table('tickets')->insertGetId([
                 'ticket_number' => $ticketNumber,
                 'machine_ID' => $validated['machine_ID'] ?? null,
+                'contract_status_at_open' => app(ContractService::class)->statusForMachine(!empty($validated['machine_ID']) ? (int) $validated['machine_ID'] : null),
+                'equipment_name' => isset($validated['equipment_name']) ? trim(strip_tags((string) $validated['equipment_name'])) : null,
                 'problem_category_ID' => $validated['problem_category_ID'],
                 'created_by' => 1,
                 'requested_by' => $empId,
@@ -564,6 +682,7 @@ class TicketService
             ]),
             'details' => json_encode([
                 'machine_ID' => $validated['machine_ID'] ?? null,
+                'equipment_name' => $validated['equipment_name'] ?? null,
                 'problem_category_ID' => $validated['problem_category_ID'],
                 'title' => $cleanTitle,
             ]),
@@ -656,6 +775,41 @@ class TicketService
     /**
      * Get detailed ticket data including timeline, attachments, worklogs, and SLA.
      */
+    /**
+     * Managers a ticket is escalated to: every recorded escalation, or, for an open breached ticket
+     * with none recorded (breached before breach escalations were recorded), the department managers
+     * the breach alert goes to.
+     *
+     * @return array<int, array{id: int, name: string, department: ?string, automatic: bool, level: ?string}>
+     */
+    protected function escalatedTo(object $ticket): array
+    {
+        $ticketId = (int) ($ticket->ticket_ID ?? 0);
+        $recorded = app(EscalationParticipants::class)->managersFor($ticketId);
+        if (!empty($recorded)) {
+            return $recorded;
+        }
+
+        $finished = ['resolved', 'closed', 'discarded', 'cancelled'];
+        if (in_array(strtolower(trim((string) ($ticket->status_name ?? ''))), $finished, true)
+            || ($this->slaService->computeTicketSlaMetrics($ticket)['status'] ?? null) !== 'Breached') {
+            return [];
+        }
+
+        return collect($this->slaService->resolveDepartmentManagersForTicket($ticket))
+            ->filter()
+            ->unique('emp_id')
+            ->map(fn ($m) => [
+                'id' => (int) $m->emp_id,
+                'name' => trim(($m->first_name ?? '') . ' ' . ($m->last_name ?? '')) ?: 'Manager #' . $m->emp_id,
+                'department' => $m->department ?? null,
+                'automatic' => true,
+                'level' => null,
+            ])
+            ->values()
+            ->all();
+    }
+
     public function showTicket(int $ticketId, $user, bool $isCustomer): ?array
     {
         $ticket = DB::table('tickets as t')
@@ -667,24 +821,32 @@ class TicketService
             ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
             ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
+            ->leftJoin('branches as br', 'br.slug', '=', 't.branch_id')
             ->select(
                 't.ticket_ID',
                 't.ticket_number',
                 't.title',
                 't.description',
                 't.problem_category_ID',
+                't.branch_id',
+                'br.name as branch_name',
                 't.machine_ID',
                 DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 't.created_at',
                 't.updated_at',
                 'm.machine_name',
                 'm.serial_number',
+                'mc.category_name as equipment_type',
+                't.equipment_name',
                 'm.model as machine_model',
                 'm.brand as machine_brand',
                 'mc.category_name as equipment_type',
                 'c.client_name',
+                'c.email as client_email',
+                'req.email as requester_employee_email',
                 DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name"),
                 't.created_by',
                 't.assigned_to',
@@ -705,8 +867,10 @@ class TicketService
                 't.resolution_sla_status',
                 't.last_reminder_sent_at',
                 't.hold_reason',
-                't.escalation_reason'
+                't.escalation_reason',
+                't.contract_status_at_open'
             )
+            ->tap(fn ($q) => CustomStatusLabel::joinOnto($q))
             ->where('t.ticket_ID', $ticketId)
             ->first();
 
@@ -715,7 +879,8 @@ class TicketService
         }
 
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            // Every account of the creator's hospital sees the ticket.
+            if ((int)$ticket->is_internal !== 0 || !in_array((int) $ticket->created_by, app(HospitalScope::class)->memberIds((int) $user->id), true)) {
                 return null;
             }
         }
@@ -725,6 +890,7 @@ class TicketService
             $assignment = DB::table('ticket_assignments')
                 ->where('ticket_ID', $ticketId)
                 ->where('employee_ID', $user->emp_id)
+                ->where('assignment_status', '!=', 'department_closed')
                 ->first();
         }
         $accepted = $assignment && $assignment->assignment_status === 'accepted';
@@ -764,12 +930,15 @@ class TicketService
             }
         }
         $actualDenyReason = $deniedReassign ? ($deniedReassign->deny_reason ?: $latestDenyAuditReason) : null;
+        // Latest request state (pending, denied, approved, superseded) so open modals can replace stale local state.
+        $reassignmentStatus = $latestReassign ? ucfirst((string) $latestReassign->status) : null;
 
         // Privacy: reassignment requests, reasons and denials are internal handling and must never reach a customer.
         if ($isCustomer) {
             $pendingReassign = null;
             $deniedReassign = null;
             $actualDenyReason = null;
+            $reassignmentStatus = null;
         }
 
         $auditLogs = DB::table('ticket_audit_logs as tal')
@@ -784,7 +953,8 @@ class TicketService
             ->select(
                 'tal.*',
                 DB::raw("CONCAT(e.first_name, ' ', e.last_name) as employee_name"),
-                'c.client_name as customer_name'
+                'c.client_name as customer_name',
+                'c.email as customer_email'
             )
             ->where('tal.ticket_ID', $ticketId)
             ->orderBy('tal.created_at', 'asc')
@@ -792,8 +962,12 @@ class TicketService
 
         if ($isCustomer) {
             $auditLogs = $auditLogs->reject(function ($log) {
-                return str_contains(strtolower((string) ($log->action_type ?? '')), 'reassign')
-                    || str_contains(strtolower((string) ($log->event_type ?? '')), 'reassign');
+                $action = strtolower((string) ($log->action_type ?? ''));
+                return str_contains($action, 'reassign')
+                    || str_contains(strtolower((string) ($log->event_type ?? '')), 'reassign')
+                    // Spec 0048 (AC-15): hold requests and every internal row stay staff only.
+                    || str_starts_with($action, 'hold_request')
+                    || (int) ($log->is_internal ?? 0) === 1;
             })->values();
         }
 
@@ -829,6 +1003,10 @@ class TicketService
             $actorName = '';
             if ($log->actor_type === 'customer') {
                 $actorName = trim($log->customer_name ?? '') ?: 'Customer';
+                // Several logins share one hospital, so name the exact email that acted.
+                if (!empty($log->customer_email)) {
+                    $actorName .= " ({$log->customer_email})";
+                }
             } elseif ($log->actor_type === 'system' || (int)$log->action_by_ID === 0) {
                 $actorName = 'System';
             } else {
@@ -863,6 +1041,19 @@ class TicketService
             } elseif ($log->action_type === 'hold') {
                 $reason = $details['reason'] ?? '';
                 $timelineText = "Ticket placed on hold by {$actorName}." . ($reason !== '' ? " Reason: \"{$reason}\"." : '');
+            } elseif ($log->action_type === 'hold_requested') {
+                $remarks = $details['remarks'] ?? '';
+                $timelineText = "On Hold requested by {$actorName}." . ($remarks !== '' ? " Remarks: \"{$remarks}\"." : '');
+            } elseif ($log->action_type === 'hold_request_cancelled') {
+                $why = $details['details'] ?? '';
+                $timelineText = "On Hold request cancelled by {$actorName}." . ($why !== '' ? " ({$why})" : '');
+            } elseif ($log->action_type === 'hold_request_approved') {
+                $note = $details['note'] ?? '';
+                $via = ($details['via'] ?? '') === 'direct_hold' ? ' (closed by a direct hold)' : '';
+                $timelineText = "On Hold request approved by {$actorName}{$via}." . ($note !== '' && $note !== null ? " Note: \"{$note}\"." : '');
+            } elseif ($log->action_type === 'hold_request_rejected') {
+                $reason = $details['reason'] ?? '';
+                $timelineText = "On Hold request rejected by {$actorName}." . ($reason !== '' ? " Reason: \"{$reason}\"." : '');
             } elseif ($log->action_type === 'resume') {
                 $timelineText = "Ticket resumed from hold by {$actorName}.";
             } elseif ($log->action_type === 'resolve') {
@@ -1247,12 +1438,16 @@ class TicketService
         $assignedEmployees = DB::table('ticket_assignments as ta')
             ->join('employees as e', 'e.emp_id', '=', 'ta.employee_ID')
             ->where('ta.ticket_ID', $ticketId)
+            // Spec 0051: closed department manager rows are history, not assignees.
+            ->where('ta.assignment_status', '!=', 'department_closed')
             ->select(
                 'e.emp_id as id',
                 DB::raw("CONCAT(e.first_name, ' ', e.last_name) as name"),
                 'e.email',
                 'e.department',
                 'e.role',
+                'e.is_active',
+                'e.last_seen_at',
                 'ta.assignment_status',
                 'ta.assigned_at',
                 'ta.accepted_at',
@@ -1290,20 +1485,34 @@ class TicketService
             'description' => $ticket->description,
             'category' => $ticket->category_name,
             'problem_category_ID' => $ticket->problem_category_ID,
+            // Branch slug and display name: staff screens limit branch scoped categories to this branch.
+            'branch_id' => $ticket->branch_id,
+            'branch_name' => $ticket->branch_name,
             'machine_ID' => $ticket->machine_ID,
             'machine_name' => $ticket->machine_name,
             'serial_number' => $ticket->serial_number,
+            // Free-text equipment / software name typed by staff on internal tickets.
+            'equipment_name' => $ticket->equipment_name ?? null,
             'machine_model' => $ticket->machine_model ?? null,
             'machine_brand' => $ticket->machine_brand ?? null,
             'equipment_type' => $equipmentType,
             'equipmentType' => $equipmentType,
             'equipment_category' => $equipmentType,
+            // Staff get the full contract; customers only its status and end date.
+            'contract' => app(ContractService::class)->ticketContract(
+                $ticket->machine_ID !== null ? (int) $ticket->machine_ID : null,
+                $ticket->contract_status_at_open ?? null,
+                !$isCustomer
+            ),
+            'contract_status_at_open' => $isCustomer ? null : ($ticket->contract_status_at_open ?? null),
             'status' => $ticket->status_name,
+            'custom_status' => CustomStatusLabel::fromJoinedRow($ticket),
             'ticket_status_ID' => (int) $ticket->ticket_status_ID,
             'in_progress_owner' => $ticket->in_progress_owner,
             'state' => $this->stateMachine->resolveState($ticket),
             'allowed_transitions' => $this->stateMachine->getAllowedTransitions($this->stateMachine->resolveState($ticket)),
             'priority' => $ticket->priority_name,
+            'priority_color' => $ticket->priority_color ?? null,
             'date' => $createdAtIso,
             'lastUpdate' => $updatedAtIso,
             'created_at' => $createdAtIso,
@@ -1314,13 +1523,22 @@ class TicketService
             'sla' => $this->slaLabel($ticket->created_at, $ticket),
             'sla_status' => $this->slaLabel($ticket->created_at, $ticket),
             'resolution_due_at' => (!empty($ticket->resolution_due_at)) ? Carbon::parse($ticket->resolution_due_at)->toIso8601String() : null,
+            'response_due_at' => (!empty($ticket->response_due_at)) ? Carbon::parse($ticket->response_due_at)->toIso8601String() : null,
+            'first_response_at' => (!empty($ticket->first_response_at)) ? Carbon::parse($ticket->first_response_at)->toIso8601String() : null,
+            'response_sla_status' => $ticket->response_sla_status ?? ($this->slaService->evaluateSlaStatusForTicket($ticket)['response_sla_status'] ?? null),
             'sla_metrics' => $this->slaService->computeTicketSlaMetrics($ticket),
-            'equipment' => $ticket->machine_name ? ($ticket->machine_name . ($ticket->serial_number ? ' - ' . $ticket->serial_number : '')) : ($ticket->serial_number ?: 'Not specified'),
+            // Managers the ticket is escalated to, by hand or automatically on an SLA breach.
+            'escalated_to' => $isCustomer ? [] : $this->escalatedTo($ticket),
+            'equipment' => $ticket->machine_name ? ($ticket->machine_name . ($ticket->serial_number ? ' - ' . $ticket->serial_number : '')) : ($ticket->serial_number ?: ($ticket->equipment_name ?: 'Not specified')),
             'customer' => (bool) $ticket->is_internal
                 ? (($ticket->requester_employee_name !== '' && $ticket->requester_employee_name !== null)
                     ? $ticket->requester_employee_name
                     : ($ticket->requested_by ? 'Employee #' . $ticket->requested_by : 'Internal Requester'))
                 : ($ticket->client_name ?: 'Unknown Customer'),
+            // The requester's email (customer, or the employee for internal tickets), when on file.
+            'customer_email' => (bool) $ticket->is_internal
+                ? ($ticket->requester_employee_email ?: null)
+                : ($ticket->client_email ?: null),
             'accepted' => $accepted,
             'assigned_employee' => $primaryAssignedName,
             'assigned_employee_name' => $primaryAssignedName,
@@ -1334,7 +1552,20 @@ class TicketService
                     'assignment_status' => $e->assignment_status,
                     'completed_at' => $e->completed_at,
                 ])->values()->all()
-                : $assignedEmployees->toArray(),
+                : $assignedEmployees->map(function ($e) {
+                    // Spec 0035 presence for staff: online only on a fresh heartbeat, never assumed.
+                    $onlineSince = now()->subSeconds(max(1, (int) config('presence.online_window_seconds', 90)));
+                    $isOnline = (bool) $e->is_active
+                        && !empty($e->last_seen_at)
+                        && Carbon::parse($e->last_seen_at)->greaterThanOrEqualTo($onlineSince);
+                    $row = (array) $e;
+                    unset($row['last_seen_at']);
+                    $row['presence'] = !$e->is_active ? 'inactive' : ($isOnline ? 'online' : 'offline');
+                    $row['is_online'] = $isOnline;
+                    return $row;
+                })->values()->all(),
+            // Unacknowledged department manager reassignment (staff only; customers never see it).
+            'manager_reassignment' => $isCustomer ? null : app(ManagerReassignmentNotice::class)->pendingForTicket((int) $ticketId),
             'reassignmentRequested' => !empty($pendingReassign),
             'reassignmentReason' => $pendingReassign ? $pendingReassign->reason : null,
             'reassignmentRequestedBy' => $pendingReassign ? ($pendingReassign->requesting_employee_name ?: 'Assigned Employee') : null,
@@ -1345,6 +1576,9 @@ class TicketService
             'reassignmentDenied' => !empty($deniedReassign),
             'disapprovalReason' => $actualDenyReason,
             'reassignmentDenyReason' => $actualDenyReason,
+            // Spec 0048 (AC-9, AC-12, AC-15): staff only; omitted entirely for customers below.
+            ...($isCustomer ? [] : app(HoldRequestService::class)->detailsFor($ticket)),
+            'triage_lock' => $isCustomer ? null : app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->activeLockFor((int) $ticket->ticket_ID),
             'proofRejected' => (bool)$ticket->proof_rejected,
             'rejectionReason' => $ticket->rejection_reason,
             'resolved_at' => $resolvedAtIso,
@@ -1361,13 +1595,13 @@ class TicketService
             'status_history' => $statusHistory,
             'ticket_type' => $ticket->ticket_type ?? 'External',
             'is_internal' => (bool)$ticket->is_internal,
-            'requested_by' => $ticket->requested_by,
+            'requested_by' => $ticket->requested_by !== null ? (int) $ticket->requested_by : null,
             'last_reminder_sent_at' => $ticket->last_reminder_sent_at ? Carbon::parse($ticket->last_reminder_sent_at)->toIso8601String() : null,
             'worklogs' => DB::table('work_logs')->where('ticket_id', $ticketId)->orderBy('log_date', 'desc')->orderBy('created_at', 'desc')->get(),
             // Spec 0043 (AC-20): the reclassify modal lists only this customer's registered machines.
             'customer_machines' => (!$isCustomer && !$ticket->is_internal)
                 ? DB::table('machines')
-                    ->where('client_ID', (int) $ticket->created_by)
+                    ->whereIn('client_ID', app(HospitalScope::class)->memberIds((int) $ticket->created_by))
                     ->orderBy('machine_name')
                     ->get(['machine_ID', 'machine_name', 'serial_number'])
                     ->map(fn ($m) => [
@@ -1381,54 +1615,35 @@ class TicketService
     }
 
     /**
-     * A customer may change the category of their own open ticket (to an active category). The
-     * machine rules follow the category being saved: no machine on a Software ticket, a machine
-     * required on a Service ticket, and only the customer's own registered machines.
+     * Spec 0047 (AC-6): on a customer's own edit the category is never chosen directly; it follows
+     * the equipment or software item. Changing the item must name one of the customer's own
+     * pickable items, and the category is set again from it. Adjusts $validated in place.
      */
-    protected function customerEditError(object $ticket, array $validated, int $clientId): ?array
+    protected function customerEditError(object $ticket, array &$validated, int $clientId): ?array
     {
         $reject = fn (string $field, string $message) => [
             'status' => 422,
             'data' => ['message' => $message, 'errors' => [$field => [$message]]],
         ];
 
-        $currentCategory = $ticket->problem_category_ID !== null ? (int) $ticket->problem_category_ID : null;
-        if (array_key_exists('problem_category_ID', $validated) && $validated['problem_category_ID'] !== null) {
-            $requested = (int) $validated['problem_category_ID'];
-            $active = DB::table('problem_categories')
-                ->where('problem_category_ID', $requested)
-                ->where('is_active', true)
-                ->exists();
-            if (!$active) {
-                return $reject('problem_category_ID', 'Choose one of the available categories.');
-            }
-            $currentCategory = $requested;
-        }
+        // The category is read only for customers; any value sent is ignored.
+        unset($validated['problem_category_ID']);
 
         if (!array_key_exists('machine_ID', $validated)) {
             return null;
         }
 
-        $machineId = $validated['machine_ID'] !== null ? (int) $validated['machine_ID'] : null;
-        $resolver = app(CategoryDepartmentResolver::class);
-
-        if ($resolver->isSoftware($currentCategory) && $machineId !== null) {
-            return $reject('machine_ID', 'A Software ticket does not take a machine.');
+        if ($validated['machine_ID'] === null) {
+            return $reject('machine_ID', 'Choose one of your registered equipment or software.');
         }
 
-        if ($resolver->isService($currentCategory) && $machineId === null) {
-            return $reject('machine_ID', 'A Service ticket needs one of your registered machines.');
+        $assets = app(CustomerAssetService::class);
+        $asset = $assets->findPickable($clientId, (int) $validated['machine_ID']);
+        if (!$asset) {
+            return $reject('machine_ID', 'Choose one of your registered equipment or software.');
         }
 
-        if ($machineId !== null) {
-            $owned = DB::table('machines')
-                ->where('machine_ID', $machineId)
-                ->where('client_ID', $clientId)
-                ->exists();
-            if (!$owned) {
-                return $reject('machine_ID', 'The selected machine is not registered to this customer.');
-            }
-        }
+        $validated['problem_category_ID'] = $assets->categoryIdFor((string) $asset->asset_type);
 
         return null;
     }
@@ -1445,13 +1660,41 @@ class TicketService
 
         // 1. Client cross-ticket and internal ticket isolation
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            if ((int)$ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return ['status' => 403, 'data' => ['message' => 'You do not have permission to update this ticket.', 'code' => 'NOT_OWNER']];
             }
         }
 
         if ($ticket->is_internal && $user instanceof \App\Models\Client) {
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+
+        // Spec 0048 (AC-2, AC-6): employees cannot set Pending (7) or On Hold (11) themselves; they
+        // file a hold request for CS. While one is pending they cannot change the status at all.
+        $isEmployeeCaller = !($user instanceof \App\Models\Client) && !RoleHelper::isCsOrAdmin($user);
+        $requestedStatus = array_key_exists('ticket_status_ID', $validated) && $validated['ticket_status_ID'] !== null
+            ? (int) $validated['ticket_status_ID']
+            : null;
+        if ($isEmployeeCaller && $requestedStatus !== null) {
+            if (in_array($requestedStatus, [TicketStateMachine::STATUS_ID_PENDING, TicketStateMachine::STATUS_ID_ON_HOLD], true)) {
+                return [
+                    'status' => 422,
+                    'data' => [
+                        'message' => 'Employees cannot set Pending or On Hold directly. Send an On Hold request for Customer Service to review.',
+                        'code' => 'HOLD_APPROVAL_REQUIRED',
+                    ],
+                ];
+            }
+            if ($requestedStatus !== (int) $ticket->ticket_status_ID
+                && DB::table(HoldRequestRecorder::TABLE)->where('ticket_ID', $ticketId)->where('status', HoldRequestRecorder::STATUS_PENDING)->exists()) {
+                return [
+                    'status' => 409,
+                    'data' => [
+                        'message' => 'On Hold request pending CS review. The status cannot change until Customer Service decides.',
+                        'code' => 'HOLD_REQUEST_PENDING',
+                    ],
+                ];
+            }
         }
 
         // 2. Reject status 11 (On Hold) via generic update endpoint
@@ -1492,6 +1735,33 @@ class TicketService
             ];
         }
 
+        // An escalation must reach someone: the department's team lead, or else the branch admin.
+        // Superadmins never stand in, so with neither (and no explicit assignee) it is refused.
+        if ($statusToSet === 5 && empty($validated['assigned_to'])
+            && empty(app(EscalationChain::class)->firstStep($ticket)['ids'])) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'This ticket cannot be escalated: its department has no team lead and its branch has no branch admin.',
+                    'code' => 'NO_ESCALATION_RECIPIENT',
+                ],
+            ];
+        }
+
+        // When CS picked specific team leads, at least one of them must be a valid first-step recipient.
+        if ($statusToSet === 5 && !empty($validated['escalation_recipient_ids'])) {
+            $picked = array_map('intval', $validated['escalation_recipient_ids']);
+            if (empty(array_intersect($picked, app(EscalationChain::class)->firstStep($ticket)['ids']))) {
+                return [
+                    'status' => 422,
+                    'data' => [
+                        'message' => 'None of the selected people can receive this escalation. Reload the dialog and pick from the listed team leads.',
+                        'code' => 'INVALID_ESCALATION_RECIPIENT',
+                    ],
+                ];
+            }
+        }
+
         $isReopenAttempt = ($statusToSet === 8) || ($statusToSet === 2 && in_array((int)$ticket->ticket_status_ID, [3, 4], true));
         if ($isReopenAttempt) {
             $reason = $validated['reason'] ?? $validated['rejection_reason'] ?? null;
@@ -1500,7 +1770,7 @@ class TicketService
 
         // 5. Ownership / permission checks on customer setting status 3 or 4
         if ($user instanceof \App\Models\Client && ($statusToSet === 3 || $statusToSet === 4)) {
-            if ((int)$ticket->created_by !== (int)$user->id || (int)$ticket->is_internal !== 0) {
+            if (!app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by) || (int)$ticket->is_internal !== 0) {
                 return ['status' => 403, 'data' => ['message' => 'You do not have permission to update this ticket.', 'code' => 'NOT_OWNER']];
             }
         }
@@ -1546,6 +1816,9 @@ class TicketService
             if ($customerEditError !== null) {
                 return $customerEditError;
             }
+            // The category may now follow a new item, so the SLA recalculation below sees it.
+            $attemptsCategoryChange = array_key_exists('problem_category_ID', $validated) && $validated['problem_category_ID'] !== null
+                && (int) $validated['problem_category_ID'] !== (int) $ticket->problem_category_ID;
         } else {
             // Staff / Employee edits:
             // Category edits: Customer service, admin, superadmin may edit on any non-closed ticket.
@@ -1558,6 +1831,11 @@ class TicketService
                     ],
                 ];
             }
+        }
+
+        // A new category must be visible to the ticket's own branch (its stored branch_id).
+        if ($attemptsCategoryChange && ($visibilityError = $this->categoryVisibilityError((int) $validated['problem_category_ID'], $ticket->branch_id ?? null))) {
+            return $visibilityError;
         }
 
         // Spec 0043 (AC-20): nobody is assigned to a ticket that still needs classification.
@@ -1621,6 +1899,7 @@ class TicketService
                 }
                 $hasAssignment = DB::table('ticket_assignments')
                     ->where('ticket_ID', $ticketId)
+                    ->where('assignment_status', '!=', 'department_closed')
                     ->exists();
                 if (!$hasAssignment) {
                     return ['status' => 422, 'data' => ['message' => 'Cannot resolve ticket: No employees are assigned.']];
@@ -1776,6 +2055,12 @@ class TicketService
                 // Spec 0039 (AC-3): Resolved, Closed or Discarded ends every holding period.
                 if ((int) $ticket->ticket_status_ID !== $statusToSet) {
                     $this->periods()->releaseForStatus($ticketId, $statusToSet);
+
+                    // Spec 0048 (AC-16): a status change that does not end On Hold cancels a pending hold request.
+                    $endsOnHold = $this->stateMachine->resolveTargetState($statusToSet, $ticket) === TicketStateMachine::STATE_ON_HOLD;
+                    if (!$endsOnHold) {
+                        app(HoldRequestRecorder::class)->cancelForTransition((int) $ticketId, $statusToSet);
+                    }
                 }
 
                 if ($actorType === 'employee') {
@@ -1861,19 +2146,80 @@ class TicketService
             }
         });
 
+        // This endpoint writes status and assignee directly, so it tells the escalation countdown
+        // itself: leaving Escalated ends it, and a team lead reassigning counts as acting on it.
+        try {
+            $stepUp = app(EscalationStepUpService::class);
+            $staffActorId = $actorType === 'customer' ? null : ((int) $assignedBy ?: null);
+            if ($statusToSet !== null && $statusToSet !== 5 && (int) $ticket->ticket_status_ID !== $statusToSet) {
+                $stepUp->onStatusChanged($ticketId, (int) $ticket->ticket_status_ID, $statusToSet, $staffActorId);
+            }
+            if (collect($changes)->contains(fn ($c) => $c['field'] === 'assigned_to')) {
+                $stepUp->onAssigneesChanged($ticketId, $staffActorId);
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Failed to update the escalation step up timer for ticket #{$ticketId}: " . $e->getMessage());
+        }
+
         if ($statusToSet === 5) {
-            $assignedManagerId = $validated['assigned_to'] ?? $ticket->assigned_to ?? null;
             $escReason = $validated['escalation_reason'] ?? $validated['reason'] ?? 'Escalated by Customer Service for supervisory review.';
             $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
             $ticketTitle = $ticket->title ?? "Ticket #{$ticketId}";
 
-            if ($assignedManagerId) {
-                $mgrTitle = "Urgent: Ticket Escalated - {$ticketRef}";
-                $mgrMessage = "Manager Alert: Ticket {$ticketRef}: \"{$ticketTitle}\" has been escalated to you. Reason: \"{$escReason}\". Immediate departmental intervention required.";
+            // Escalation goes to the team lead of each assigned employee's department (for example
+            // the IT and the Service team leads when one IT and one Service employee are assigned).
+            // A department with no team lead escalates straight to the branch admin of the ticket's
+            // branch. An explicit assigned_to still counts.
+            $escalationManagerIds = [];
+            $escalationLevel = EscalationChain::LEVEL_TEAM_LEAD;
+            try {
+                $freshTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first() ?? $ticket;
+                $step = app(EscalationChain::class)->firstStep($freshTicket);
+                // CS may narrow the first step to the team leads it picked (never anyone outside it).
+                if (!empty($validated['escalation_recipient_ids'])) {
+                    $picked = array_values(array_intersect($step['ids'], array_map('intval', $validated['escalation_recipient_ids'])));
+                    if (!empty($picked)) {
+                        $step['ids'] = $picked;
+                    }
+                }
+                $escalationLevel = $step['level'];
+                $escalationManagerIds = $step['ids'];
+            } catch (\Throwable $e) {
+                Log::warning("Failed to resolve escalation managers for ticket #{$ticketId}: " . $e->getMessage());
+            }
+            if (!empty($validated['assigned_to'])) {
+                $escalationManagerIds[] = (int) $validated['assigned_to'];
+            }
+            $escalationManagerIds = array_values(array_unique(array_filter($escalationManagerIds)));
+            $assignedManagerId = $escalationManagerIds[0] ?? null;
 
+            // The escalation managers may join the ticket conversation (messaging-service checks this).
+            $escalationAuditId = null;
+            try {
+                $escalationAuditId = app(EscalationParticipants::class)->record($ticketId, $escalationManagerIds, (int) $assignedBy, (string) $actorType, $escReason, $escalationLevel);
+            } catch (\Throwable $e) {
+                Log::warning("Failed to record escalation managers for ticket #{$ticketId}: " . $e->getMessage());
+            }
+
+            // A team lead escalation starts the countdown to the branch admin; a first step that is
+            // already the branch admin has nowhere further to go.
+            if ($escalationLevel === EscalationChain::LEVEL_TEAM_LEAD && !empty($step['ids'] ?? [])) {
+                try {
+                    app(EscalationStepUpService::class)->start($freshTicket, $step['ids'], $escalationAuditId);
+                } catch (\Throwable $e) {
+                    Log::warning("Failed to start the escalation step up timer for ticket #{$ticketId}: " . $e->getMessage());
+                }
+            }
+
+            $mgrTitle = "Urgent: Ticket Escalated - {$ticketRef}";
+            $mgrMessage = "Manager Alert: Ticket {$ticketRef}: \"{$ticketTitle}\" has been escalated to you. Reason: \"{$escReason}\". Immediate departmental intervention required.";
+            $catNameEsc = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
+            $prioNameEsc = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
+
+            foreach ($escalationManagerIds as $managerId) {
                 try {
                     $this->notificationService->notifyRecipient(
-                        (int) $assignedManagerId,
+                        $managerId,
                         'employee',
                         $mgrTitle,
                         $mgrMessage,
@@ -1883,16 +2229,16 @@ class TicketService
                             'ticket_ref' => $ticketRef,
                             'type' => 'ticket_escalated',
                             'escalation_reason' => $escReason,
+                            'escalation_level' => $escalationLevel,
                             'is_manager_alert' => true,
+                            // A branch admin opens it on their Escalations page.
+                            'link' => $escalationLevel === EscalationChain::LEVEL_BRANCH_ADMIN ? "/admin/escalations?ticket={$ticketId}" : null,
                         ],
                         'ticket_escalated'
                     );
 
-                    $catNameEsc = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
-                    $prioNameEsc = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
-
                     $this->notificationService->sendTicketEmail(
-                        (int) $assignedManagerId,
+                        $managerId,
                         $mgrTitle,
                         $mgrMessage,
                         $ticketId,
@@ -1905,7 +2251,7 @@ class TicketService
                         ]
                     );
                 } catch (\Throwable $e) {
-                    Log::warning("Failed to dispatch manager escalation notification for ticket #{$ticketId}: " . $e->getMessage());
+                    Log::warning("Failed to dispatch manager escalation notification for ticket #{$ticketId} (manager {$managerId}): " . $e->getMessage());
                 }
             }
 
@@ -1915,6 +2261,7 @@ class TicketService
                     'status' => 'Escalated',
                     'status_id' => 5,
                     'assigned_to' => $assignedManagerId,
+                    'manager_ids' => $escalationManagerIds,
                     'escalation_reason' => $escReason,
                 ]);
             } catch (\Throwable $e) {
@@ -2057,18 +2404,27 @@ class TicketService
                     $customerData
                 );
 
-                if ($ticket->requested_by) {
-                    $this->notificationService->notifyRecipient(
-                        $ticket->requested_by,
-                        'employee',
-                        'Ticket Updated',
-                        "Your requested ticket {$ticketRefFields} {$detailText}.",
-                        $ticketId
-                    );
-                }
-
                 $catName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
                 $prioName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
+
+                // "Ticket Updated" does not name an event, so status changes pick their template here.
+                // Priority changes have no template and use the branded fallback email.
+                $emailEventKey = null;
+                $emailData = [];
+                if ($field === 'ticket_status_ID') {
+                    $emailEventKey = match ($newStatus) {
+                        'Resolved' => 'ticket_resolved',
+                        'Closed'   => 'ticket_closed',
+                        default    => 'ticket_status_changed',
+                    };
+                    $emailData = [
+                        'previous_status' => (string) $oldStatus,
+                        'ticket_status'   => (string) $newStatus,
+                        'resolved_at'     => now()->format('M j, Y g:i A'),
+                        'closed_at'       => now()->format('M j, Y g:i A'),
+                    ];
+                }
+
                 $this->notificationService->sendCustomerEmail(
                     $ticket->created_by,
                     $customerTitle,
@@ -2076,7 +2432,9 @@ class TicketService
                     $ticketId,
                     $ticket->title,
                     $catName,
-                    $prioName
+                    $prioName,
+                    $emailEventKey,
+                    $emailData
                 );
             }
         }
@@ -2151,11 +2509,31 @@ class TicketService
     /**
      * Discard an unassigned open ticket.
      */
-    public function destroyTicket(int $ticketId, $user): array
+    /**
+     * Cancel a ticket (status Cancelled, stored as "Discarded"). Customers cancel their own open
+     * tickets; Customer Service and admins cancel duplicates, spam or tickets raised in error and
+     * must say why, so the cancellation stays out of resolution metrics with a recorded reason.
+     */
+    public function destroyTicket(int $ticketId, $user, ?string $reason = null): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+
+        $reason = trim((string) $reason);
+        $isClient = $user instanceof \App\Models\Client;
+        if (!$isClient && ($denied = $this->staffCancelDenied($ticket, $user))) {
+            return $denied;
+        }
+        if (!$isClient && RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'A reason is required to cancel a ticket.',
+                    'errors' => ['reason' => ['A reason is required to cancel a ticket.']],
+                ],
+            ];
         }
 
         $currentState = $this->stateMachine->resolveState($ticket);
@@ -2174,28 +2552,76 @@ class TicketService
             ];
         }
 
-        if ($user instanceof \App\Models\Client && (int)$ticket->created_by !== (int)$user->id) {
+        if ($user instanceof \App\Models\Client && !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
             return ['status' => 403, 'data' => ['message' => 'You do not have permission to discard this ticket.']];
         }
 
-        return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, [], $user);
+        // A customer may discard only a ticket that was never delegated to an employee. The state
+        // check above alone is not enough: a ticket returned to CS is In Progress (CS-owned) again
+        // but has already been worked on by an employee.
+        if ($user instanceof \App\Models\Client) {
+            $delegated = !empty($ticket->assigned_to)
+                || DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->exists();
+            if ($delegated) {
+                return [
+                    'status' => 422,
+                    'data' => [
+                        'message' => 'This ticket has already been delegated to an employee and can no longer be discarded. Please contact Customer Service.',
+                        'code' => 'TICKET_ALREADY_DELEGATED',
+                    ],
+                ];
+            }
+        }
+
+        $context = $reason !== '' ? ['reason' => $reason] : [];
+        return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, $context, $user);
+    }
+
+    /**
+     * Whether an On Hold based custom status can still be applied to this ticket: active, with the
+     * On Hold base, and allowed by the live matrix from the ticket's current state. Used when a
+     * hold request is approved, where an unavailable status falls back to plain On Hold.
+     */
+    protected function customHoldStillAvailable(object $ticket, int $customStatusId): bool
+    {
+        $row = app(CustomTicketStatusService::class)->findActive($customStatusId);
+        if (!$row || $row['base_state'] !== CustomStatusLabel::BASE_ON_HOLD) {
+            return false;
+        }
+        try {
+            $this->stateMachine->assertCustomAllowed($ticket, $this->stateMachine->resolveState($ticket), $customStatusId);
+            return true;
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**
      * Put an in-progress ticket on hold.
+     *
+     * Spec 0048 $options (used when CS approves an employee hold request):
+     *   hold_request_id             the request being approved, closed in the hold transaction
+     *   hold_request_note           the optional CS approval note
+     *   skip_assignee_notify_emp_id the requester, who gets "Hold request approved" instead (AC-12)
+     *   custom_status_id            an On Hold based custom status to show instead of plain On Hold
+     *   custom_status_fallback      true when approving a hold request: if the requested status was
+     *                               archived or is no longer allowed, hold as plain On Hold and note
+     *                               "requested status no longer available" instead of refusing
      */
-    public function holdTicket(int $ticketId, $user, ?string $reason = null): array
+    public function holdTicket(int $ticketId, $user, ?string $reason = null, array $options = []): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
         }
 
-        if (!RoleHelper::isCsOrAdmin($user)) {
+        // A team lead may hold a ticket they supervise (escalated to them or breaching in their department).
+        if (!RoleHelper::isCsOrAdmin($user)
+            && !app(EscalationChain::class)->supervisesAsTeamLead($ticket, (int) ($user->emp_id ?? 0))) {
             return [
                 'status' => 403,
                 'data' => [
-                    'message' => 'Only Customer Service or Administrators can put a ticket on hold.',
+                    'message' => 'Only Customer Service, Administrators, or the supervising team lead can put a ticket on hold.',
                     'code' => 'FORBIDDEN',
                 ],
             ];
@@ -2223,7 +2649,29 @@ class TicketService
         }
 
         try {
-            $result = $this->stateMachine->applyTransition($ticketId, 'hold', ['reason' => $trimmedReason], $user);
+            $holdContext = ['reason' => $trimmedReason];
+            if (!empty($options['hold_request_id'])) {
+                $holdContext['hold_request_id'] = (int) $options['hold_request_id'];
+                $holdContext['hold_request_note'] = $options['hold_request_note'] ?? null;
+                // The reason is the requesting employee's words, so its staff note is theirs, not the approver's.
+                if (!empty($options['hold_reason_author_id'])) {
+                    $holdContext['hold_reason_author_id'] = (int) $options['hold_reason_author_id'];
+                }
+            }
+            if (!empty($options['custom_status_id'])) {
+                $customId = (int) $options['custom_status_id'];
+                if (!empty($options['custom_status_fallback'])) {
+                    $holdContext['custom_status_fallback'] = true;
+                    if (!$this->customHoldStillAvailable($ticket, $customId)) {
+                        $customId = 0;
+                        $holdContext['custom_status_note'] = 'requested status no longer available';
+                    }
+                }
+                if ($customId > 0) {
+                    $holdContext['custom_status_id'] = $customId;
+                }
+            }
+            $result = $this->stateMachine->applyTransition($ticketId, 'hold', $holdContext, $user);
 
             if (($result['status'] ?? 0) === 200 && !empty($result['data']['transitioned'])) {
                 // TODO: TS005 per-user notification preferences
@@ -2260,7 +2708,8 @@ class TicketService
                         );
                     }
 
-                    if (!empty($ticket->assigned_to)) {
+                    $skipAssignee = (int) ($options['skip_assignee_notify_emp_id'] ?? 0);
+                    if (!empty($ticket->assigned_to) && (int) $ticket->assigned_to !== $skipAssignee) {
                         $this->notificationService->notifyRecipient(
                             (int) $ticket->assigned_to,
                             'employee',
@@ -2300,15 +2749,33 @@ class TicketService
             return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
         }
 
-        if (!RoleHelper::isCsOrAdmin($user)) {
+        // An employee assigned to the ticket may resume it too: an On Hold ticket must be
+        // resumed before it can be resolved, and the assignee is the one resolving it.
+        $resumingEmpId = (int) ($user->emp_id ?? 0);
+        $isAssignee = $resumingEmpId > 0 && (
+            (int) ($ticket->assigned_to ?? 0) === $resumingEmpId
+            || DB::table('ticket_assignments')
+                ->where('ticket_ID', $ticketId)
+                ->where('employee_ID', $resumingEmpId)
+                ->exists()
+        );
+        $isCsOrAdmin = RoleHelper::isCsOrAdmin($user);
+        // The team lead who held it, or one supervising it, may resume it too.
+        $isSupervisingLead = !$isCsOrAdmin && !$isAssignee && (
+            app(EscalationChain::class)->heldByTeamLead($ticket, $resumingEmpId)
+            || app(EscalationChain::class)->supervisesAsTeamLead($ticket, $resumingEmpId)
+        );
+
+        if (!$isCsOrAdmin && !$isAssignee && !$isSupervisingLead) {
             return [
                 'status' => 403,
                 'data' => [
-                    'message' => 'Only Customer Service or Administrators can resume a ticket from on hold.',
+                    'message' => 'Only Customer Service, Administrators, the assigned employee, or the supervising team lead can resume a ticket from on hold.',
                     'code' => 'FORBIDDEN',
                 ],
             ];
         }
+        $resumedByAssignee = $isAssignee && !$isCsOrAdmin;
 
         try {
             $result = $this->stateMachine->applyTransition($ticketId, 'resume', [], $user);
@@ -2342,7 +2809,25 @@ class TicketService
                         );
                     }
 
-                    if (!empty($ticket->assigned_to)) {
+                    if ($resumedByAssignee) {
+                        // Tell the CSR who delegated the ticket that the employee resumed it.
+                        $delegatorId = (int) (DB::table('ticket_assignments')
+                            ->where('ticket_ID', $ticketId)
+                            ->where('employee_ID', $resumingEmpId)
+                            ->value('assigned_by') ?? 0);
+                        if ($delegatorId > 0 && $delegatorId !== $resumingEmpId) {
+                            $emp = DB::table('employees')->where('emp_id', $resumingEmpId)->first();
+                            $empName = $emp ? trim($emp->first_name . ' ' . $emp->last_name) : 'The assigned employee';
+                            $this->notificationService->notifyRecipient(
+                                $delegatorId,
+                                'employee',
+                                'Ticket Resumed',
+                                "{$empName} resumed Ticket {$ticketRef} from On Hold. It is back in progress.",
+                                $ticketId,
+                                $resumeData
+                            );
+                        }
+                    } elseif (!empty($ticket->assigned_to)) {
                         $this->notificationService->notifyRecipient(
                             (int) $ticket->assigned_to,
                             'employee',
@@ -2391,7 +2876,7 @@ class TicketService
     /**
      * Close a resolved ticket.
      */
-    public function closeTicket(int $ticketId, $user): array
+    public function closeTicket(int $ticketId, $user, ?string $remarks = null, ?string $expectedUpdatedAt = null): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
@@ -2399,7 +2884,7 @@ class TicketService
         }
 
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            if ((int)$ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
                     'status' => 403,
                     'data' => [
@@ -2409,17 +2894,34 @@ class TicketService
                 ];
             }
         } else {
-            if ((int)$ticket->is_internal === 1) {
-                $isRequester = isset($user->emp_id) && (int)$user->emp_id === (int)$ticket->requested_by;
-                $isCsOrAdmin = RoleHelper::isCsOrAdmin($user);
-                if (!$isRequester && !$isCsOrAdmin) {
-                    return [
-                        'status' => 403,
-                        'data' => [
-                            'message' => 'Only the requester or Customer Service can close this ticket.',
-                            'code' => 'FORBIDDEN',
-                        ],
-                    ];
+            // Staff: Customer Service and admins, the requester of an internal ticket, or a team lead
+            // supervising it. A team lead never closes a Pending Evaluation ticket: CS evaluates the proof.
+            $empId = (int) ($user->emp_id ?? 0);
+            $isCsOrAdmin = RoleHelper::isCsOrAdmin($user);
+            $isRequester = (int) $ticket->is_internal === 1 && $empId > 0 && $empId === (int) $ticket->requested_by;
+            $isSupervisingLead = !$isCsOrAdmin && !$isRequester
+                && (int) $ticket->ticket_status_ID !== TicketStateMachine::STATUS_ID_PENDING_EVALUATION
+                && app(EscalationChain::class)->supervisesAsTeamLead($ticket, $empId);
+            if (!$isCsOrAdmin && !$isRequester && !$isSupervisingLead) {
+                return [
+                    'status' => 403,
+                    'data' => [
+                        'message' => (int) $ticket->is_internal === 1
+                            ? 'Only the requester, Customer Service, or the supervising team lead can close this ticket.'
+                            : 'Only Customer Service or the supervising team lead can close this ticket.',
+                        'code' => 'FORBIDDEN',
+                    ],
+                ];
+            }
+
+            if ($isCsOrAdmin && $empId > 0) {
+                $conflict = DB::transaction(function () use ($ticketId, $empId, $expectedUpdatedAt) {
+                    $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                    return app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                        ->mutationConflict($ticketId, $empId, $locked, $expectedUpdatedAt);
+                });
+                if ($conflict !== null) {
+                    return $conflict;
                 }
             }
         }
@@ -2431,7 +2933,34 @@ class TicketService
         }
 
         try {
-            return $this->stateMachine->applyTransition($ticketId, 'close', [], $user);
+            $context = [];
+            $remarks = trim((string) $remarks);
+            if ($remarks !== '') {
+                $context['reason'] = $remarks;
+            }
+            $result = $this->stateMachine->applyTransition($ticketId, 'close', $context, $user);
+
+            if ((int) ($result['status'] ?? 500) < 300) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+            }
+
+            // Keep the remarks next to the ticket's other staff notes.
+            if ($remarks !== '' && !($user instanceof \App\Models\Client) && !empty($user->emp_id)
+                && (int) ($result['status'] ?? 500) < 300) {
+                try {
+                    DB::table('internal_notes')->insert([
+                        'ticket_id' => $ticketId,
+                        'employee_id' => (int) $user->emp_id,
+                        'note' => 'Resolve remarks: ' . $remarks,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                } catch (\Throwable $e) {
+                    Log::warning("Could not save resolve remarks note for ticket #{$ticketId}: " . $e->getMessage());
+                }
+            }
+
+            return $result;
         } catch (\App\Exceptions\InvalidTicketTransitionException $e) {
             return [
                 'status' => 422,
@@ -2479,7 +3008,7 @@ class TicketService
 
         // Ownership checks
         if ($user instanceof \App\Models\Client) {
-            if ((int)$ticket->is_internal !== 0 || (int)$ticket->created_by !== (int)$user->id) {
+            if ((int)$ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
                     'status' => 403,
                     'data' => [
@@ -2559,6 +3088,7 @@ class TicketService
         if (!$previousAssignedTo) {
             $previousAssignedTo = DB::table('ticket_assignments')
                 ->where('ticket_ID', $ticketId)
+                ->where('assignment_status', '!=', 'department_closed')
                 ->orderByDesc('assignment_ID')
                 ->value('employee_ID');
         }
@@ -2699,6 +3229,12 @@ class TicketService
             ? (int) $validated['problem_category_ID']
             : $oldCategory;
 
+        // A new category must be visible to the ticket's own branch (its stored branch_id).
+        if ($newCategory !== null && $newCategory !== $oldCategory
+            && ($visibilityError = $this->categoryVisibilityError($newCategory, $ticket->branch_id ?? null))) {
+            return $visibilityError;
+        }
+
         // Spec 0043 (AC-20): Service needs one of the customer's registered machines; Software clears it.
         $resolver = app(CategoryDepartmentResolver::class);
         $oldMachine = $ticket->machine_ID !== null ? (int) $ticket->machine_ID : null;
@@ -2718,9 +3254,10 @@ class TicketService
                 ];
             }
             if (empty($ticket->is_internal) && $newMachine !== $oldMachine) {
+                // Any machine registered by an account of the ticket's hospital.
                 $owned = DB::table('machines')
                     ->where('machine_ID', $newMachine)
-                    ->where('client_ID', (int) $ticket->created_by)
+                    ->whereIn('client_ID', app(HospitalScope::class)->memberIds((int) $ticket->created_by))
                     ->exists();
                 if (!$owned) {
                     return [
@@ -2762,7 +3299,7 @@ class TicketService
         }
 
         $slaRecalc = null;
-        DB::transaction(function () use (
+        $lockConflict = DB::transaction(function () use (
             $ticketId,
             $newCategory,
             $newPriority,
@@ -2773,8 +3310,16 @@ class TicketService
             $reassignmentNeeded,
             $newMachine,
             $oldMachine,
+            $validated,
             &$slaRecalc
         ) {
+            $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+            $conflict = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                ->mutationConflict($ticketId, (int) $actorId, $locked, $validated['expected_updated_at'] ?? null);
+            if ($conflict !== null) {
+                return $conflict;
+            }
+
             // The ticket number is never touched here (AC-7): it is fixed at creation.
             DB::table('tickets')->where('ticket_ID', $ticketId)->update([
                 'problem_category_ID' => $newCategory,
@@ -2805,7 +3350,13 @@ class TicketService
                 ]),
                 'created_at' => now(),
             ]);
+
+            return null;
         });
+
+        if ($lockConflict !== null) {
+            return $lockConflict;
+        }
 
         $department = $resolver->resolve($newCategory);
 
@@ -2884,11 +3435,90 @@ class TicketService
     }
 
     /**
-     * Cancel / Discard a ticket.
+     * Staff who may cancel a ticket: Customer Service and admins, or the requester of an internal
+     * ticket. Null when allowed, otherwise the 403 response.
      */
-    public function cancelTicket(int $ticketId, $user): array
+    protected function staffCancelDenied(object $ticket, $user): ?array
     {
-        return $this->stateMachine->applyTransition($ticketId, 'cancel', [], $user);
+        $empId = (int) ($user->emp_id ?? 0);
+        $isRequester = (int) ($ticket->is_internal ?? 0) === 1 && $empId > 0 && $empId === (int) ($ticket->requested_by ?? 0);
+        if (RoleHelper::isCsOrAdmin($user) || $isRequester) {
+            return null;
+        }
+
+        return [
+            'status' => 403,
+            'data' => [
+                'message' => 'Only Customer Service, Administrators, or the requester can cancel this ticket.',
+                'code' => 'FORBIDDEN',
+            ],
+        ];
+    }
+
+    /**
+     * Cancel / Discard a ticket.
+     *
+     * Customer Service and admins must give a reason (at least 3 characters), recorded in the
+     * audit log and timeline, the same rule the DELETE endpoint applies.
+     */
+    public function cancelTicket(int $ticketId, $user, ?string $reason = null, ?string $expectedUpdatedAt = null): array
+    {
+        // Customers go through the discard path so the same-hospital and never-delegated
+        // checks apply on this endpoint too.
+        if ($user instanceof \App\Models\Client) {
+            return $this->destroyTicket($ticketId, $user);
+        }
+
+        $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        if (!$ticket) {
+            return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+        if ($denied = $this->staffCancelDenied($ticket, $user)) {
+            return $denied;
+        }
+
+        $empId = (int) ($user->emp_id ?? 0);
+        if (RoleHelper::isCsOrAdmin($user) && $empId > 0) {
+            $conflict = DB::transaction(function () use ($ticketId, $empId, $expectedUpdatedAt) {
+                $locked = DB::table('tickets')->where('ticket_ID', $ticketId)->lockForUpdate()->first();
+                return app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+                    ->mutationConflict($ticketId, $empId, $locked, $expectedUpdatedAt);
+            });
+            if ($conflict !== null) {
+                return $conflict;
+            }
+        }
+
+        $reason = trim((string) $reason);
+        if (RoleHelper::isCsOrAdmin($user) && mb_strlen($reason) < 3) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => 'A reason is required to cancel a ticket.',
+                    'errors' => ['reason' => ['A reason is required to cancel a ticket.']],
+                ],
+            ];
+        }
+
+        $context = $reason !== '' ? ['reason' => $reason] : [];
+        try {
+            $result = $this->stateMachine->applyTransition($ticketId, 'cancel', $context, $user);
+        } catch (\App\Exceptions\InvalidTicketTransitionException $e) {
+            return [
+                'status' => 422,
+                'data' => [
+                    'message' => $e->getMessage(),
+                    'code' => 'INVALID_TICKET_TRANSITION',
+                    'from_status' => $e->fromStatus,
+                    'to_status' => $e->toStatus,
+                    'allowed_statuses' => $e->allowedStatuses,
+                ],
+            ];
+        }
+        if ((int) ($result['status'] ?? 500) < 300) {
+            app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
+        }
+        return $result;
     }
 
     /**
@@ -2909,7 +3539,7 @@ class TicketService
 
         // 1. Server-side access control
         if ($user instanceof \App\Models\Client) {
-            if ((int) $ticket->is_internal !== 0 || (int) $ticket->created_by !== (int) $user->id) {
+            if ((int) $ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
                     'status' => 403,
                     'data' => [
@@ -2920,7 +3550,7 @@ class TicketService
             }
         } else {
             $role = strtolower(trim((string) ($user->role ?? '')));
-            $isCSOrAdmin = in_array($role, ['customer service', 'customer support', 'cs', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin'], true);
+            $isCSOrAdmin = RoleHelper::isCsOrAdmin($user);
 
             $empId = $user->emp_id ?? $user->id ?? null;
             $isAssigned = ((int) $ticket->assigned_to === (int) $empId);

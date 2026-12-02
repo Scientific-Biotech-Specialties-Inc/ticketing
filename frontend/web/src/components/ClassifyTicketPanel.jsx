@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { getTicketFormOptions, reclassifyTicket } from '@/services/ticketService';
+import { isCategoryVisibleTo } from '@/utils/categoryVisibility';
 
 /** Spec 0043 (AC-20): a ticket whose AI classification failed has no category yet. */
 export const ticketNeedsClassification = (ticket) => Boolean(
@@ -27,8 +28,13 @@ export default function ClassifyTicketPanel({ ticket, onClassified }) {
 
   useEffect(() => {
     let active = true;
-    getTicketFormOptions()
-      .then((opts) => { if (active) setCategories(opts?.problem_categories || []); })
+    // Always fetch fresh so newly configured categories are offered right away.
+    getTicketFormOptions({ forceRefresh: true })
+      .then((opts) => {
+        if (!active) return;
+        const branchId = ticket?.branch_id ? String(ticket.branch_id) : null;
+        setCategories((opts?.problem_categories || []).filter((c) => isCategoryVisibleTo(c, branchId)));
+      })
       .catch(() => { if (active) setError('Could not load the categories. Close and try again.'); });
     return () => { active = false; };
   }, []);

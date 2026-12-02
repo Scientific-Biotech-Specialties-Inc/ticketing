@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Ticketing\Reporting\BranchScope;
 
 /**
  * Per agent summary for the CS "My Dashboard" (spec 0028 AC-12).
@@ -19,10 +20,10 @@ use Illuminate\Support\Facades\Log;
 class CsDashboardSummaryService
 {
     /** Resolved, Closed and Discarded tickets no longer need triage. */
-    private const FINISHED_STATUS_IDS = \App\Support\TicketStatusBuckets::FINISHED_IDS;
+    private const FINISHED_STATUS_IDS = \Ticketing\Reporting\TicketStatusBuckets::FINISHED_IDS;
 
     /** Resolved tickets are still tracked until the customer closes them, so only Closed and Discarded drop out. */
-    private const CLOSED_STATUS_IDS = \App\Support\TicketStatusBuckets::CLOSED_IDS;
+    private const CLOSED_STATUS_IDS = \Ticketing\Reporting\TicketStatusBuckets::CLOSED_IDS;
     private const RESOLVED_STATUS_ID = 3;
 
     public function __construct(protected SLAService $slaService)
@@ -35,7 +36,7 @@ class CsDashboardSummaryService
         $branchId = isset($user->branch_id) && $user->branch_id !== null ? (int) $user->branch_id : null;
         // Same branch rules as every other dashboard: the main branch also owns tickets saved with no
         // branch (NULL, '' or a legacy 'main'), which a plain `branch_id = 1` comparison would hide.
-        $branch = $branchId !== null ? app(TicketDashboardService::class)->resolveBranchScope($user) : null;
+        $branch = $branchId !== null ? BranchScope::resolve($user) : null;
 
         $partialErrors = [];
         $queued = $this->section('queued_tickets', $partialErrors, fn () => $this->queued($branch, $limit));
@@ -94,12 +95,15 @@ class CsDashboardSummaryService
                 't.*',
                 'ts.status_name',
                 'tp.priority_name',
+                'tp.color_code as priority_color',
                 'c.client_name',
+                'c.email as client_email',
+                'req.email as requester_email',
                 DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_name")
             );
 
         if ($branch !== null) {
-            app(TicketDashboardService::class)->applyBranchTicketFilter($q, $branch);
+            BranchScope::applyTicketFilter($q, $branch);
         }
 
         return $q;
@@ -153,7 +157,7 @@ class CsDashboardSummaryService
                 DB::raw("TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) as requested_by_name")
             );
         if ($branch !== null) {
-            app(TicketDashboardService::class)->applyBranchTicketFilter($q, $branch);
+            BranchScope::applyTicketFilter($q, $branch);
         }
 
         $rows = $q->orderBy('rr.requested_at')->get();
@@ -257,8 +261,12 @@ class CsDashboardSummaryService
             'customer' => (bool) ($row->is_internal ?? false)
                 ? (($row->requester_name ?? '') !== '' ? $row->requester_name : 'Internal Requester')
                 : ($row->client_name ?: 'Unknown Customer'),
+            'customer_email' => (bool) ($row->is_internal ?? false)
+                ? (($row->requester_email ?? null) ?: null)
+                : (($row->client_email ?? null) ?: null),
             'status' => $row->status_name,
             'priority' => $row->priority_name,
+            'priority_color' => $row->priority_color ?? null,
             'sla_status' => $sla['status'] ?? 'On Track',
             'due_at' => $sla['due_at'] ?? null,
             'created_at' => $row->created_at,

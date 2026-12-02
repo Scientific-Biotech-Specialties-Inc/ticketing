@@ -24,7 +24,9 @@ class EmployeeDirectoryController extends Controller
             $resp = \Illuminate\Support\Facades\Http::timeout(3)
                 ->withHeaders(['X-Internal-Secret' => $secret])
                 ->get("{$authUrl}/api/internal/users-by-roles", [
-                    'roles' => 'Engineer,Manager,Employee,Supervisor',
+                    // Branch admins are synced too: escalations and branch alerts need their local row
+                    // (role admin, scoped to their branch). They are never assignable to tickets.
+                    'roles' => 'Engineer,Manager,Employee,Supervisor,Branch Admin',
                 ]);
 
             if (!$resp->successful()) {
@@ -116,7 +118,10 @@ class EmployeeDirectoryController extends Controller
                         'is_active' => (int) ($u['is_active'] ?? 1),
                         'last_synced_at' => now(),
                     ]);
+                    // Spec 0045 (AC-14): a move to a department that does not handle tickets clears the designation.
+                    \Ticketing\Auth\Access\TicketingAccess::handleDepartmentChange($existing, $dept, 'employee-service sync');
                 } else {
+                    // Spec 0045 (AC-9): new staff arrive with is_ticketing_employee false (column default).
                     $newId = (isset($u['id']) && (int)$u['id'] > 0) ? (int)$u['id'] : ((int)DB::table('employees')->max('emp_id') + 1);
                     DB::table('employees')->insert([
                         'emp_id' => $newId,
@@ -141,6 +146,13 @@ class EmployeeDirectoryController extends Controller
             DB::table('employees')->whereNotIn('email', $authEmails)->update(['is_active' => 0]);
         } catch (\Throwable $e) {
             // Silently fallback so normal operation is never disrupted
+        }
+
+        // Deactivations and department moves can leave a routed ticket with no manager to act on it.
+        try {
+            app(\App\Services\DepartmentRoutingService::class)->returnOrphanedRoutes();
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Returning orphaned department routes failed', ['error' => $e->getMessage()]);
         }
     }
 
@@ -199,10 +211,13 @@ class EmployeeDirectoryController extends Controller
                     $rules = $res->json('value') ?? $res->json();
                     if (is_array($rules)) {
                         $key = strtolower(trim($categoryName));
-                        return $rules[$key] ?? null;
+                        return $rules[$key] ?? '';
                     }
                 }
-                return null;
+                // Cache::remember never stores null, so "no rule" is cached as '' to avoid calling
+                // configuration-service on every eligibility request; '' falls through to the
+                // keyword rules below exactly like null did.
+                return '';
             });
             if ($configuredTrack && in_array(strtolower($configuredTrack), ['service', 'it', 'others'], true)) {
                 return strtolower($configuredTrack);
@@ -354,9 +369,97 @@ class EmployeeDirectoryController extends Controller
     }
 
     /**
+     * Resolve the caller from an optional Bearer token or cookie without rejecting unauthenticated callers.
+     */
+    public static function resolveOptionalUser(Request $request): ?object
+    {
+        if ($request->user()) {
+            return $request->user();
+        }
+
+        $token = null;
+        $authHeader = $request->header('Authorization');
+        if ($authHeader && str_starts_with($authHeader, 'Bearer ')) {
+            $token = substr($authHeader, 7);
+        } elseif ($request->cookie('access_token')) {
+            $token = $request->cookie('access_token');
+        }
+
+        if (!$token) {
+            return null;
+        }
+
+        try {
+            $parts = explode('.', $token);
+            if (count($parts) === 3 || (app()->environment('local') && $token === 'frontend-dev-token')) {
+                $verify = new \App\Http\Middleware\VerifyEmployeeJwt();
+                $verify->handle($request, fn ($req) => null);
+                return $request->user();
+            }
+        } catch (\Throwable $e) {
+            // Optional auth check: leave user null when token cannot be verified.
+        }
+
+        return null;
+    }
+
+    /**
+     * True when the authenticated actor is a Customer Service user (not Admin/SuperAdmin or Service/IT manager).
+     */
+    public static function isCustomerServiceActor(?object $user): bool
+    {
+        if (!$user || $user instanceof \App\Models\Client) {
+            return false;
+        }
+
+        $role = strtolower(trim((string) ($user->role ?? '')));
+        $dept = strtolower(trim((string) ($user->department ?? '')));
+
+        if (in_array($role, ['admin', 'superadmin', 'super admin', 'it admin', 'administrator', 'system administrator'], true)) {
+            return false;
+        }
+
+        if (in_array($role, [
+            'customer service',
+            'customer support',
+            'cs',
+            'head of cs',
+            'head of customer service',
+            'cs_manager',
+            'cs manager',
+            'customer support manager',
+        ], true)) {
+            return true;
+        }
+
+        return in_array($dept, ['customer service', 'customer support'], true)
+            && !in_array($dept, ['service', 'it', 'it support'], true);
+    }
+
+    /**
+     * True when the employee is a department manager or team lead (distinct from senior engineers).
+     */
+    public static function isTeamLeadOrManager(object $emp): bool
+    {
+        if (app(\App\Services\DepartmentManagerResolver::class)->isManager($emp)) {
+            return true;
+        }
+
+        $role = strtolower(trim((string) ($emp->role ?? '')));
+        $pos = strtolower(trim((string) ($emp->position_level ?? '')));
+        $tech = strtolower(trim((string) ($emp->technical_role ?? '')));
+
+        return $pos === 'lead'
+            || str_contains($role, 'team lead')
+            || str_contains($role, 'team_lead')
+            || str_contains($tech, 'team lead')
+            || str_contains($tech, 'team_lead');
+    }
+
+    /**
      * Check if an employee qualifies for a category track and branch (TS110).
      */
-    public static function checkEligibility($emp, $ticket = null, string $track = 'service', ?array $rule = null, bool $isEscalation = false): array
+    public static function checkEligibility($emp, $ticket = null, string $track = 'service', ?array $rule = null, bool $isEscalation = false, bool $excludeTeamLeads = false): array
     {
         $dept = strtolower(trim((string) ($emp->department ?? '')));
         $role = strtolower(trim((string) ($emp->role ?? '')));
@@ -377,6 +480,14 @@ class EmployeeDirectoryController extends Controller
             return [
                 'eligible' => false,
                 'reason' => "Employee department '{$emp->department}' does not qualify. Required: Service or IT.",
+            ];
+        }
+
+        // CS should route to the department queue rather than assigning team leads/managers directly.
+        if ($excludeTeamLeads && !$isEscalation && self::isTeamLeadOrManager($emp)) {
+            return [
+                'eligible' => false,
+                'reason' => 'Team leads and department managers cannot be assigned directly by Customer Service. Route to their department instead.',
             ];
         }
 
@@ -438,7 +549,10 @@ class EmployeeDirectoryController extends Controller
      */
     public function assignableEmployees(Request $request)
     {
-        self::autoSyncWithAuthModule();
+        // The roster sync calls the auth module over HTTP and upserts every staff row (about 2s);
+        // run it after the response so this request is not held up. This request uses the roster
+        // from the previous sync, which is refreshed at most every 60 seconds either way.
+        dispatch(fn () => self::autoSyncWithAuthModule())->afterResponse();
         $department = $request->query('department');
         $ticketId = $request->query('ticket_id');
         $track = $request->query('track');
@@ -458,9 +572,15 @@ class EmployeeDirectoryController extends Controller
 
         $query->addSelect('branch');
 
+        // Spec 0045 (AC-11): only designated ticketing employees can be picked.
+        \Ticketing\Auth\Access\TicketingAccess::onlyTicketingEmployees($query);
+
         if ($department) {
             $query->where('department', $department);
         }
+
+        // CS staff only see employees of their own branch.
+        \App\Support\CsBranchStaffScope::apply($query, self::resolveOptionalUser($request));
 
         $ticket = null;
         if ($ticketId) {
@@ -481,8 +601,19 @@ class EmployeeDirectoryController extends Controller
             ->orderBy(DB::raw("CONCAT(first_name, ' ', last_name)"))
             ->get();
 
+        $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());
+        $employees = $employees->map(function ($emp) use ($activeLeaves) {
+            $leave = $activeLeaves[(int) $emp->id] ?? null;
+            $emp->on_leave = $leave !== null;
+            $emp->active_leave = $leave;
+            return $emp;
+        });
+
         if ($resolvedTrack) {
-            $employees = $employees->filter(function ($emp) use ($ticket, $resolvedTrack, $rule) {
+            $employees = $employees->filter(function ($emp) use ($ticket, $resolvedTrack, $rule, $isEscalation) {
+                if (!empty($emp->on_leave)) {
+                    return false;
+                }
                 $res = self::checkEligibility($emp, $ticket, $resolvedTrack, $rule, $isEscalation);
                 return $res['eligible'];
             })->values();
@@ -503,7 +634,10 @@ class EmployeeDirectoryController extends Controller
      */
     public function eligibleEmployees(Request $request, int $ticketId)
     {
-        self::autoSyncWithAuthModule();
+        // The roster sync calls the auth module over HTTP and upserts every staff row (about 2s);
+        // run it after the response so this request is not held up. This request uses the roster
+        // from the previous sync, which is refreshed at most every 60 seconds either way.
+        dispatch(fn () => self::autoSyncWithAuthModule())->afterResponse();
         $ticket = null;
         if ($ticketId > 0) {
             $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
@@ -519,7 +653,9 @@ class EmployeeDirectoryController extends Controller
             ];
         }
 
+        $actor = self::resolveOptionalUser($request);
         $isEscalation = $request->boolean('is_escalation') || $request->query('context') === 'escalate';
+        $excludeTeamLeads = !$isEscalation && self::isCustomerServiceActor($actor);
         $trackOverride = $request->query('track');
         $track = $trackOverride ? strtolower(trim($trackOverride)) : self::resolveCategoryTrack($ticket);
         $categoryName = self::resolveCategoryName($ticket);
@@ -541,18 +677,33 @@ class EmployeeDirectoryController extends Controller
 
         $query->addSelect('branch');
 
+        // Spec 0045 (AC-11): only designated ticketing employees can be picked.
+        \Ticketing\Auth\Access\TicketingAccess::onlyTicketingEmployees($query);
+
         $requestedBy = $ticket->requested_by ?? null;
         if ($requestedBy) {
             $query->where('emp_id', '!=', $requestedBy);
         }
 
+        // CS staff only see employees of their own branch.
+        \App\Support\CsBranchStaffScope::apply($query, $actor);
+
         $employees = $query->orderByDesc('is_active')->orderBy('first_name')->get();
+        $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());
 
         $eligible = [];
         $ineligible = [];
 
         foreach ($employees as $emp) {
-            $eligibility = self::checkEligibility($emp, $ticket, $track, $rule, $isEscalation);
+            $eligibility = self::checkEligibility($emp, $ticket, $track, $rule, $isEscalation, $excludeTeamLeads);
+            $activeLeave = $activeLeaves[(int) $emp->id] ?? null;
+            $onLeave = $activeLeave !== null;
+            if ($onLeave && $eligibility['eligible']) {
+                $eligibility = [
+                    'eligible' => false,
+                    'reason' => "On approved leave ({$activeLeave['start_date']} to {$activeLeave['end_date']})",
+                ];
+            }
             $defaultPos = (strcasecmp((string)$emp->department, 'Service') === 0) ? 'Engineer' : 'Employee';
             $empPosLevel = $emp->position_level;
             if (empty($empPosLevel) || in_array(strtolower($empPosLevel), ['senior', 'mid', 'junior'])) {
@@ -577,7 +728,11 @@ class EmployeeDirectoryController extends Controller
                 // Presence is derived from heartbeat freshness (spec 0035). availability_status is kept for older consumers.
                 'presence' => $presenceState,
                 'last_seen_at' => $emp->last_seen_at ? \Carbon\Carbon::parse($emp->last_seen_at)->toISOString() : null,
-                'availability_status' => $presenceState === \App\Support\Presence::ONLINE ? 'available' : 'unavailable',
+                'availability_status' => $onLeave
+                    ? 'on_leave'
+                    : ($presenceState === \App\Support\Presence::ONLINE ? 'available' : 'unavailable'),
+                'on_leave' => $onLeave,
+                'active_leave' => $activeLeave,
                 'is_active' => (bool) $emp->is_active,
                 'eligible' => $eligibility['eligible'],
                 'ineligibility_reason' => $eligibility['reason'],
@@ -636,7 +791,12 @@ class EmployeeDirectoryController extends Controller
             ->when(!$request->boolean('include_inactive'), fn ($q) => $q->where('is_active', true))
             ->orderBy('name')
             ->get(['id', 'name', 'code', 'is_active'])
-            ->map(fn ($d) => ['id' => (int) $d->id, 'name' => $d->name, 'code' => $d->code, 'is_active' => (bool) $d->is_active])
+            ->map(fn ($d) => [
+                'id' => (int) $d->id,
+                'name' => $d->name,
+                'code' => $d->code,
+                'is_active' => (bool) $d->is_active,
+            ])
             ->values();
 
         return response()->json([
@@ -885,7 +1045,10 @@ class EmployeeDirectoryController extends Controller
             ->forPage($page, $perPage)
             ->get();
 
-        $formatted = $employees->map(function ($emp) {
+        $activeLeaves = app(\App\Services\EmployeeLeaveService::class)->activeLeavesByEmpIds($employees->pluck('id')->all());
+
+        $formatted = $employees->map(function ($emp) use ($activeLeaves) {
+            $activeLeave = $activeLeaves[(int) $emp->id] ?? null;
             return [
                 'id' => (int) $emp->id,
                 'name' => $emp->name,
@@ -897,6 +1060,8 @@ class EmployeeDirectoryController extends Controller
                 'branch' => $emp->branch ?? 'Main',
                 'is_active' => (bool) $emp->is_active,
                 'status' => $emp->is_active ? 'Active' : 'Inactive',
+                'on_leave' => $activeLeave !== null,
+                'active_leave' => $activeLeave,
                 'last_seen_at' => $emp->last_seen_at ?? null,
             ];
         });

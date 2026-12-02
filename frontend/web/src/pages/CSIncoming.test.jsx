@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import * as ticketService from '@/services/ticketService';
 import CSIncoming from './CSIncoming';
+import { chooseMoreAction } from '@/components/assignModalTestUtils';
 
 /**
  * Spec 0037 (AC-14 to AC-16): the Incoming queue asks the server for one filtered page,
@@ -56,12 +57,23 @@ vi.mock('@/services/ticketService', () => ({
   getDepartments: vi.fn(() => Promise.resolve([])),
   acceptTicket: vi.fn(() => Promise.resolve({})),
   getTicketFormOptions: vi.fn(() => Promise.resolve({})),
+  getCachedTicketFormOptions: vi.fn(() => null),
   prefetchTicketFormOptions: vi.fn(() => Promise.resolve({ ticket_priorities: [] })),
   respondReassignment: vi.fn(() => Promise.resolve({})),
   getTicketDetails: vi.fn(() => Promise.resolve({})),
   updateTicket: vi.fn(() => Promise.resolve({})),
+  addInternalNote: vi.fn(() => Promise.resolve({})),
+  getEligibleEmployees: vi.fn(() => Promise.resolve({ eligible_employees: [], ineligible_employees: [], eligible_count: 0 })),
+  getAssignableDepartments: vi.fn(() => Promise.resolve([])),
+  getEscalationPreview: vi.fn(() => Promise.resolve({
+    first_level: 'team_lead',
+    departments: [{ department: 'Service', team_leads: [{ id: 70, name: 'Reymie Gonzaga', email: 'reymie@example.com', department: 'Service' }] }],
+    branch_admins: [],
+  })),
   getCSFilterOptions: vi.fn(() => Promise.resolve({ departments: [], statuses: [], machines: [], categories: ['Service'], customers: ['Acme Clinic'] })),
   closeTicket: vi.fn(() => Promise.resolve({})),
+  acquireTriageLock: vi.fn(() => Promise.resolve({ triage_lock: { ticket_ID: 201, emp_id: 1, name: 'CS User' } })),
+  releaseTriageLock: vi.fn(() => Promise.resolve({ released: true })),
   CS_TICKET_REFRESH_EVENT: 'cs:tickets:refresh',
 }));
 
@@ -143,5 +155,51 @@ describe('CSIncoming server driven queue (spec 0037)', () => {
       expect(screen.getByText('Open triage issue')).toBeInTheDocument();
     });
     expect(screen.queryByText('Already working issue')).not.toBeInTheDocument();
+  });
+
+  it('allows escalating a Pending Assignment ticket directly from the incoming queue', async () => {
+    const pendingRow = {
+      ...row(401, 'Stalled MRI repair', 'At Risk'),
+      status: 'Pending Assignment',
+      assigned: [10],
+    };
+    ticketService.getCSQueuePage.mockResolvedValue({
+      tickets: [pendingRow],
+      total: 1,
+      page: 1,
+      perPage: 10,
+      lastPage: 1,
+      slaSummary: { breached: 0, at_risk: 1, on_track: 0, paused: 0, compliant: 0, no_sla: 0 },
+      tabCounts: { open: 0, pending: 1, all: 1 },
+    });
+    ticketService.getTicketDetails.mockResolvedValueOnce(pendingRow);
+
+    render(<CSIncoming />);
+
+    fireEvent.click(await screen.findByText('Stalled MRI repair'));
+
+    await screen.findByTestId('assign-more-actions');
+    await chooseMoreAction('assign-escalate');
+
+    expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    // Nobody is picked yet, so the escalation cannot be confirmed.
+    expect(screen.getByRole('button', { name: 'Confirm Escalation' })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Escalate to Reymie Gonzaga'));
+    fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
+      target: { value: 'Technician has not accepted assignment.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Escalation' }));
+
+    await waitFor(() => {
+      expect(ticketService.updateTicket).toHaveBeenCalledWith(expect.objectContaining({
+        ticketId: 401,
+        statusId: 5,
+        escalation_reason: 'Technician has not accepted assignment.',
+        escalation_recipient_ids: [expect.any(Number)],
+        assignedByEmail: 'cs@example.com',
+      }));
+    });
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/escalated to Reymie Gonzaga/i);
   });
 });

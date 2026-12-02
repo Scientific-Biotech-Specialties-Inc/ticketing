@@ -16,6 +16,7 @@ import { Line, Bar, Doughnut } from 'react-chartjs-2';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   TrendingUp,
   Cpu,
@@ -199,6 +200,7 @@ export default function PredictiveAnalytics({
   const [showUnderlyingData, setShowUnderlyingData] = useState(false);
 
   // Check if calculation failed or if there is insufficient historical data
+  const isLoading = analyticsData?.predictive_loading === true;
   const isApiError = analyticsData?.predictive_error === true;
   const rawPredictive = analyticsData?.predictive;
   // The API reports a short history as `status: "insufficient_data"` (with `historical_basis`); older payloads used the boolean flag.
@@ -209,8 +211,74 @@ export default function PredictiveAnalytics({
 
   const daysUsed = rawPredictive?.historical_basis?.days_used ?? rawPredictive?.total_historical_tickets ?? 0;
   const minDaysRequired = rawPredictive?.historical_basis?.minimum_days_required ?? 30;
+  const modelName = rawPredictive?.historical_basis?.model || '60-Day Linear Regression';
 
-  const trendData = CONTINUOUS_TIMELINE[activePeriod] || CONTINUOUS_TIMELINE['Last 7 Days'];
+  const liveForecast = Array.isArray(rawPredictive?.volume_forecast) ? rawPredictive.volume_forecast : [];
+
+  const trendData = useMemo(() => {
+    if (liveForecast.length === 0) {
+      return {
+        ...(CONTINUOUS_TIMELINE[activePeriod] || CONTINUOUS_TIMELINE['Last 7 Days']),
+        isLiveForecast: false,
+      };
+    }
+
+    const rawHistLabels = Array.isArray(analyticsData?.dashboard?.trends?.labels)
+      ? analyticsData.dashboard.trends.labels
+      : [];
+    const rawHistValues = Array.isArray(analyticsData?.dashboard?.trends?.new)
+      ? analyticsData.dashboard.trends.new
+      : [];
+    const histCount = Math.min(rawHistLabels.length, rawHistValues.length, 7);
+    const histLabels = histCount > 0 ? rawHistLabels.slice(-histCount) : [];
+    const histValues = histCount > 0 ? rawHistValues.slice(-histCount).map((v) => Number(v ?? 0)) : [];
+
+    const projLabels = liveForecast.map((f) => (f.day_of_week ? `${f.date} (${f.day_of_week})` : f.date));
+    const projValues = liveForecast.map((f) => Number(f.predicted_volume ?? 0));
+    const projUpper = liveForecast.map((f) => Number(f.upper_bound ?? f.predicted_volume ?? 0));
+    const projLower = liveForecast.map((f) => Number(f.lower_bound ?? 0));
+
+    const labels = [...histLabels, ...projLabels];
+    const historical = [...histValues, ...projLabels.map(() => null)];
+
+    let predicted;
+    let upper;
+    let lower;
+    if (histValues.length > 0) {
+      const bridgeVal = histValues[histValues.length - 1];
+      const preNulls = histValues.slice(0, -1).map(() => null);
+      predicted = [...preNulls, bridgeVal, ...projValues];
+      upper = [...preNulls, bridgeVal, ...projUpper];
+      lower = [...preNulls, bridgeVal, ...projLower];
+    } else {
+      predicted = projValues;
+      upper = projUpper;
+      lower = projLower;
+    }
+
+    const totalProjected = projValues.reduce((sum, v) => sum + v, 0);
+    const peakItem = liveForecast.reduce(
+      (best, item) => (Number(item.predicted_volume ?? 0) > Number(best?.predicted_volume ?? -1) ? item : best),
+      null
+    );
+    const peak = peakItem
+      ? peakItem.day_of_week
+        ? `${peakItem.date} (${peakItem.day_of_week})`
+        : peakItem.date
+      : '—';
+
+    return {
+      labels,
+      historical,
+      predicted,
+      upper,
+      lower,
+      peak,
+      totalProjected,
+      isLiveForecast: true,
+    };
+  }, [liveForecast, analyticsData?.dashboard?.trends, activePeriod]);
+
   const esc = defaultEscRisk[activePeriod] || defaultEscRisk['Last 7 Days'];
   const totalEsc = (esc.low || 0) + (esc.medium || 0) + (esc.high || 0) + (esc.critical || 0) || 1;
   const critPct = Math.round(((esc.critical || 0) / totalEsc) * 100);
@@ -281,21 +349,53 @@ export default function PredictiveAnalytics({
     ? `${topRecItem.share}% Share`
     : '+12% Frequency Growth';
 
+  const rootCauses = useMemo(() => {
+    const live = analyticsData?.predictive?.root_causes?.[activePeriod];
+    if (Array.isArray(live) && live.length > 0) return live;
+    return defaultRootCause;
+  }, [analyticsData, activePeriod]);
+
+  const topPredictedIssue = rootCauses[0]?.name || 'Network Config';
+
   // ─── 1. Underlying Data Table Rows ─────────────────────────────────────
   const underlyingRows = useMemo(() => {
+    const histLen = trendData.historical.filter((v) => v !== null).length;
     return trendData.labels.map((lbl, idx) => {
       const hist = trendData.historical[idx];
       const pred = trendData.predicted[idx];
-      const isProjected = pred !== null;
+      const isHistoricalBridge = hist !== null && pred !== null;
+      const isProjected = pred !== null && !isHistoricalBridge;
+      let variance = isProjected ? '±12%' : 'Recorded';
+      if (isProjected && trendData.isLiveForecast) {
+        const forecastIdx = idx - histLen;
+        const row = liveForecast[forecastIdx];
+        if (row && row.lower_bound != null && row.upper_bound != null) {
+          variance = `${row.lower_bound} – ${row.upper_bound}`;
+        }
+      }
       return {
         label: lbl,
         actual: hist !== null ? hist : '—',
-        projected: pred !== null ? pred : '—',
+        projected: isProjected ? pred : '—',
         type: isProjected ? 'Projected Forecast' : 'Actual Historical',
-        variance: isProjected ? '±12%' : 'Recorded',
+        variance,
       };
     });
-  }, [trendData]);
+  }, [trendData, liveForecast]);
+
+  if (isLoading && !rawPredictive && !isApiError) {
+    return (
+      <div id="predictive-analytics-report" data-testid="predictive-analytics-skeleton" className="space-y-6">
+        <Skeleton className="h-20 w-full rounded-xl" />
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <Skeleton key={i} className="h-24 w-full rounded-xl" />
+          ))}
+        </div>
+        <Skeleton className="h-[340px] w-full rounded-xl" />
+      </div>
+    );
+  }
 
   // ─── Error / Unavailable State (TS057 Criteria) ────────────────────────
   if (isApiError) {
@@ -403,13 +503,15 @@ export default function PredictiveAnalytics({
         />
         <MetricCard
           title="Top Predicted Issue"
-          value={<span className="text-xl sm:text-2xl font-bold text-dark-slate block truncate" title="Network Config">Network Config</span>}
+          value={topPredictedIssue}
+          wrapValue
+          valueClassName="text-sm sm:text-base lg:text-lg font-bold text-dark-slate leading-tight line-clamp-2"
           icon={<Search className="w-5 h-5 text-accent" />}
           iconBg="bg-blue-50 text-accent"
         />
         <MetricCard
           title="Projected Peak"
-          value={<span className="text-xl sm:text-2xl font-bold text-dark-slate block truncate" title={trendData.peak}>{trendData.peak}</span>}
+          value={trendData.peak}
           icon={<Activity className="w-5 h-5 text-emerald-600" />}
           iconBg="bg-emerald-50 text-emerald-600"
         />
@@ -429,7 +531,7 @@ export default function PredictiveAnalytics({
               </p>
             </div>
             <span className="text-[11px] text-muted-foreground bg-muted/40 px-2.5 py-1 rounded-md border border-border">
-              Basis: 60-Day Linear Regression
+              Basis: {modelName}
             </span>
           </div>
 
@@ -470,7 +572,12 @@ export default function PredictiveAnalytics({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
 
         {/* 1. Ticket Volume Prediction with Projected Trend Extension (TS057 Criteria) */}
-        <div className="lg:col-span-2 bg-card rounded-xl border border-border p-5 space-y-3">
+        <div
+          className="lg:col-span-2 bg-card rounded-xl border border-border p-5 space-y-3"
+          data-pdf-chart="predictive-volume"
+          data-pdf-chart-title="Forecasted Ticket Volume Trend"
+          data-pdf-chart-subtitle={`Actual historical tickets vs projected volume (${branchName})`}
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border pb-3">
             <div>
               <div className="flex items-center gap-2">
@@ -569,7 +676,7 @@ export default function PredictiveAnalytics({
             <Info className="w-4 h-4 text-primary shrink-0 mt-0.5" />
             <div>
               <p className="font-semibold text-foreground">
-                Basis: Calculated from the last 60 days of ticket creation patterns across {branchName}.
+                Basis: Calculated from {trendData.isLiveForecast && daysUsed ? `the last ${daysUsed} days` : 'the last 60 days'} of ticket creation patterns across {branchName}.
               </p>
               <p className="text-[11px] mt-0.5">
                 Linear regression and 7-day weighted moving averages estimate an upcoming volume of ~{trendData.totalProjected} tickets, with peak influx expected on {trendData.peak}. Projections are estimates and do not automatically alter staffing.
@@ -579,7 +686,12 @@ export default function PredictiveAnalytics({
         </div>
 
         {/* 2. Recurring Issue Patterns (TS057 Criteria) */}
-        <div className="bg-card rounded-xl border border-border p-5 space-y-3">
+        <div
+          className="bg-card rounded-xl border border-border p-5 space-y-3"
+          data-pdf-chart="predictive-recurring"
+          data-pdf-chart-title="Recurring Issue Patterns"
+          data-pdf-chart-subtitle="Repeat problem categories recorded over the past 30 days"
+        >
           <div className="flex items-center justify-between border-b border-border pb-3">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-primary" />
@@ -629,7 +741,12 @@ export default function PredictiveAnalytics({
         </div>
 
         {/* 3. Equipment Risk Ratings */}
-        <div className="bg-card rounded-xl border border-border p-5 space-y-3">
+        <div
+          className="bg-card rounded-xl border border-border p-5 space-y-3"
+          data-pdf-chart="predictive-equipment"
+          data-pdf-chart-title="Equipment Risk Probability"
+          data-pdf-chart-subtitle="Equipment repair frequency and failure indicators"
+        >
           <div className="flex items-center justify-between border-b border-border pb-3">
             <div className="flex items-center gap-2">
               <Cpu className="w-4 h-4 text-primary" />
@@ -679,7 +796,12 @@ export default function PredictiveAnalytics({
         </div>
 
         {/* 4. Escalation Risk Breakdown */}
-        <div className="bg-card rounded-xl border border-border p-5 space-y-3">
+        <div
+          className="bg-card rounded-xl border border-border p-5 space-y-3"
+          data-pdf-chart="predictive-escalation"
+          data-pdf-chart-title="Predicted Escalation Risk"
+          data-pdf-chart-subtitle="Expected severity escalation distribution"
+        >
           <div className="flex items-center justify-between border-b border-border pb-3">
             <div className="flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-primary" />
@@ -753,7 +875,7 @@ export default function PredictiveAnalytics({
           </div>
 
           <div className="space-y-2 py-1">
-            {defaultRootCause.map((c) => (
+            {rootCauses.map((c) => (
               <div key={c.name} className="space-y-1 text-xs">
                 <div className="flex justify-between text-foreground font-medium">
                   <span>{c.name}</span>

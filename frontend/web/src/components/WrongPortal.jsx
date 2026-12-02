@@ -17,18 +17,16 @@ export default function WrongPortal({ portalType }) {
   const isCustomerPortal = portalType ? portalType === 'customer' : isCustomerSite;
 
   const title = isCustomerPortal ? 'Wrong Portal' : 'Access Denied';
-  const description = isCustomerPortal ? (
-    isCustomerSite ? (
-      <>
-        This portal is for <strong>customers only</strong>.<br />
-        This account can&apos;t be used here.
-      </>
-    ) : (
-      <>
-        This portal is for <strong>customers only</strong>.<br />
-        Employees and Customer Service agents must log in through the main company portal.
-      </>
-    )
+  const description = isCustomerSite ? (
+    <>
+      This account can&apos;t be used here.<br />
+      This portal is for <strong>customers only</strong>.
+    </>
+  ) : isCustomerPortal ? (
+    <>
+      This portal is for <strong>customers only</strong>.<br />
+      Employees and Customer Service agents must log in through the main company portal.
+    </>
   ) : (
     <>
       This portal is for <strong>employees and staff only</strong>.<br />
@@ -57,24 +55,18 @@ export default function WrongPortal({ portalType }) {
     return '/';
   })();
 
-  // A customer who opened a staff URL on the customer portal itself stays signed in and goes back
-  // to their own dashboard; the employee portal is never offered to them.
+  // On the customer portal (VITE_APP_MODE=customer), never link to the employee portal
+  // or central auth module; keep users on the customer site.
   const isStaffUrlOnCustomerSite = isCustomerSite && !isCustomerPortal;
   const customerDashboardUrl = `${(import.meta.env.BASE_URL || '/').replace(/\/$/, '')}/customer-dashboard`;
+  const customerLoginUrl = import.meta.env.BASE_URL || '/';
 
-  // The customer site must never point anyone at the employee portal / central auth module:
-  // a non-customer account on the customer site only gets "Log Out", which stays on this site.
-  const isNonCustomerOnCustomerSite = isCustomerSite && isCustomerPortal;
-  const customerSiteRoot = import.meta.env.BASE_URL || '/';
-
-  const ctaLabel = isNonCustomerOnCustomerSite
-    ? null
-    : isCustomerPortal
-      ? 'Go to Employee Portal'
-      : (isStaffUrlOnCustomerSite ? 'Back to My Dashboard' : 'Go to Customer Portal');
-  const ctaHref = isCustomerPortal
-    ? employeePortalUrl
-    : (isStaffUrlOnCustomerSite ? customerDashboardUrl : customerPortalUrl);
+  const ctaLabel = isCustomerSite
+    ? (isStaffUrlOnCustomerSite ? 'Back to My Dashboard' : 'Back to Customer Login')
+    : (isCustomerPortal ? 'Go to Employee Portal' : 'Go to Customer Portal');
+  const ctaHref = isCustomerSite
+    ? (isStaffUrlOnCustomerSite ? customerDashboardUrl : customerLoginUrl)
+    : (isCustomerPortal ? employeePortalUrl : customerPortalUrl);
 
   const handleLogout = async () => {
     try {
@@ -84,7 +76,7 @@ export default function WrongPortal({ portalType }) {
     }
     if (typeof window !== 'undefined') {
       const destination = isCustomerSite
-        ? customerSiteRoot
+        ? customerLoginUrl
         : (isCustomerPortal ? employeePortalUrl : customerPortalUrl);
       window.location.replace(destination);
     }
@@ -97,7 +89,7 @@ export default function WrongPortal({ portalType }) {
         <h1 className="text-2xl font-bold text-gray-800 mb-2">{title}</h1>
         <p className="text-gray-500 mb-6 leading-relaxed">{description}</p>
         <div className="flex flex-col sm:flex-row gap-4 justify-center items-center">
-          {ctaLabel && (
+          {ctaLabel && ctaHref && (
             <a
               href={ctaHref}
               className="inline-block px-6 py-3 bg-[#252578] text-white rounded-lg font-medium hover:bg-[#1a1a5e] transition-colors"

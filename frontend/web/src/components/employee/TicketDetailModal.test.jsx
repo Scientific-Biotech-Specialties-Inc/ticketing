@@ -4,6 +4,12 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import TicketDetailModal from './TicketDetailModal';
 import * as ticketService from '@/services/ticketService';
 import { ToastProvider } from '@/context/ToastContext';
+import { isUserAssignedToTicket, isUserRequestorOfTicket } from '../ticket-modal/ticketModalUtils';
+
+const mockUseAuth = vi.fn(() => ({ user: null }));
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => mockUseAuth(),
+}));
 
 vi.mock('@/services/ticketService', () => ({
   acceptTicket: vi.fn(),
@@ -22,7 +28,7 @@ const mockUnacceptedTicket = {
   title: 'tkttt',
   customer: 'SBSI Demo Customer',
   equipment: 'Bedside Monitor',
-  equipment_type: 'MON-500-A11',
+  serial_number: 'MON-500-A11',
   category: 'Calibration Required',
   status: 'Open',
   priority: 'Low',
@@ -138,7 +144,7 @@ describe('Technician TicketDetailModal (Awaiting Acceptance & Declined States)',
     expect(screen.getByText(/Your reassignment request wasn't approved/i)).toBeInTheDocument();
     expect(screen.getByText(/Reason from Sarah CS Coordinator:/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Staff shortage in ICU\. Please proceed with standard diagnostic protocol\./i).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: /ask coordinator why/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /ask coordinator why/i })).not.toBeInTheDocument();
 
     // Decision card button switches to "Request reassignment again" with helper text
     expect(screen.getByRole('button', { name: 'Request reassignment again' })).toBeInTheDocument();
@@ -216,16 +222,86 @@ describe('Technician TicketDetailModal (Awaiting Acceptance & Declined States)',
     expect(screen.queryByText('ACTION NEEDED')).toBeNull();
   });
 
-  it('10. renders sticky footer with "Message coordinator" button and opens message thread dialog', async () => {
-    renderModal({ ticket: mockDeclinedWithReasonTicket });
+  it('10. renders sticky footer with "Open message" button and navigates to employee messages', async () => {
+    const onClose = vi.fn();
+    renderModal({ ticket: mockDeclinedWithReasonTicket, onClose });
 
-    const msgBtn = screen.getByRole('button', { name: /Message coordinator/i });
+    const msgBtn = screen.getByRole('button', { name: /Open message/i });
     expect(msgBtn).toBeInTheDocument();
-    expect(msgBtn).toHaveTextContent(/Sarah CS Coordinator/i);
+    expect(msgBtn).toHaveTextContent('Open message');
 
     fireEvent.click(msgBtn);
 
-    expect(await screen.findByText('Conversation with Coordinator')).toBeInTheDocument();
-    expect(screen.getByTestId('internal-message-thread')).toBeInTheDocument();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('11. hides timeline visibility filters (All / Customer-visible / Internal) for employees', () => {
+    renderModal();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Timeline/i }));
+
+    expect(screen.queryByRole('button', { name: 'Customer-visible' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Internal' })).not.toBeInTheDocument();
+  });
+
+  it('12. hides Accept ticket and Request reassignment when the employee is the requestor and not assigned', () => {
+    mockUseAuth.mockReturnValue({
+      user: { emp_id: 50, id: 50, name: 'General Employee', role: 'employee' },
+    });
+
+    const requestorTicket = {
+      ...mockUnacceptedTicket,
+      created_by: 50,
+      customer: 'General Employee',
+      assigned_employees: [{ emp_id: 88, name: 'Assigned Tech' }],
+    };
+
+    renderModal({ ticket: requestorTicket });
+
+    expect(screen.queryByText('ACTION NEEDED')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Accept/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Request reassignment/i })).not.toBeInTheDocument();
+    mockUseAuth.mockReturnValue({ user: null });
+  });
+
+  it('13. accurately distinguishes assigned technician vs requestor in ticketModalUtils', () => {
+    const requestorUser = { emp_id: 50, id: 50, name: 'General Employee' };
+    const assignedUser = { emp_id: 88, id: 88, name: 'Assigned Tech' };
+    const ticket = {
+      created_by: 50,
+      customer: 'General Employee',
+      assigned_employees: [{ emp_id: 88, name: 'Assigned Tech' }],
+    };
+
+    expect(isUserRequestorOfTicket(ticket, requestorUser)).toBe(true);
+    expect(isUserAssignedToTicket(ticket, requestorUser)).toBe(false);
+    expect(isUserAssignedToTicket(ticket, assignedUser)).toBe(true);
+  });
+
+  it('14. renders SLA Due Date in FieldGrid from resolution_due_at and enriches missing SLA via getTicketDetails', async () => {
+    renderModal({
+      ticket: {
+        ...mockUnacceptedTicket,
+        resolution_due_at: '2026-10-22T08:00:00Z',
+        response_due_at: '2026-10-22T02:00:00Z',
+        first_response_at: '2026-10-22T01:45:00Z',
+        response_sla_status: 'MET',
+      },
+    });
+
+    expect(screen.getByText('SLA Due Date')).toBeInTheDocument();
+    expect(screen.getByText(/Oct 22, 4:00 PM PHT/i)).toBeInTheDocument();
+    expect(screen.getByText('Response SLA')).toBeInTheDocument();
+    expect(screen.getByText(/Responded Oct 22, 9:45 AM PHT \(Met\)/i)).toBeInTheDocument();
+
+    ticketService.getTicketDetails.mockResolvedValueOnce({
+      ...mockUnacceptedTicket,
+      resolution_due_at: '2026-10-23T09:30:00Z',
+    });
+    renderModal({ ticket: { ...mockUnacceptedTicket, ticket_ID: 2, id: 'TKT-0002' } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Oct 23, 5:30 PM PHT/i)).toBeInTheDocument();
+    });
   });
 });

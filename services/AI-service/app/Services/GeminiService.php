@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -11,14 +13,17 @@ class GeminiService
     protected string $model;
     protected string $baseUrl;
     protected int $timeout;
+    protected int $connectTimeout;
     protected RagService $ragService;
 
     public function __construct(?RagService $ragService = null)
     {
         $this->apiKey = config('services.gemini.api_key') ?? env('GEMINI_API_KEY', '');
         $this->model = config('services.gemini.model') ?? env('GEMINI_MODEL', 'gemini-3.5-flash');
-        // Spec 0036 (AC-10): at most 15 seconds, then escalate to a manual ticket.
+        // At most 15 seconds, then escalate to a manual ticket.
         $this->timeout = max(1, min((int) config('services.gemini.timeout', 15), 15));
+        // Connecting must leave time for the answer itself, so it never reaches the request timeout.
+        $this->connectTimeout = max(1, min((int) config('services.gemini.connect_timeout', 12), $this->timeout));
         $this->baseUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
         $this->ragService = $ragService ?? app(RagService::class);
     }
@@ -31,7 +36,12 @@ class GeminiService
      * @param string|null $conversationId
      * @return array {content: string, escalate: bool, ticket_data: array|null, rag_matched: bool, rag_sources: array}
      */
-    public function generateResponse(array $messages, ?string $conversationId = null): array
+    /**
+     * @param array $assets the customer's own equipment and software, so Gemini can tell
+     *                      which item the problem is about. Empty for callers with no item list.
+     * @param array|null $knownAsset the item already identified for this chat, so Gemini never asks for it again
+     */
+    public function generateResponse(array $messages, ?string $conversationId = null, array $assets = [], ?array $knownAsset = null): array
     {
         $requestStartTime = hrtime(true);
 
@@ -52,7 +62,7 @@ class GeminiService
                 'query' => $lastUserQuery,
             ]);
             $title = $this->deriveTitleFromMessages($messages) ?: 'Urgent: High-Voltage / Machinery Physical Inspection Needed';
-            $dangerNotice = "⚠️ SAFETY HAZARD ALERT: For your safety, do not attempt to service, disassemble, or touch live high-voltage electrical components, open electrical cabinets, or bypass safety interlocks on heavy machinery.\n\nPhysical intervention on high-voltage and industrial machinery must strictly be handled by certified service engineers with proper lockout/tagout procedures. I have escalated this issue directly to a high-priority technician dispatch ticket.";
+            $dangerNotice = "⚠️ SAFETY HAZARD ALERT: For your safety, do not attempt to service, disassemble, or touch live high-voltage electrical components, open electrical cabinets, or bypass safety interlocks on heavy machinery.\n\nPhysical intervention on high-voltage and industrial machinery must strictly be handled by certified service engineers with proper lockout/tagout procedures. I will raise this as a high-priority technician dispatch ticket.";
 
             return [
                 'content' => $dangerNotice,
@@ -85,7 +95,7 @@ class GeminiService
         ];
 
         if (!empty($lastUserQuery) && !$isGreeting) {
-            // Spec 0036 (AC-8): threshold from KB_MIN_SCORE. If the query cannot be embedded we do not
+            // Threshold from KB_MIN_SCORE. If the query cannot be embedded we do not
             // fall back to any other vector space; the customer goes straight to the manual ticket path.
             try {
                 $ragResult = $this->ragService->retrieve($lastUserQuery, 5);
@@ -167,6 +177,38 @@ class GeminiService
                 $systemInstruction .= "INSTRUCTION: Directly cite or summarize the approved steps from the sources above to resolve the user's issue.";
             }
 
+            // The customer's own items, so the reply names which one the problem is about. Gemini only
+            // sees per chat reference numbers (1, 2, 3...), never database primary keys, so it cannot
+            // echo internal record ids to the customer. The numbers are mapped back after parsing.
+            $refToMachineId = [];
+            if (!empty($assets)) {
+                $systemInstruction .= "\n\n=== CUSTOMER'S REGISTERED EQUIPMENT AND SOFTWARE (ref: name, type) ===\n";
+                foreach (array_values($assets) as $idx => $asset) {
+                    $ref = $idx + 1;
+                    $refToMachineId[$ref] = (int) $asset['machine_ID'];
+                    $systemInstruction .= "{$ref}: {$asset['name']} ({$asset['asset_type']}"
+                        . (!empty($asset['serial_number']) ? ", serial {$asset['serial_number']}" : '') . ")\n";
+                }
+                $systemInstruction .= "=== END CUSTOMER ITEMS ===\n" .
+                    "The ref numbers are internal. NEVER show a ref number or any id to the customer; refer to items only by name and serial number.\n" .
+                    "Work out which ONE of these items the customer's problem is about. Whenever you append the JSON block, also include:\n" .
+                    '  "asset_id": <the ref from this list, or null if you cannot tell>,' . "\n" .
+                    '  "asset_candidates": [<refs from this list that could match, when more than one fits>],' . "\n" .
+                    '  "asset_mentioned": "<the equipment or software name the customer typed, or null>"' . "\n" .
+                    "Never invent a ref. If the customer names equipment or software that is NOT in this list, tell them it is not registered to their account, " .
+                    "and append the JSON block with \"escalate\": false and asset_mentioned set to what they named.";
+
+                $knownRef = !empty($knownAsset['machine_ID'])
+                    ? array_search((int) $knownAsset['machine_ID'], $refToMachineId, true)
+                    : false;
+                if ($knownRef !== false) {
+                    $systemInstruction .= "\n\nThe customer has ALREADY identified their item: {$knownAsset['name']}. " .
+                        "Do NOT ask which equipment, machine or software they are using again. Use asset_id {$knownRef} in any JSON block.";
+                } else {
+                    $systemInstruction .= "\nIf the customer already named their equipment or software earlier in the conversation, do not ask for it again.";
+                }
+            }
+
             // Limit conversation window to latest 8 messages to prevent latency degradation in long chats
             $recentMessages = count($messages) > 8 ? array_slice($messages, -8) : $messages;
 
@@ -211,7 +253,7 @@ class GeminiService
             $response = Http::withHeaders([
                 'Content-Type' => 'application/json',
                 'x-goog-api-key' => $this->apiKey,
-            ])->connectTimeout(5)->timeout($this->timeout)->post($url, $payload);
+            ])->connectTimeout($this->connectTimeout)->timeout($this->timeout)->post($url, $payload);
 
             if (!$response->successful()) {
                 Log::error('Gemini API request failed', [
@@ -244,6 +286,8 @@ class GeminiService
             }
 
             $parsed = $this->parseResponse($rawText, $messages);
+            $parsed['asset_hints'] = $this->mapAssetRefsToIds($parsed['asset_hints'] ?? [], $refToMachineId);
+            $parsed['content'] = $this->stripRecordIds($parsed['content'] ?? '');
             $parsed['rag_matched'] = $ragResult['matched'];
             $parsed['rag_sources'] = array_map(fn ($c) => [
                 'title' => $c['article_title'],
@@ -271,6 +315,7 @@ class GeminiService
         $escalate = false;
         $ticketData = null;
         $cleanText = $rawText;
+        $assetHints = [];
 
         // Find the escalation JSON block wherever it starts. Gemini does not always close it (the
         // reply can hit the token limit mid block), tag it as json, or fence it at all, so match on
@@ -289,6 +334,15 @@ class GeminiService
             }
 
             $escalate = ($parsed['escalate'] ?? false) === true;
+
+            // Which customer item the reply is about (checked against the list by AssetIntakeGate).
+            $assetHints = [
+                'asset_id' => isset($parsed['asset_id']) && is_numeric($parsed['asset_id']) ? (int) $parsed['asset_id'] : null,
+                'asset_candidates' => array_values(array_filter((array) ($parsed['asset_candidates'] ?? []), 'is_numeric')),
+                'asset_mentioned' => !empty($parsed['asset_mentioned']) && strtolower((string) $parsed['asset_mentioned']) !== 'null'
+                    ? trim((string) $parsed['asset_mentioned']) : null,
+            ];
+
             if ($escalate) {
                 $rawTitle = $parsed['ticket_title'] ?? '';
                 $cleanTitle = preg_replace('/^(?:\d+[\.\)\-:](?!\d)|\b[qQ]\d+[:\.]|\b(?:machine|problem|issue|item)[:\-])\s*/i', '', $rawTitle);
@@ -327,7 +381,46 @@ class GeminiService
             'content' => $cleanText,
             'escalate' => $escalate,
             'ticket_data' => $ticketData,
+            'asset_hints' => $assetHints,
         ];
+    }
+
+    /**
+     * Translate the per chat reference numbers Gemini returns back to real machine ids.
+     * A ref that is not in the map becomes null (or is dropped from the candidates), so a
+     * made up number can never resolve to another record.
+     *
+     * @param  array<int, int>  $refToMachineId
+     */
+    protected function mapAssetRefsToIds(array $hints, array $refToMachineId): array
+    {
+        if (empty($hints)) {
+            return $hints;
+        }
+
+        $resolve = fn ($ref) => is_numeric($ref) ? ($refToMachineId[(int) $ref] ?? null) : null;
+
+        $hints['asset_id'] = isset($hints['asset_id']) ? $resolve($hints['asset_id']) : null;
+        $hints['asset_candidates'] = array_values(array_filter(
+            array_map($resolve, (array) ($hints['asset_candidates'] ?? [])),
+            fn ($id) => $id !== null
+        ));
+
+        return $hints;
+    }
+
+    /**
+     * Remove internal record ids from customer facing text, e.g. "Heart Monitor (ID: 25, Serial: X)"
+     * becomes "Heart Monitor (Serial: X)". Older chat history can still contain real ids, so the
+     * model may repeat them even though the prompt no longer supplies any.
+     */
+    protected function stripRecordIds(string $text): string
+    {
+        $text = preg_replace('/\(\s*(?:machine\s+|asset\s+|item\s+|ref\s+)?(?:ID|ref)\s*[:#]?\s*\d+\s*\)/i', '', $text);
+        $text = preg_replace('/\b(?:machine\s+|asset\s+|item\s+|ref\s+)?(?:ID|ref)\s*[:#]\s*\d+\s*[,;]\s*/i', '', $text);
+        $text = preg_replace('/[ \t]{2,}/', ' ', $text);
+
+        return trim($text);
     }
 
     /**
@@ -369,6 +462,8 @@ class GeminiService
             'reply' => $replyText,
             'escalate' => true,
             'is_fallback' => true,
+            // AI unavailable; the manual form still requires an owned item.
+            'ai_unavailable' => true,
             'ticket_data' => [
                 'title' => $title,
                 'description' => !empty($lastUserMsg) ? $lastUserMsg : 'Submitted via manual support ticket.',
@@ -582,6 +677,14 @@ class GeminiService
             $lines[] = "{$c['id']}: {$c['name']}";
         }
 
+        // The ticket form asks again whenever the customer pauses typing, often with the same text.
+        // Remember confident answers briefly so a repeat question is instant and costs no Gemini call.
+        $cacheKey = 'ai:classify-category:' . sha1(json_encode([$this->model, $title, $description, $lines]));
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached) && isset($byId[(string) ($cached['category_id'] ?? '')])) {
+            return $cached;
+        }
+
         try {
             $url = "{$this->baseUrl}/{$this->model}:generateContent";
             $systemInstruction = "You are an enterprise hospital and clinic IT/Service desk triage assistant.\n"
@@ -591,8 +694,14 @@ class GeminiService
                 . "Output strictly a raw JSON object with no markdown:\n"
                 . "{\"category_id\": <id from the list or null>, \"confidence\": 0.90, \"reasoning\": \"1 concise sentence.\"}";
 
+            // A normal answer takes about 1s. Now and then the connection hangs with 0 bytes received;
+            // waiting 6s for that left the customer with no suggestion at all. Cut a hang off at 3s and
+            // retry once straight away, which almost always answers. Only connection failures retry;
+            // an HTTP error answer is final.
             $response = Http::withHeaders(['Content-Type' => 'application/json', 'x-goog-api-key' => $this->apiKey])
-                ->timeout(6)
+                ->connectTimeout(2)
+                ->timeout(3)
+                ->retry(2, 0, fn ($e) => $e instanceof ConnectionException, false)
                 ->post($url, [
                     'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
                     'contents' => [[
@@ -616,12 +725,15 @@ class GeminiService
 
                     // Only accept an id that really is in the supplied list, with enough confidence.
                     if ($picked !== null && isset($byId[(string) $picked]) && $confidence >= $minConfidence) {
-                        return [
+                        $result = [
                             'category_id' => $byId[(string) $picked],
                             'confidence' => $confidence,
                             'reasoning' => (string) ($data['reasoning'] ?? ''),
                             'source' => 'gemini',
                         ];
+                        Cache::put($cacheKey, $result, now()->addMinutes(10));
+
+                        return $result;
                     }
                 }
             }

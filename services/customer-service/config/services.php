@@ -31,6 +31,12 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Customer portal base URL, used for the Log In button in account emails. Same variable
+    // ticket-service uses for customer ticket links.
+    'customer_portal' => [
+        'url' => env('CUSTOMER_PORTAL_URL', env('CUSTOMER_FRONTEND_URL', 'http://localhost:5006')),
+    ],
+
     // Shared service to service secret sent as X-Internal-Secret (spec 0044).
     'internal' => [
         'secret' => env('INTERNAL_SERVICE_SECRET', env('INTERNAL_TOKEN', '')),

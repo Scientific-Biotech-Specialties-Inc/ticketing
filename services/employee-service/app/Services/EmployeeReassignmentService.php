@@ -30,10 +30,35 @@ class EmployeeReassignmentService
         $assignment = DB::table('ticket_assignments')
             ->where('ticket_ID', $ticketId)
             ->where('employee_ID', $empId)
+            ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
             ->first();
 
         if (!$assignment) {
             return ['status' => 403, 'data' => ['message' => 'You are not assigned to this ticket.']];
+        }
+
+        // A team lead decides on reassignment requests; they do not ask to be reassigned themself.
+        $requester = DB::table('employees')->where('emp_id', $empId)->first(['role', 'position_level']);
+        $requesterRole = strtolower(trim((string) ($requester->role ?? '')));
+        if ($requester && !str_contains($requesterRole, 'admin')
+            && (strtolower(trim((string) ($requester->position_level ?? ''))) === 'manager' || str_contains($requesterRole, 'manager'))) {
+            return ['status' => 403, 'data' => [
+                'message' => 'Team leads cannot request reassignment. Reassign the ticket to someone in your department instead.',
+                'code' => 'TEAM_LEAD_CANNOT_REQUEST_REASSIGNMENT',
+            ]];
+        }
+
+        // Spec 0048 (AC-5): no reassignment request while an On Hold request is pending.
+        $gate = app(HoldRequestGate::class);
+        $blocked = $gate->blockedResponse($gate->hasPendingRequest($ticketId));
+        if ($blocked !== null) {
+            return $blocked;
+        }
+
+        // Super Admin can cap how many times one employee asks to be taken off the same ticket.
+        $limitBlocked = app(ReassignmentRequestLimit::class)->blockedResponse($ticketId, $empId);
+        if ($limitBlocked !== null) {
+            return $limitBlocked;
         }
 
         DB::transaction(function () use ($ticketId, $empId, $reason) {
@@ -58,6 +83,7 @@ class EmployeeReassignmentService
             DB::table('ticket_assignments')
                 ->where('ticket_ID', $ticketId)
                 ->where('employee_ID', $empId)
+                ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                 ->update([
                     'assignment_status' => 'reassign_requested',
                     'updated_at' => now(),
@@ -113,7 +139,9 @@ class EmployeeReassignmentService
                     $csTitle,
                     $csMessage,
                     $ticketId,
-                    $csData
+                    $csData,
+                    'reassignment',
+                    true
                 );
             } else {
                 // Delegator is unknown or no longer a CSR: fall back to CSRs in the engineer's branch.
@@ -126,31 +154,45 @@ class EmployeeReassignmentService
 
                 if ($branchCsIds->isNotEmpty()) {
                     foreach ($branchCsIds as $csEmpId) {
-                        $this->notificationService->notifyRecipient((int) $csEmpId, 'employee', $csTitle, $csMessage, $ticketId, $csData);
+                        $this->notificationService->notifyRecipient((int) $csEmpId, 'employee', $csTitle, $csMessage, $ticketId, $csData, 'reassignment', true);
                     }
                 } else {
-                    $this->notificationService->notifyCS($csTitle, $csMessage, $ticketId, $csData);
+                    $this->notificationService->notifyCS($csTitle, $csMessage, $ticketId, $csData, null, 'reassignment', true);
                 }
             }
 
-            $this->notificationService->notifyCustomer(
-                $customerId,
-                'Reassignment Requested',
-                "Engineer " . $empName . " has requested reassignment for your ticket {$ticketRef}: \"" . $title . "\".",
-                $ticketId
-            );
+            // The team lead of the requesting employee's department supervises their work, so they hear
+            // about the request too (a team lead who delegated the ticket is not a CSR and was skipped above).
+            foreach ($this->teamLeadIdsFor($emp, $empId) as $leadId) {
+                try {
+                    $this->notificationService->notifyRecipient($leadId, 'employee', $csTitle, $csMessage, $ticketId, $csData, 'reassignment', true);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning("Failed to notify team lead {$leadId} of reassignment request on ticket #{$ticketId}: " . $e->getMessage());
+                }
+            }
 
-            $catNameReas = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
-            $prioNameReas = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
-            $this->notificationService->sendCustomerEmail(
-                $customerId,
-                'Reassignment Requested',
-                "Engineer " . $empName . " has requested reassignment for your ticket {$ticketRef}: \"" . $title . "\".",
-                $ticketId,
-                $title,
-                $catNameReas,
-                $prioNameReas
-            );
+            // Privacy: reassignment is internal handling. Only an internal ticket's employee requester hears about it,
+            // never an external customer (notifyCustomer routes internal tickets to requested_by).
+            if (!empty($ticket->is_internal)) {
+                $this->notificationService->notifyCustomer(
+                    $customerId,
+                    'Reassignment Requested',
+                    "Engineer " . $empName . " has requested reassignment for your ticket {$ticketRef}: \"" . $title . "\".",
+                    $ticketId
+                );
+
+                $catNameReas = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
+                $prioNameReas = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
+                $this->notificationService->sendCustomerEmail(
+                    $customerId,
+                    'Reassignment Requested',
+                    "Engineer " . $empName . " has requested reassignment for your ticket {$ticketRef}: \"" . $title . "\".",
+                    $ticketId,
+                    $title,
+                    $catNameReas,
+                    $prioNameReas
+                );
+            }
         }
 
         return ['status' => 200, 'data' => ['message' => 'Reassignment request submitted successfully.']];
@@ -181,29 +223,59 @@ class EmployeeReassignmentService
         }
 
         $targetEmpId = $pendingRequest->employee_id;
-        $newEmpId = $validated['new_employee_id'] ?? null;
+        // One or more replacement employees; `new_employee_id` stays accepted for older clients.
+        $newEmpIds = collect($validated['new_employee_ids'] ?? [])
+            ->push($validated['new_employee_id'] ?? null)
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->reject(fn ($id) => $id === (int) $targetEmpId)
+            ->unique()
+            ->values()
+            ->all();
+        $newEmpId = $newEmpIds[0] ?? null;
         $rawDenyReason = trim($validated['reason'] ?? '');
         $denyReason = $rawDenyReason !== '' ? mb_strtoupper(mb_substr($rawDenyReason, 0, 1)) . mb_substr($rawDenyReason, 1) : '';
 
-        if ($validated['action'] === 'approve' && $newEmpId) {
-            $newEmp = DB::table('employees')->where('emp_id', $newEmpId)->first();
-            if ($newEmp) {
-                $track = \App\Http\Controllers\EmployeeDirectoryController::resolveCategoryTrack($ticket);
+        if ($validated['action'] === 'approve' && !empty($newEmpIds)) {
+            $track = \App\Http\Controllers\EmployeeDirectoryController::resolveCategoryTrack($ticket);
+            foreach ($newEmpIds as $candidateId) {
+                $newEmp = DB::table('employees')->where('emp_id', $candidateId)->first();
+                if (!$newEmp) {
+                    continue;
+                }
+                // Spec 0045 (AC-11): the new holder must be a designated ticketing employee.
+                if (\Ticketing\Auth\Access\TicketingAccess::isAdmin($newEmp) || !$newEmp->is_ticketing_employee || !$newEmp->is_active) {
+                    return [
+                        'status' => 403,
+                        'data' => [
+                            'message' => \Ticketing\Auth\Access\TicketingAccess::NOT_TICKETING_MESSAGE,
+                            'code' => 'NOT_TICKETING_EMPLOYEE',
+                            'employee_id' => (int) $candidateId,
+                        ],
+                    ];
+                }
+                // A request that was pending onto someone who has since gone on leave stays pending;
+                // approving it is refused so the requester can cancel and ask again.
+                if ($refusal = app(ActiveLeaveLookup::class)->assignmentRefusal([(int) $candidateId])) {
+                    return $refusal;
+                }
                 $eligibility = \App\Http\Controllers\EmployeeDirectoryController::checkEligibility($newEmp, $ticket, $track);
                 if (!$eligibility['eligible']) {
+                    $name = trim(($newEmp->first_name ?? '') . ' ' . ($newEmp->last_name ?? ''));
                     return [
                         'status' => 422,
                         'data' => [
-                            'message' => 'The selected employee is not eligible for this ticket category.',
+                            'message' => ($name !== '' ? $name : 'The selected employee') . ' is not eligible for this ticket category.',
                             'code' => 'INELIGIBLE_EMPLOYEE',
                             'reason' => $eligibility['reason'],
+                            'employee_id' => (int) $candidateId,
                         ],
                     ];
                 }
             }
         }
 
-        DB::transaction(function () use ($ticketId, $pendingRequest, $validated, $csEmpId, $targetEmpId, $newEmpId, $denyReason) {
+        DB::transaction(function () use ($ticketId, $pendingRequest, $validated, $csEmpId, $targetEmpId, $newEmpId, $newEmpIds, $denyReason) {
             if ($validated['action'] === 'approve') {
                 DB::table('reassignment_requests')
                     ->where('request_id', $pendingRequest->request_id)
@@ -225,6 +297,7 @@ class EmployeeReassignmentService
                         ->value('ticket_status_ID') ?? 2;
                     $updateData['assigned_to'] = $newEmpId;
                     $updateData['ticket_status_ID'] = $inProgressId;
+                    $updateData['custom_status_id'] = null;
                     $updateData['in_progress_owner'] = 'employee';
                 } else {
                     $inProgressId = DB::table('ticket_statuses')
@@ -232,6 +305,7 @@ class EmployeeReassignmentService
                         ->value('ticket_status_ID') ?? 2;
                     $updateData['assigned_to'] = null;
                     $updateData['ticket_status_ID'] = $inProgressId;
+                    $updateData['custom_status_id'] = null;
                     $updateData['in_progress_owner'] = 'cs';
                 }
 
@@ -239,10 +313,21 @@ class EmployeeReassignmentService
                     ->where('ticket_ID', $ticketId)
                     ->update($updateData);
 
-                if ($newEmpId) {
+                // Skip anyone already on the ticket (co-assignees keep their existing row).
+                $alreadyAssigned = DB::table('ticket_assignments')
+                    ->where('ticket_ID', $ticketId)
+                    ->whereIn('employee_ID', $newEmpIds ?: [0])
+                    ->pluck('employee_ID')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
+
+                foreach ($newEmpIds as $assigneeId) {
+                    if (in_array($assigneeId, $alreadyAssigned, true)) {
+                        continue;
+                    }
                     DB::table('ticket_assignments')->insert([
                         'ticket_ID' => $ticketId,
-                        'employee_ID' => $newEmpId,
+                        'employee_ID' => $assigneeId,
                         'assigned_by' => $csEmpId,
                         'assignment_status' => 'assigned',
                         'assigned_at' => now(),
@@ -259,8 +344,8 @@ class EmployeeReassignmentService
                     $newEmpId ? AssignmentPeriodRecorder::REASON_REASSIGNED : AssignmentPeriodRecorder::REASON_RETURNED_TO_CS,
                     [(int) $targetEmpId]
                 );
-                if ($newEmpId) {
-                    $periods->open($ticketId, (int) $newEmpId, (int) $csEmpId);
+                foreach ($newEmpIds as $assigneeId) {
+                    $periods->open($ticketId, (int) $assigneeId, (int) $csEmpId);
                 }
 
                 DB::table('ticket_audit_logs')->insert([
@@ -271,6 +356,7 @@ class EmployeeReassignmentService
                     'details' => json_encode([
                         'message' => 'Reassignment request approved.',
                         'new_employee_id' => $newEmpId,
+                        'new_employee_ids' => $newEmpIds,
                     ]),
                     'created_at' => now(),
                 ]);
@@ -292,16 +378,21 @@ class EmployeeReassignmentService
                         'updated_at' => now(),
                     ]);
 
-                $inProgressId = DB::table('ticket_statuses')
-                    ->whereRaw('LOWER(status_name) = ?', ['in progress'])
-                    ->value('ticket_status_ID') ?? 2;
+                // A denied request sends the ticket back to Pending Assignment: the employee keeps it
+                // and must accept it, and CS sees it in the Pending Assignment tab meanwhile. (It used
+                // to go In Progress, which the CS queue counted as pending but hid from the list.)
+                $pendingAssignmentId = DB::table('ticket_statuses')
+                    ->whereRaw('LOWER(status_name) = ?', ['pending assignment'])
+                    ->value('ticket_status_ID') ?? 10;
 
                 DB::table('tickets')
                     ->where('ticket_ID', $ticketId)
                     ->update([
                         'assigned_to' => $targetEmpId,
-                        'ticket_status_ID' => $inProgressId,
-                        'in_progress_owner' => 'employee',
+                        'ticket_status_ID' => $pendingAssignmentId,
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
+                        'in_progress_owner' => null,
                         'updated_at' => now(),
                     ]);
 
@@ -326,7 +417,7 @@ class EmployeeReassignmentService
             'action' => $validated['action'],
             'employee_id' => $targetEmpId,
             'assigned_to' => $validated['action'] === 'approve' ? $newEmpId : $targetEmpId,
-            'employee_ids' => $validated['action'] === 'approve' ? ($newEmpId ? [$newEmpId] : []) : [$targetEmpId],
+            'employee_ids' => $validated['action'] === 'approve' ? $newEmpIds : [$targetEmpId],
             'removed_employee_ids' => $validated['action'] === 'approve' ? [$targetEmpId] : [],
             'previous_employee_ids' => $validated['action'] === 'approve' ? [$targetEmpId] : [],
             'disapproval_reason' => $validated['action'] === 'deny' ? $denyReason : null,
@@ -344,6 +435,10 @@ class EmployeeReassignmentService
             $ticketRef = 'TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT);
             $categoryName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
             $priorityName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID)->value('priority_name') ?? '';
+            // Who decided: a CSR or the requesting employee's team lead.
+            $decider = DB::table('employees')->where('emp_id', $csEmpId)->first(['first_name', 'last_name']);
+            $deciderName = $decider ? trim(($decider->first_name ?? '') . ' ' . ($decider->last_name ?? '')) : '';
+            $deciderName = $deciderName !== '' ? $deciderName : 'CSR';
 
             if ($validated['action'] === 'approve') {
                 $this->notificationService->notifyRecipient(
@@ -356,9 +451,11 @@ class EmployeeReassignmentService
                     'reassignment'
                 );
 
-                if ($newEmpId) {
-                    $newEmpData = DB::table('employees')->where('emp_id', $newEmpId)->first();
+                $newEmpNames = [];
+                foreach ($newEmpIds as $assigneeId) {
+                    $newEmpData = DB::table('employees')->where('emp_id', $assigneeId)->first();
                     $newEmpName = $newEmpData ? ($newEmpData->first_name . ' ' . $newEmpData->last_name) : 'Engineer';
+                    $newEmpNames[] = $newEmpName;
 
                     $assignData = [
                         'ticket_id' => $ticketId,
@@ -370,7 +467,7 @@ class EmployeeReassignmentService
                     ];
 
                     $this->notificationService->notifyRecipient(
-                        $newEmpId,
+                        $assigneeId,
                         'employee',
                         'Ticket Reassigned',
                         "Ticket {$ticketRef}: \"" . $title . "\" has been reassigned to you.",
@@ -379,7 +476,7 @@ class EmployeeReassignmentService
                     );
 
                     $this->notificationService->sendTicketEmail(
-                        $newEmpId,
+                        $assigneeId,
                         'Ticket Reassigned',
                         "Ticket {$ticketRef}: \"{$title}\" has been reassigned to you.",
                         $ticketId,
@@ -416,7 +513,7 @@ class EmployeeReassignmentService
                         ];
 
                         $this->notificationService->notifyRecipient(
-                            $newEmpId,
+                            $assigneeId,
                             'employee',
                             "SLA Alert: Reassigned Ticket {$ticketRef} Already Breached",
                             "Urgent: You have been assigned Ticket {$ticketRef}: \"{$title}\" which has already breached its resolution SLA deadline ({$overdueDuration}). Immediate action required.",
@@ -426,7 +523,7 @@ class EmployeeReassignmentService
                         );
 
                         $this->notificationService->sendTicketEmail(
-                            $newEmpId,
+                            $assigneeId,
                             "SLA Alert: Reassigned Ticket {$ticketRef} Already Breached",
                             "Urgent: You have been assigned Ticket {$ticketRef}: \"{$title}\" which has already breached its resolution SLA deadline ({$overdueDuration}). Immediate action required.",
                             $ticketId,
@@ -451,7 +548,7 @@ class EmployeeReassignmentService
                                     'sla_status' => 'Breached',
                                     'due_at' => $ticket->resolution_due_at,
                                     'overdue_duration' => $overdueDuration,
-                                    'new_employee_id' => $newEmpId,
+                                    'new_employee_id' => $assigneeId,
                                 ]),
                                 'created_at' => now(),
                             ]);
@@ -461,7 +558,7 @@ class EmployeeReassignmentService
 
                 $this->notificationService->notifyCS(
                     'Reassignment Approved',
-                    "Reassignment request for Ticket {$ticketRef}: \"" . $title . "\" was approved." . ($newEmpId ? " Ticket reassigned to {$newEmpName}." : ""),
+                    "Reassignment request for Ticket {$ticketRef}: \"" . $title . "\" was approved." . (!empty($newEmpNames) ? " Ticket reassigned to " . implode(', ', $newEmpNames) . "." : ""),
                     $ticketId,
                     null,
                     $csEmpId
@@ -487,35 +584,38 @@ class EmployeeReassignmentService
 
                 $this->notificationService->notifyCS(
                     'Reassignment Rejected',
-                    "Reassignment request for Ticket {$ticketRef}: \"" . $title . "\" was rejected by CSR." . ($denyReason !== '' ? " Reason: \"" . $denyReason . "\"." : ""),
+                    "Reassignment request for Ticket {$ticketRef}: \"" . $title . "\" was rejected by {$deciderName}." . ($denyReason !== '' ? " Reason: \"" . $denyReason . "\"." : ""),
                     $ticketId,
                     null,
                     $csEmpId
                 );
             }
 
-            $this->notificationService->notifyCustomer(
-                $customerId,
-                $validated['action'] === 'approve' ? 'Ticket Reassigned' : 'Reassignment Rejected',
-                $validated['action'] === 'approve'
-                    ? "Reassignment request for your ticket {$ticketRef}: \"" . $title . "\" was approved. The ticket has been reassigned to a new engineer."
-                    : "Reassignment request for ticket {$ticketRef}: \"" . $title . "\" was rejected.",
-                $ticketId
-            );
+            // Privacy: only an internal ticket's employee requester hears the outcome, never an external customer.
+            if (!empty($ticket->is_internal)) {
+                $this->notificationService->notifyCustomer(
+                    $customerId,
+                    $validated['action'] === 'approve' ? 'Ticket Reassigned' : 'Reassignment Rejected',
+                    $validated['action'] === 'approve'
+                        ? "Reassignment request for your ticket {$ticketRef}: \"" . $title . "\" was approved. The ticket has been reassigned to a new engineer."
+                        : "Reassignment request for ticket {$ticketRef}: \"" . $title . "\" was rejected.",
+                    $ticketId
+                );
 
-            $reassignEmailSubject = $validated['action'] === 'approve' ? 'Ticket Reassigned' : 'Reassignment Rejected';
-            $reassignEmailMessage = $validated['action'] === 'approve'
-                ? "Reassignment request for your ticket {$ticketRef}: \"" . $title . "\" was approved. The ticket has been reassigned to a new engineer."
-                : "Reassignment request for ticket {$ticketRef}: \"" . $title . "\" was rejected.";
-            $this->notificationService->sendCustomerEmail(
-                $customerId,
-                $reassignEmailSubject,
-                $reassignEmailMessage,
-                $ticketId,
-                $title,
-                $categoryName,
-                $priorityName
-            );
+                $reassignEmailSubject = $validated['action'] === 'approve' ? 'Ticket Reassigned' : 'Reassignment Rejected';
+                $reassignEmailMessage = $validated['action'] === 'approve'
+                    ? "Reassignment request for your ticket {$ticketRef}: \"" . $title . "\" was approved. The ticket has been reassigned to a new engineer."
+                    : "Reassignment request for ticket {$ticketRef}: \"" . $title . "\" was rejected.";
+                $this->notificationService->sendCustomerEmail(
+                    $customerId,
+                    $reassignEmailSubject,
+                    $reassignEmailMessage,
+                    $ticketId,
+                    $title,
+                    $categoryName,
+                    $priorityName
+                );
+            }
         }
 
         return ['status' => 200, 'data' => ['message' => 'Reassignment request responded to successfully.']];
@@ -544,7 +644,7 @@ class EmployeeReassignmentService
             );
 
         $role = strtolower(trim((string) ($user->role ?? '')));
-        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
+        $isCS = in_array($role, ['customer service', 'customer support', 'cs', 'cs_manager', 'cs manager', 'head of cs', 'head of customer service', 'admin', 'superadmin', 'super admin']);
         if (!$isCS) {
             $query->where('rr.employee_id', $user->emp_id);
         } elseif (in_array($role, ['customer service', 'customer support', 'cs'], true)) {
@@ -600,5 +700,84 @@ class EmployeeReassignmentService
                 'ticket_title' => $row->ticket_title,
             ];
         })->all();
+    }
+
+    /**
+     * Whether this employee is a team lead of the department of the employee who has the ticket's
+     * pending reassignment request.
+     */
+    public function isTeamLeadForPendingRequest(int $ticketId, int $actorEmpId): bool
+    {
+        $requesterId = (int) DB::table('reassignment_requests')
+            ->where('ticket_id', $ticketId)
+            ->where('status', 'pending')
+            ->orderByDesc('request_id')
+            ->value('employee_id');
+        if ($requesterId <= 0 || $requesterId === $actorEmpId) {
+            return false;
+        }
+
+        $requester = DB::table('employees')->where('emp_id', $requesterId)->first();
+
+        return in_array($actorEmpId, $this->teamLeadIdsFor($requester, $requesterId), true);
+    }
+
+    /**
+     * Why a team lead's approval cannot go ahead, or null: they must pick at least one replacement,
+     * and every replacement must be in the team lead's own department.
+     *
+     * @return array{message: string, code: string}|null
+     */
+    public function teamLeadReplacementError(int $leadEmpId, array $validated): ?array
+    {
+        $ids = collect($validated['new_employee_ids'] ?? [])
+            ->push($validated['new_employee_id'] ?? null)
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+        if ($ids->isEmpty()) {
+            return ['message' => 'Select at least one employee to take over this ticket.', 'code' => 'REPLACEMENT_REQUIRED'];
+        }
+
+        $leadDept = strtolower(trim((string) DB::table('employees')->where('emp_id', $leadEmpId)->value('department')));
+        $outside = DB::table('employees')
+            ->whereIn('emp_id', $ids->all())
+            ->get(['emp_id', 'department'])
+            ->filter(fn ($e) => strtolower(trim((string) $e->department)) !== $leadDept);
+        if ($outside->isNotEmpty()) {
+            return ['message' => 'You can only reassign this ticket to employees in your own department.', 'code' => 'OUTSIDE_DEPARTMENT'];
+        }
+
+        return null;
+    }
+
+    /**
+     * Active team leads (managers, never admins) of the employee's department in the employee's
+     * branch, excluding the employee themself.
+     *
+     * @return int[]
+     */
+    protected function teamLeadIdsFor(?object $employee, int $empId): array
+    {
+        $department = strtolower(trim((string) ($employee->department ?? '')));
+        if ($department === '') {
+            return [];
+        }
+        $branchId = (int) ($employee->branch_id ?? 0);
+
+        return DB::table('employees')
+            ->where('is_active', 1)
+            ->where('emp_id', '!=', $empId)
+            ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$department])
+            ->when($branchId > 0, fn ($q) => $q->where('branch_id', $branchId))
+            ->whereNotIn(DB::raw('LOWER(TRIM(COALESCE(role, "")))'), ['admin', 'superadmin', 'super admin', 'it admin', 'administrator', 'system administrator'])
+            ->where(function ($q) {
+                $q->whereRaw('LOWER(TRIM(COALESCE(position_level, ""))) = ?', ['manager'])
+                    ->orWhereRaw('LOWER(COALESCE(role, "")) LIKE ?', ['%manager%']);
+            })
+            ->pluck('emp_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
     }
 }

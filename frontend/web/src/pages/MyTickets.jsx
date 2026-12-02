@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MoreVertical, Filter, RotateCcw, Trash2, Edit3, FileText, X, Plus, Search, Calendar, User, Tag, AlertCircle, CheckCircle2, MessageCircle } from 'lucide-react';
@@ -7,6 +8,7 @@ import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
+import { Skeleton } from '@/components/ui/skeleton';
 import Pagination from '@/components/Pagination';
 import {
   DropdownMenu,
@@ -21,6 +23,7 @@ import { statusColors, priorityColors } from '@/constants/employeeTickets';
 import { useAuth } from '@/context/AuthContext';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import { normalizeCasing } from '@/utils/normalizeCasing';
+import { formatProperTitleCase, needsProperCasing } from '@/utils/titleCaseUtils';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import {
   createTicket,
@@ -40,25 +43,12 @@ import { getMaxOpenTicketsLimit, OPEN_STATUS_SET } from '@/data/ticketLimitConfi
 
 import { parseUTCDate } from '@/utils/dateUtils';
 import TitleCasingModal from '@/components/TitleCasingModal';
-import { needsProperCasing, formatProperTitleCase } from '@/utils/titleCaseUtils';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import { hasFeedbackBeenSubmitted, fetchFeedbackForTicket } from '@/data/mockFeedbackData';
 import tokenStore from '@/auth/tokenStore';
 
 const ACTIVE_STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'On Hold', 'Closed'];
 const HISTORY_STATUSES = ['Resolved', 'Closed', 'Discarded by Customer', 'Discarded'];
-const DISCARDED_STATUSES = ['Discarded', 'Discarded by Customer'];
-
-/**
- * Spec 0043 (AC-19): which My Tickets tab a ticket belongs to.
- * Closed goes to Closed (including closed tickets still awaiting feedback); Discarded goes to
- * History only; every other status, Resolved included, stays in Active.
- */
-export const customerTabFor = (ticket) => {
-  const status = ticket?.status || '';
-  if (DISCARDED_STATUSES.includes(status)) return null;
-  return status === 'Closed' ? 'closed' : 'active';
-};
 
 const getStoredUser = () => {
   try {
@@ -124,13 +114,15 @@ export default function MyTickets({ mode = 'all' }) {
   const [openMenuId, setOpenMenuId] = useState(null);
   const [menuPos, setMenuPos] = useState(null);
   const [showFilters, setShowFilters] = useState(false);
-  const initialTab = location.state?.tab || searchParams.get('tab');
   const [activeTab, setActiveTab] = useState(
-    ['drafts', 'closed'].includes(initialTab) ? initialTab : 'active'
-  ); // 'active' | 'closed' | 'drafts'
+    location.state?.tab === 'drafts' || searchParams.get('tab') === 'drafts' ? 'drafts' : 'tickets'
+  ); // 'tickets' | 'drafts'
   const [feedbackVersion, setFeedbackVersion] = useState(0);
   const [drafts, setDrafts] = useState([]);
   const [loadingDrafts, setLoadingDrafts] = useState(false);
+  // Form options resolve a draft's stored machine_ID / problem_category_ID into readable names.
+  const [draftLookupOptions, setDraftLookupOptions] = useState(() => getCachedTicketFormOptions());
+  const [loadingDraftLookups, setLoadingDraftLookups] = useState(() => !getCachedTicketFormOptions());
   const [filterOptions, setFilterOptions] = useState({
     categories: [],
     statuses: [],
@@ -162,10 +154,46 @@ export default function MyTickets({ mode = 'all' }) {
     }
   }, [customerId, isAuthenticated]);
 
+  // Load the customer's equipment/software and problem categories so drafts show real names.
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    let cancelled = false;
+    if (!getCachedTicketFormOptions()) setLoadingDraftLookups(true);
+    getTicketFormOptions()
+      .then((opts) => { if (!cancelled) setDraftLookupOptions(opts || null); })
+      .catch((err) => {
+        if (err?.response?.status !== 401) console.warn('Failed to load ticket form options:', err);
+      })
+      .finally(() => { if (!cancelled) setLoadingDraftLookups(false); });
+    return () => { cancelled = true; };
+  }, [isAuthenticated]);
+
+  const draftEquipmentNames = useMemo(() => {
+    const map = new Map();
+    (draftLookupOptions?.assets || []).forEach((a) => {
+      map.set(String(a.machine_ID), a.label || a.name);
+    });
+    (draftLookupOptions?.machines || []).forEach((m) => {
+      const key = String(m.machine_ID);
+      if (!map.has(key) && m.machine_name) {
+        map.set(key, m.serial_number ? `${m.machine_name} - ${m.serial_number}` : m.machine_name);
+      }
+    });
+    return map;
+  }, [draftLookupOptions]);
+
+  const draftCategoryNames = useMemo(() => {
+    const map = new Map();
+    (draftLookupOptions?.problem_categories || []).forEach((c) => {
+      map.set(String(c.problem_category_ID), c.category_name || c.name);
+    });
+    return map;
+  }, [draftLookupOptions]);
+
   useEffect(() => {
     const targetTab = location.state?.tab || searchParams.get('tab');
     if (targetTab) {
-      setActiveTab(['drafts', 'closed', 'active'].includes(targetTab) ? targetTab : 'active');
+      setActiveTab(targetTab);
       if (targetTab === 'drafts') {
         loadDrafts();
       }
@@ -250,15 +278,17 @@ export default function MyTickets({ mode = 'all' }) {
       });
       setTickets(uniqueTickets);
 
-      // Prefetch feedback for completed tickets if authenticated
-      if (tokenStore.getToken()) {
-        const completed = uniqueTickets.filter((t) => t.status === 'Closed' || t.status === 'Resolved').slice(0, 5);
-        completed.forEach((t) => {
-          const tId = t.id || t.ticket_ID;
-          if (tId && typeof fetchFeedbackForTicket === 'function') {
-            fetchFeedbackForTicket(tId).catch(() => {});
-          }
-        });
+      // Load the feedback state of every closed customer ticket: a closed ticket stays in My Tickets
+      // until its feedback is in, so an unchecked ticket would wrongly look like it still needs it.
+      // Re-filter once the answers are back.
+      if (tokenStore.getToken() && typeof fetchFeedbackForTicket === 'function') {
+        const closed = uniqueTickets
+          .filter((t) => t.status === 'Closed' && !(t.is_internal || t.ticket_type === 'Internal'))
+          .slice(0, 50);
+        if (closed.length > 0) {
+          Promise.allSettled(closed.map((t) => fetchFeedbackForTicket(t.ticket_ID || t.id)))
+            .then(() => setFeedbackVersion((v) => v + 1));
+        }
       }
     } catch (err) {
       if (err?.response?.status !== 401) {
@@ -297,9 +327,9 @@ export default function MyTickets({ mode = 'all' }) {
       setIsModalOpen(true);
       window.history.replaceState({}, document.title);
     }
-    const focusId = location.state?.focusTicketId;
+    const focusId = location.state?.focusTicketId || location.state?.openTicketId || location.state?.selectedTicketId;
     if (focusId && tickets.length > 0) {
-      const match = tickets.find(t => t.id === focusId || t.ticket_ID === focusId);
+      const match = tickets.find(t => t.id === focusId || t.ticket_ID === focusId || Number(String(t.id).replace(/\D/g, '')) === Number(String(focusId).replace(/\D/g, '')));
       if (match) {
         handleViewTicket(match);
         window.history.replaceState({}, document.title);
@@ -369,29 +399,11 @@ export default function MyTickets({ mode = 'all' }) {
   }, [filterOptions.categories, tickets]);
 
   const availableStatuses = useMemo(() => {
-    const all = filterOptions.statuses && filterOptions.statuses.length > 0
-      ? filterOptions.statuses.map((s) => (typeof s === 'string' ? s : (s.status_name || s.name || s.label || String(s.ticket_status_ID))))
-      : (isHistory ? HISTORY_STATUSES : ACTIVE_STATUSES);
-    if (isHistory) return all;
-    // AC-19: each tab's status filter lists only the statuses that tab holds.
-    if (activeTab === 'closed') return ['Closed'];
-    return all.filter((st) => st !== 'Closed' && !DISCARDED_STATUSES.includes(st));
-  }, [filterOptions.statuses, isHistory, activeTab]);
-
-  const tabCounts = useMemo(() => {
-    const counts = { active: 0, closed: 0 };
-    (tickets || []).forEach((t) => {
-      const tab = customerTabFor(t);
-      if (tab) counts[tab] += 1;
-    });
-    return counts;
-  }, [tickets]);
-
-  const isAwaitingFeedback = (ticket) => {
-    const isInternal = ticket.is_internal || ticket.ticket_type === 'Internal';
-    return ticket.status === 'Closed' && !isInternal
-      && !(hasFeedbackBeenSubmitted(ticket.id) || hasFeedbackBeenSubmitted(ticket.ticket_ID));
-  };
+    if (filterOptions.statuses && filterOptions.statuses.length > 0) {
+      return filterOptions.statuses.map((s) => (typeof s === 'string' ? s : (s.status_name || s.name || s.label || String(s.ticket_status_ID))));
+    }
+    return isHistory ? HISTORY_STATUSES : ACTIVE_STATUSES;
+  }, [filterOptions.statuses, isHistory]);
 
   const activeFilterList = useMemo(() => {
     const list = [];
@@ -413,9 +425,18 @@ export default function MyTickets({ mode = 'all' }) {
         if (!HISTORY_STATUSES.includes(ticket.status)) return false;
         // Closed tickets pending feedback stay in My Tickets until feedback is submitted
         if (isClosedPendingFeedback) return false;
-      } else if (customerTabFor(ticket) !== activeTab) {
-        // AC-19: Active, Closed, and Drafts tabs; Discarded tickets only appear in History.
-        return false;
+      } else {
+        // Active "My Tickets"
+        if (filters.status) {
+          // If the user explicitly selects a status filter like 'Closed' or 'Resolved', respect it
+          if (ticket.status !== filters.status) return false;
+        } else {
+          if (ticket.status === 'Closed') {
+            if (!isClosedPendingFeedback) return false;
+          } else if (HISTORY_STATUSES.includes(ticket.status) || ['Resolved', 'Discarded', 'Discarded by Customer'].includes(ticket.status)) {
+            return false;
+          }
+        }
       }
 
       // Keywords filter (matching Ticket ID, Title, Description, Machine/Equipment, Category, Assigned Employee, Priority)
@@ -482,7 +503,15 @@ export default function MyTickets({ mode = 'all' }) {
 
       return true;
     });
-  }, [filters, isHistory, tickets, activeTab]);
+  }, [filters, isHistory, tickets, feedbackVersion]);
+
+  // Closed customer tickets still waiting for the customer's feedback (shown in the banner).
+  const pendingFeedbackTickets = useMemo(() => (
+    tickets.filter((t) => t.status === 'Closed'
+      && !(t.is_internal || t.ticket_type === 'Internal')
+      && !hasFeedbackBeenSubmitted(t.id)
+      && !hasFeedbackBeenSubmitted(t.ticket_ID))
+  ), [tickets, feedbackVersion]);
 
   const [page, setPage] = useState(1);
   const itemsPerPage = 10;
@@ -490,12 +519,6 @@ export default function MyTickets({ mode = 'all' }) {
   useEffect(() => {
     setPage(1);
   }, [filters, isHistory, activeTab]);
-
-  useEffect(() => {
-    if (!isHistory && filters.status && !availableStatuses.includes(filters.status)) {
-      setFilters((current) => ({ ...current, status: '' }));
-    }
-  }, [availableStatuses, filters.status, isHistory]);
 
   const paginatedTickets = useMemo(() => {
     const start = (page - 1) * itemsPerPage;
@@ -528,7 +551,24 @@ export default function MyTickets({ mode = 'all' }) {
   };
 
   const handleEditDraft = (draft) => {
-    navigate('/create-ticket', { state: { draftId: draft.id } });
+    const convId = draft?.conversation_id || draft?.conversationId;
+    if (convId) {
+      navigate('/ai-support', {
+        state: {
+          draftId: draft.id,
+          draft: draft,
+          conversationId: convId,
+          activeConversationId: convId,
+        },
+      });
+    } else {
+      navigate('/create-ticket', {
+        state: {
+          draftId: draft.id,
+          draft: draft,
+        },
+      });
+    }
   };
 
   const handleDeleteDraft = (draft) => {
@@ -611,7 +651,7 @@ export default function MyTickets({ mode = 'all' }) {
       localStorage.setItem('customer_created_tickets', JSON.stringify(updatedList));
       setTickets(updatedList);
       setSelectedTicket(null);
-      showSuccess('Ticket discarded', 'Ticket discarded successfully.');
+      showSuccess('Ticket cancelled', 'Ticket cancelled successfully.');
       return;
     }
 
@@ -619,17 +659,12 @@ export default function MyTickets({ mode = 'all' }) {
       const ticketId = ticket.ticket_ID || parseInt(String(ticket.id || '').replace(/\D/g, ''), 10);
       await discardCustomerTicket(ticketId);
       setSelectedTicket(null);
-      showSuccess('Ticket discarded', 'Ticket discarded successfully.');
+      showSuccess('Ticket cancelled', 'Ticket cancelled successfully.');
       loadTickets({ forceRefresh: true });
     } catch (err) {
-      console.error('Failed to discard ticket:', err);
-      showError('Error', err?.response?.data?.message || 'Failed to discard ticket.');
+      console.error('Failed to cancel ticket.', err);
+      showError('Error', err?.response?.data?.message || 'Failed to cancel ticket.');
     }
-  };
-
-  const handleGiveFeedback = (t) => {
-    const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
-    navigate(`/history/${ticketId}`, { state: { ticket: t, backPath: '/my-tickets?tab=closed', openFeedback: true } });
   };
 
   const handleViewTicket = async (t) => {
@@ -638,7 +673,7 @@ export default function MyTickets({ mode = 'all' }) {
       navigate(`/history/${ticketId}`, {
         state: {
           ticket: t,
-          backPath: isHistory ? '/history' : (t.status === 'Closed' ? '/my-tickets?tab=closed' : '/my-tickets'),
+          backPath: isHistory ? '/history' : '/my-tickets',
         },
       });
       return;
@@ -824,13 +859,14 @@ export default function MyTickets({ mode = 'all' }) {
     return s === 'Open' && !hasAssignee;
   };
 
-  /** 'software' | 'service' | 'unclassified', from the category picked in the edit dialog (or the stored one). */
-  const editCategoryKind = (ticket) => {
-    const picked = (editOptions?.problem_categories || []).find((c) => String(c.problem_category_ID) === String(editCategory || ''));
-    const name = String(picked?.category_name || (editCategory ? '' : ticket?.category) || '').trim().toLowerCase();
-    if (name === 'software') return 'software';
-    if (name === 'service') return 'service';
-    return 'unclassified';
+  // A customer can cancel only a ticket nobody has picked up yet. When the server sent the
+  // matrix result it decides; otherwise fall back to the same Open and unassigned rule.
+  const canCancelTicket = (t) => {
+    if (!t) return false;
+    if (Array.isArray(t.allowed_transitions)) {
+      return t.allowed_transitions.includes('Cancelled') && canEditTicket(t);
+    }
+    return canEditTicket(t);
   };
 
   const handleEditTicket = async (ticket) => {
@@ -848,7 +884,11 @@ export default function MyTickets({ mode = 'all' }) {
 
     let opts = getCachedTicketFormOptions();
     if (!opts) {
-      try { opts = await getTicketFormOptions(); } catch { opts = null; }
+      try {
+        opts = await getTicketFormOptions();
+      } catch {
+        opts = null;
+      }
     }
     setEditOptions(opts);
 
@@ -988,31 +1028,9 @@ export default function MyTickets({ mode = 'all' }) {
         title: finalTitle,
         description: editDescription,
       };
-      // The customer may change the category. Software saves no machine;
-      // Service must keep one of the customer's registered machines.
-      if (editCategory) {
-        payload.problem_category_ID = Number(editCategory);
-      }
-      const editKind = editCategoryKind(ticket);
-      if (editKind === 'software') {
-        payload.machine_ID = null;
-      } else if (editEquipment) {
-        payload.machine_ID = Number(editEquipment);
-      } else if (editKind === 'service') {
-        showError('Validation error', 'Select one of your registered machines for a Service ticket.');
-        setModalLoading(false);
-        return;
-      }
-      const result = await updateTicket(payload);
-      const saved = result?.ticket;
-      if (saved) {
-        // AC-16: refresh the row from the server response, not from local guesses.
-        setTickets((prev) => (prev || []).map((t) => (
-          (t.ticket_ID && Number(t.ticket_ID) === Number(saved.ticket_ID)) || t.id === ticket.id
-            ? { ...t, title: saved.title, description: saved.description, machine_ID: saved.machine_ID, problem_category_ID: saved.problem_category_ID, category: saved.category, equipment: saved.equipment || t.equipment, last_updated: saved.updated_at || t.last_updated }
-            : t
-        )));
-      }
+      // The server sets the category from the item (spec 0047 AC-6), so only the item is sent.
+      if (editEquipment) payload.machine_ID = editEquipment;
+      await updateTicket(payload);
       const timestamp = new Date().toISOString();
       try {
         const existing = JSON.parse(localStorage.getItem('customer_ticket_details') || '{}');
@@ -1053,7 +1071,7 @@ export default function MyTickets({ mode = 'all' }) {
 
   const handleDeleteTicket = (ticket) => {
     setOpenMenuId(null);
-    showConfirm('Discard this ticket?', `This will mark ${ticket.id} as Discarded.`, () => handleConfirmDiscard(ticket), { confirmText: 'Discard', confirmClassName: 'bg-red-600 hover:bg-red-700' });
+    showConfirm('Cancel this ticket?', `${ticket.id} will be cancelled and removed from your open tickets. This cannot be undone.`, () => handleConfirmDiscard(ticket), { confirmText: 'Cancel Ticket', confirmClassName: 'bg-red-600 hover:bg-red-700' });
   };
 
   const handleReopenTicket = async (ticketId, reason) => {
@@ -1120,33 +1138,60 @@ export default function MyTickets({ mode = 'all' }) {
         }
       />
 
+      {!isHistory && pendingFeedbackTickets.length > 0 && (
+        <div
+          role="status"
+          data-testid="feedback-pending-banner"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-brand-primary/20 bg-brand-primary/5 p-4"
+        >
+          <div className="flex items-start gap-2">
+            <MessageCircle size={16} className="text-brand-primary shrink-0 mt-0.5" />
+            <div className="text-sm">
+              <p className="font-semibold text-dark-slate">
+                {pendingFeedbackTickets.length === 1
+                  ? `Ticket ${pendingFeedbackTickets[0].id || pendingFeedbackTickets[0].ticket_number} is closed`
+                  : `${pendingFeedbackTickets.length} closed tickets are waiting for your feedback`}
+              </p>
+              <p className="text-muted-slate">
+                Tell us how we did. Once you submit your feedback, the ticket moves to your Ticket History.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              const t = pendingFeedbackTickets[0];
+              const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
+              navigate(`/history/${ticketId}?feedback=1`, { state: { ticket: t, backPath: '/my-tickets' } });
+            }}
+          >
+            Submit Feedback
+          </Button>
+        </div>
+      )}
+
       {!isHistory && (
         <div className="flex border-b border-gray-200 gap-2">
-          {[
-            { key: 'active', label: 'Active', count: tabCounts.active },
-            { key: 'closed', label: 'Closed', count: tabCounts.closed },
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => {
-                setActiveTab(tab.key);
-                setSearchParams(tab.key === 'active' ? {} : { tab: tab.key });
-              }}
-              className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
-                activeTab === tab.key
-                  ? 'border-brand-primary text-brand-primary'
-                  : 'border-transparent text-muted-slate hover:text-dark-slate'
-              }`}
-            >
-              {tab.label}
-              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                activeTab === tab.key ? 'bg-brand-primary/10 text-brand-primary' : 'bg-page text-muted-slate'
-              }`}>
-                {tab.count}
-              </span>
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('tickets');
+              setSearchParams({});
+            }}
+            className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
+              activeTab === 'tickets'
+                ? 'border-brand-primary text-brand-primary'
+                : 'border-transparent text-muted-slate hover:text-dark-slate'
+            }`}
+          >
+            All Tickets
+            <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+              activeTab === 'tickets' ? 'bg-brand-primary/10 text-brand-primary' : 'bg-page text-muted-slate'
+            }`}>
+              {visibleTickets.length}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1160,7 +1205,7 @@ export default function MyTickets({ mode = 'all' }) {
                 : 'border-transparent text-muted-slate hover:text-dark-slate'
             }`}
           >
-            Drafts
+            My Drafts
             <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
               activeTab === 'drafts' ? 'bg-amber-100 text-amber-800' : 'bg-page text-muted-slate'
             }`}>
@@ -1351,9 +1396,7 @@ export default function MyTickets({ mode = 'all' }) {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
-                          <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                            {ticket.status}
-                          </Badge>
+                          <TicketStatusBadge ticket={ticket} />
                           {(hasFeedbackBeenSubmitted(ticket.id) || hasFeedbackBeenSubmitted(ticket.ticket_ID)) && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
                               ★ Rated
@@ -1390,31 +1433,22 @@ export default function MyTickets({ mode = 'all' }) {
                                 >
                                   Reopen
                                 </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  destructive
-                                  onClick={() => handleDeleteTicket(ticket)}
-                                >
-                                  Delete
-                                </DropdownMenuItem>
                               </>
                             ) : (
                               <>
-                                {isAwaitingFeedback(ticket) && (
-                                  <DropdownMenuItem onClick={() => handleGiveFeedback(ticket)}>
-                                    Give Feedback
-                                  </DropdownMenuItem>
-                                )}
                                 {canEditTicket(ticket) && (
                                   <DropdownMenuItem onClick={() => handleEditTicket(ticket)}>
                                     Edit
                                   </DropdownMenuItem>
                                 )}
-                                <DropdownMenuItem
-                                  destructive
-                                  onClick={() => handleDeleteTicket(ticket)}
-                                >
-                                  Discard
-                                </DropdownMenuItem>
+                                {canCancelTicket(ticket) && (
+                                  <DropdownMenuItem
+                                    destructive
+                                    onClick={() => handleDeleteTicket(ticket)}
+                                  >
+                                    Cancel Ticket
+                                  </DropdownMenuItem>
+                                )}
                               </>
                             )}
                           </DropdownMenuContent>
@@ -1491,7 +1525,7 @@ export default function MyTickets({ mode = 'all' }) {
                   title="No saved drafts"
                   description="When creating a ticket, you can click 'Save as Draft' to continue anytime."
                   action={
-                    <Button size="sm" onClick={() => navigate('/create-ticket')} icon={<Plus className="h-3.5 w-3.5" />}>
+                    <Button size="sm" onClick={() => navigate('/ai-support', { state: { startNewChat: true } })} icon={<Plus className="h-3.5 w-3.5" />}>
                       Create New Ticket
                     </Button>
                   }
@@ -1509,11 +1543,21 @@ export default function MyTickets({ mode = 'all' }) {
                       </div>
                     )}
                   </TableCell>
-                  <TableCell className="text-muted-slate">
-                    {draft.machine_ID ? `Equipment #${draft.machine_ID}` : '—'}
+                  <TableCell className="text-muted-slate max-w-[200px]">
+                    {!draft.machine_ID ? '—' : loadingDraftLookups ? (
+                      <Skeleton className="h-4 w-32" data-testid="draft-equipment-skeleton" />
+                    ) : (
+                      <span className="block truncate" title={draftEquipmentNames.get(String(draft.machine_ID)) || ''}>
+                        {draftEquipmentNames.get(String(draft.machine_ID)) || 'Unavailable equipment'}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="text-muted-slate">
-                    {draft.problem_category_ID ? `Category #${draft.problem_category_ID}` : '—'}
+                    {!draft.problem_category_ID ? '—' : loadingDraftLookups ? (
+                      <Skeleton className="h-4 w-24" data-testid="draft-category-skeleton" />
+                    ) : (
+                      draftCategoryNames.get(String(draft.problem_category_ID)) || '—'
+                    )}
                   </TableCell>
                   <TableCell className="text-muted-slate text-xs whitespace-nowrap">
                     {formatDisplayDate(draft.last_saved_at || draft.updated_at)}
@@ -1560,7 +1604,7 @@ export default function MyTickets({ mode = 'all' }) {
       <CustomerTicketDetailModal
         ticket={selectedTicket}
         onClose={() => setSelectedTicket(null)}
-        onDiscard={(ticket) => showConfirm('Discard this ticket?', `This will mark ${ticket.id} as Discarded.`, () => handleConfirmDiscard(ticket), { confirmText: 'Discard', confirmClassName: 'bg-red-600 hover:bg-red-700' })}
+        onDiscard={(ticket) => showConfirm('Cancel this ticket?', `${ticket.id} will be cancelled and removed from your open tickets. This cannot be undone.`, () => handleConfirmDiscard(ticket), { confirmText: 'Cancel Ticket', confirmClassName: 'bg-red-600 hover:bg-red-700' })}
         onReopen={(ticketId, reason) => handleReopenTicket(ticketId, reason)}
         onResolve={(ticketId) => handleCloseTicket(ticketId)}
         customerName={effectiveUser?.name || effectiveUser?.first_name ? `${effectiveUser.first_name}${effectiveUser.last_name ? ' ' + effectiveUser.last_name : ''}` : 'Customer'}
@@ -1602,20 +1646,11 @@ export default function MyTickets({ mode = 'all' }) {
               </div>
               <div className="grid gap-4 md:grid-cols-3">
                 <div className="min-w-0 md:col-span-2">
-                  <label htmlFor="edit-category" className="text-xs font-semibold uppercase tracking-wider text-muted-slate">Category</label>
-                  <select
-                    id="edit-category"
-                    data-testid="edit-category"
-                    value={editCategory ? String(editCategory) : ''}
-                    onChange={(e) => setEditCategory(e.target.value)}
-                    disabled={!editOptions}
-                    className="mt-1 w-full rounded-xl border border-gray-200 bg-surface px-3 py-2 text-sm text-dark-slate outline-none transition-all focus:border-transparent focus:ring-2 focus:ring-brand-accent disabled:opacity-60"
-                  >
-                    <option value="" disabled>Pending classification</option>
-                    {(editOptions?.problem_categories || []).map((c) => (
-                      <option key={c.problem_category_ID} value={String(c.problem_category_ID)}>{c.category_name}</option>
-                    ))}
-                  </select>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-slate">Category</p>
+                  {/* Spec 0047 (AC-6): read only; it follows the chosen equipment or software. */}
+                  <p className="mt-1 text-sm text-dark-slate break-words" data-testid="edit-derived-category">
+                    {(editOptions?.problem_categories || []).find(c => String(c.problem_category_ID) === String(editCategory))?.category_name || editingTicket.category || '—'}
+                  </p>
                 </div>
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-slate">Status</p>
@@ -1623,28 +1658,40 @@ export default function MyTickets({ mode = 'all' }) {
                     {!editingTicket.assigned_to && editingTicket.status === 'In Progress' ? 'Open' : editingTicket.status}
                   </p>
                 </div>
-                {editCategoryKind(editingTicket) !== 'software' && (
-                  <div className="min-w-0 md:col-span-2">
-                    <label htmlFor="edit-equipment" className="text-xs font-semibold uppercase tracking-wider text-muted-slate">
-                      Equipment {editCategoryKind(editingTicket) === 'service' && <span className="text-destructive">*</span>}
-                    </label>
+                <div className="min-w-0 md:col-span-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-slate">Equipment / Software</p>
+                  {editOptions ? (
                     <select
-                      id="edit-equipment"
                       value={editEquipment}
-                      onChange={(e) => setEditEquipment(e.target.value)}
-                      disabled={!editOptions}
-                      required={editCategoryKind(editingTicket) === 'service'}
-                      className="mt-1 w-full rounded-xl border border-gray-200 bg-surface px-3 py-2 text-sm text-dark-slate outline-none transition-all focus:border-transparent focus:ring-2 focus:ring-brand-accent disabled:opacity-60"
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setEditEquipment(value);
+                        // The category follows the item: equipment is Service, software is Software.
+                        const asset = (editOptions.assets || []).find(a => String(a.machine_ID) === String(value));
+                        if (asset) {
+                          const name = asset.asset_type === 'software' ? 'software' : 'service';
+                          const cat = (editOptions.problem_categories || []).find(c => String(c.category_name || '').trim().toLowerCase() === name);
+                          if (cat) setEditCategory(String(cat.problem_category_ID));
+                        }
+                      }}
+                      title={editingTicket.equipment || ''}
+                      className="mt-1 w-full rounded-xl border border-gray-200 bg-surface px-3 py-2 text-sm text-dark-slate outline-none transition-all focus:border-transparent focus:ring-2 focus:ring-brand-accent"
                     >
-                      <option value="">Select a machine</option>
-                      {(editOptions?.machines || []).map((m) => (
-                        <option key={m.machine_ID} value={m.machine_ID}>
-                          {`${m.machine_name}${m.serial_number ? ` - ${m.serial_number}` : ''}`}
-                        </option>
-                      ))}
+                      <option value="">{editingTicket.equipment ? `Current: ${editingTicket.equipment}` : 'Select equipment'}</option>
+                      {(editOptions.equipment_options || editOptions.machines || []).map((m) => {
+                        const optVal = m.machine_ID || m.value || '';
+                        const optLabel = m.machine_name ? `${m.machine_name}${m.serial_number ? ` - ${m.serial_number}` : ''}` : (typeof m.label === 'string' ? m.label : (m.name || `Machine #${optVal}`));
+                        return (
+                          <option key={optVal || optLabel} value={optVal} title={optLabel}>
+                            {optLabel}
+                          </option>
+                        );
+                      })}
                     </select>
-                  </div>
-                )}
+                  ) : (
+                    <p className="mt-1 text-sm text-dark-slate break-words">{editingTicket.equipment}</p>
+                  )}
+                </div>
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-slate">Date Created</p>
                   <p className="mt-1 text-sm text-dark-slate">{formatDate(editingTicket.date_created)}</p>

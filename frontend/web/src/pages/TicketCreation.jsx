@@ -2,7 +2,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import NotificationModal from '@/components/NotificationModal';
 import TitleCasingModal from '@/components/TitleCasingModal';
-import useCategoryPreview, { isSoftwareCategory, isServiceCategory } from '@/hooks/useCategoryPreview';
+import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
+import BoundedSelect from '@/components/BoundedSelect';
 import {
   getTicketFormOptions,
   createTicket,
@@ -22,8 +23,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
 import { PersistentBanner } from '@/components/ui/alert-banner';
 import { resolveRegisteredMachine } from '@/utils/machineMatching';
+import CmsSyncBanner from '@/components/CmsSyncBanner';
 import { useToast } from '@/context/ToastContext';
 import {
   ArrowLeft,
@@ -34,15 +37,12 @@ import {
   RefreshCw,
   Trash2,
   AlertTriangle,
-  Sparkles,
-  Loader2,
 } from 'lucide-react';
 
 export default function TicketCreation() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  const toast = useToast();
   const effectiveUser = user || JSON.parse(sessionStorage.getItem('user') || localStorage.getItem('user') || 'null');
   const customerId = effectiveUser?.client_ID || effectiveUser?.client_id || effectiveUser?.id || null;
 
@@ -50,6 +50,7 @@ export default function TicketCreation() {
   const [savingDraft, setSavingDraft] = useState(false);
   const [draftMessage, setDraftMessage] = useState('');
   const [existingDraftAttachments, setExistingDraftAttachments] = useState([]);
+  const [showAiBackConfirm, setShowAiBackConfirm] = useState(false);
 
   const incomingPrefill = location.state?.prefillData || null;
   const isFromAi = Boolean(
@@ -65,21 +66,34 @@ export default function TicketCreation() {
     machine_ID: incomingPrefill?.machine_ID || '',
     problem_category_ID: incomingPrefill?.problem_category_ID || '',
     description: incomingPrefill?.description || incomingPrefill?.conversationSummary || '',
-    priority_ID: 1, // default to Low (1)
+    // No priority selector on this form: leave priority unset so ticket-service applies
+    // the SuperAdmin's configured Baseline Priority.
+    priority_ID: '',
     origin: isFromAi ? 'ai_chatbot' : undefined,
     conversation_id: location.state?.conversationId || location.state?.conversation_id || location.state?.fromConversationId || undefined,
   });
 
+  const handleConfirmBackWithoutSaving = useCallback(() => {
+    setShowAiBackConfirm(false);
+    const convId = location.state?.conversationId || location.state?.conversation_id || location.state?.fromConversationId;
+    navigate('/ai-support', {
+      state: {
+        conversationId: convId || undefined,
+        activeConversationId: convId || undefined,
+      },
+    });
+  }, [location.state, navigate]);
+
   const handleCancelOrBack = useCallback(() => {
     if (isFromAi || incomingPrefill || location.state?.fromAiChat) {
-      navigate('/ai-support');
+      setShowAiBackConfirm(true);
       return;
     }
     if (draftId || location.state?.draftId) {
       navigate('/my-tickets', { state: { tab: 'drafts' } });
       return;
     }
-    if (window.history.length > 2) {
+    if (window.history.length > 1) {
       navigate(-1);
     } else {
       navigate('/customer-dashboard');
@@ -94,28 +108,25 @@ export default function TicketCreation() {
       const exists = machineList.some((m) => Number(m.machine_ID) === numericVal);
       if (exists) return numericVal;
     }
-    // Spec 0038 AC-1: a machine string from the AI flow only links one of the customer's
-    // registered machines by exact serial, then model, then name. A brand never counts.
-    const matched = resolveRegisteredMachine(machineList, [String(val)]);
+    const search = String(val).trim().toLowerCase();
+    if (!search) return '';
+    const matched = machineList.find((m) => {
+      const name = (m.machine_name || '').toLowerCase();
+      const model = (m.model || '').toLowerCase();
+      const brand = (m.brand || '').toLowerCase();
+      const serial = (m.serial_number || '').toLowerCase();
+      return (
+        name === search ||
+        model === search ||
+        (name && search.includes(name)) ||
+        (model && search.includes(model)) ||
+        (brand && search.includes(brand)) ||
+        (serial && search.includes(serial))
+      );
+    });
     return matched ? matched.machine_ID : '';
   }, []);
 
-  // Helper to resolve category ID from options given ID or category name
-  const resolveCategoryId = useCallback((val, categoryList) => {
-    if (!val || !categoryList || !categoryList.length) return '';
-    const numericVal = Number(val);
-    if (!isNaN(numericVal) && numericVal > 0) {
-      const exists = categoryList.some((c) => Number(c.problem_category_ID) === numericVal);
-      if (exists) return numericVal;
-    }
-    const search = String(val).trim().toLowerCase();
-    if (!search) return '';
-    const matched = categoryList.find((c) => {
-      const name = (c.category_name || '').toLowerCase();
-      return name === search || search.includes(name) || name.includes(search);
-    });
-    return matched ? matched.problem_category_ID : '';
-  }, []);
   const [options, setOptions] = useState({
     equipment_options: [],
     category_options: [],
@@ -154,6 +165,8 @@ export default function TicketCreation() {
     };
   }, []);
   const [successModal, setSuccessModal] = useState(false);
+  const [createdTicketSummary, setCreatedTicketSummary] = useState(null);
+  const [showCreatedSummaryModal, setShowCreatedSummaryModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [createdTicketId, setCreatedTicketId] = useState(null);
   const [titleCasingData, setTitleCasingData] = useState(null);
@@ -161,26 +174,6 @@ export default function TicketCreation() {
   const [customerOpenCount, setCustomerOpenCount] = useState(0);
   const [systemStatus, setSystemStatus] = useState('Operational');
 
-  // The customer picks the category. The AI suggestion fills the dropdown until the customer
-  // chooses one themselves; after that their choice is kept. The chosen category decides whether
-  // a machine is required (Service) or hidden (Software).
-  const [categoryTouched, setCategoryTouched] = useState(false);
-  const categoryPreview = useCategoryPreview({
-    title: formData.title,
-    description: formData.description,
-    categories: options.problem_categories,
-    enabled: !loadingOptions && !categoryTouched,
-  });
-  useEffect(() => {
-    if (categoryTouched || !categoryPreview.category) return;
-    const suggested = String(categoryPreview.category.problem_category_ID);
-    setFormData((prev) => (String(prev.problem_category_ID || '') === suggested ? prev : { ...prev, problem_category_ID: suggested }));
-  }, [categoryPreview.category, categoryTouched]);
-  const selectedCategory = (options.problem_categories || []).find(
-    (c) => String(c.problem_category_ID) === String(formData.problem_category_ID || '')
-  ) || null;
-  const showEquipment = !isSoftwareCategory(selectedCategory);
-  const equipmentRequired = isServiceCategory(selectedCategory);
 
   const fetchCustomerOpenCount = useCallback(async () => {
     try {
@@ -224,12 +217,6 @@ export default function TicketCreation() {
       try {
         const data = await getTicketFormOptions({ forceRefresh: true });
         setOptions(data);
-        if (data.ticket_priorities?.length > 0) {
-          setFormData((prev) => ({
-            ...prev,
-            priority_ID: data.ticket_priorities[0].priority_ID,
-          }));
-        }
       } catch (err) {
         setError('Failed to load ticket configuration options. Please refresh the page.');
         console.error(err);
@@ -254,10 +241,8 @@ export default function TicketCreation() {
               machine_ID: draft.machine_ID || '',
               problem_category_ID: draft.problem_category_ID || '',
               description: draft.description || '',
-              priority_ID: draft.priority_ID || 1,
+              priority_ID: draft.priority_ID || '',
             }));
-            // A category saved in the draft is the customer's choice; the AI must not replace it.
-            if (draft.problem_category_ID) setCategoryTouched(true);
             if (draft.attachments && Array.isArray(draft.attachments)) {
               setExistingDraftAttachments(draft.attachments);
             }
@@ -267,10 +252,8 @@ export default function TicketCreation() {
     }
   }, [location.state]);
 
-  // Load escalated AI handoff prefill if redirected from AI Support triage or route state.
-  // Spec 0043 (AC-2): wait for the form options so the machine resolves against the real list.
+  // Load escalated AI handoff prefill if redirected from AI Support triage or route state
   useEffect(() => {
-    if (loadingOptions) return;
     const prefill = location.state?.prefillData;
     if (prefill) {
       setFormData((prev) => {
@@ -278,15 +261,13 @@ export default function TicketCreation() {
         const nextDesc = prev.description || prefill.description || prefill.conversationSummary || '';
         const rawMachine = prefill.machine_ID || prefill.machineModel || prefill.machine_name || prefill.machine;
         const resolvedMachine = prev.machine_ID || resolveMachineId(rawMachine, options.machines);
-        const rawCategory = prefill.problem_category_ID || prefill.category || prefill.category_name;
-        const resolvedCategory = prev.problem_category_ID || resolveCategoryId(rawCategory, options.problem_categories);
 
+        // The category follows the item (spec 0047), so only the item is carried over.
         return {
           ...prev,
           title: nextTitle,
           description: nextDesc,
           machine_ID: resolvedMachine || prev.machine_ID,
-          problem_category_ID: resolvedCategory || prev.problem_category_ID,
           origin: 'ai_chatbot',
           conversation_id: location.state?.conversationId || location.state?.conversation_id || location.state?.fromConversationId || prev.conversation_id,
         };
@@ -302,17 +283,15 @@ export default function TicketCreation() {
             setFormData((prev) => {
               const nextTitle = prev.title || handoff.title || '';
               const nextDesc = prev.description || handoff.description || '';
-              const rawMachine = handoff.machine || handoff.machine_ID;
+              // Spec 0047 (AC-11): the chat hands over the owned item it identified (machine_ID).
+              const rawMachine = handoff.machine_ID || handoff.machine;
               const resolvedMachine = prev.machine_ID || resolveMachineId(rawMachine, options.machines);
-              const rawCategory = handoff.category || handoff.problem_category_ID;
-              const resolvedCategory = prev.problem_category_ID || resolveCategoryId(rawCategory, options.problem_categories);
 
               return {
                 ...prev,
                 title: nextTitle,
                 description: nextDesc,
                 machine_ID: resolvedMachine || prev.machine_ID,
-                problem_category_ID: resolvedCategory || prev.problem_category_ID,
                 origin: 'ai_chatbot',
                 conversation_id: convId,
               };
@@ -323,7 +302,31 @@ export default function TicketCreation() {
           console.warn('Could not prefill escalation handoff payload:', err);
         });
     }
-  }, [location.state, options.machines, options.problem_categories, draftId, resolveMachineId, resolveCategoryId, loadingOptions]);
+  }, [location.state, options.machines, draftId, resolveMachineId]);
+
+  // Spec 0047: the customer picks one of their own equipment or software items, and the item decides
+  // the category (equipment is Service, software is Software). The server applies the same rule.
+  const assets = options.assets || [];
+  const selectedAsset = assets.find((a) => String(a.machine_ID) === String(formData.machine_ID)) || null;
+  const derivedCategoryName = selectedAsset ? (selectedAsset.asset_type === 'software' ? 'Software' : 'Service') : '';
+  const derivedCategoryId = derivedCategoryName
+    ? ((options.problem_categories || []).find(
+      (c) => String(c.category_name || '').trim().toLowerCase() === derivedCategoryName.toLowerCase()
+    )?.problem_category_ID ?? '')
+    : '';
+  // Items with an expired contract stay pickable; the server sends the note to show.
+  const withContractNote = (label, asset) => (asset?.contract_note ? `${label} (${asset.contract_note})` : label);
+  const equipmentAssets = assets.filter((a) => a.asset_type !== 'software');
+  const softwareAssets = assets.filter((a) => a.asset_type === 'software');
+
+  // Keep the stored category in step with the item, so drafts and the summary show the same value.
+  useEffect(() => {
+    setFormData((prev) => (
+      String(prev.problem_category_ID || '') === String(derivedCategoryId)
+        ? prev
+        : { ...prev, problem_category_ID: derivedCategoryId }
+    ));
+  }, [derivedCategoryId]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -395,9 +398,11 @@ export default function TicketCreation() {
         machine_ID: formData.machine_ID ? Number(formData.machine_ID) : null,
         problem_category_ID: formData.problem_category_ID ? Number(formData.problem_category_ID) : null,
         description: formData.description || '',
-        priority_ID: formData.priority_ID ? Number(formData.priority_ID) : (options.ticket_priorities?.[0]?.priority_ID || 1),
         attachments: allDraftAttachments,
       };
+      if (formData.priority_ID) {
+        payload.priority_ID = Number(formData.priority_ID);
+      }
       if (draftId) {
         payload.id = draftId;
       }
@@ -568,6 +573,10 @@ export default function TicketCreation() {
       setError('Please complete all required fields.');
       return;
     }
+    if (!selectedAsset) {
+      setError('Please choose the equipment or software that has the problem.');
+      return;
+    }
     if (titleTrim.length < 5) {
       setError('Title must be at least 5 characters.');
       return;
@@ -577,12 +586,7 @@ export default function TicketCreation() {
       return;
     }
 
-    // Spec 0043 (AC-5): a Service preview needs one of the customer's registered machines.
-    if (equipmentRequired && !formData.machine_ID) {
-      setError('Select the machine this problem is about. Service tickets need one of your registered machines.');
-      return;
-    }
-
+    // The department follows the item's category on the server, so there is nothing more to confirm.
     const finalTitle = needsProperCasing(titleTrim) ? formatProperTitleCase(titleTrim) : titleTrim;
     setFormData((prev) => ({ ...prev, title: finalTitle }));
     await submitTicketWithTitle(finalTitle);
@@ -610,15 +614,12 @@ export default function TicketCreation() {
       setFormData((prev) => ({ ...prev, title: finalTitle, description: normalizedDesc }));
       const payload = new FormData();
       payload.append('title', finalTitle);
-      // The customer's chosen category is sent; with none, the server asks the AI. Software sends no machine.
-      if (formData.problem_category_ID) {
-        payload.append('problem_category_ID', formData.problem_category_ID);
-      }
-      if (formData.machine_ID && showEquipment) {
-        payload.append('machine_ID', formData.machine_ID);
-      }
+      // Category and department are set by the server from the item (spec 0047 AC-5).
+      payload.append('machine_ID', formData.machine_ID);
       payload.append('description', normalizedDesc);
-      payload.append('priority_ID', formData.priority_ID || options.ticket_priorities?.[0]?.priority_ID || 1);
+      if (formData.priority_ID) {
+        payload.append('priority_ID', formData.priority_ID);
+      }
       if (draftId) {
         payload.append('draft_id', draftId);
       }
@@ -650,9 +651,57 @@ export default function TicketCreation() {
       }
       
       const response = await createTicket(payload);
-      const newTicketId = response.ticket?.ticket_ID || response.ticket_ID;
+      const newTicket = response.ticket || response.dashboard_ticket || response;
+      const newTicketId = newTicket?.ticket_ID || response.ticket_ID || response.id;
       setCreatedTicketId(newTicketId);
-      setSuccessModal(true);
+
+      // Build optimistic attachment list from the files the customer uploaded so the Files tab
+      // is populated immediately when the post-submit summary modal opens. useLiveTicket will
+      // replace these with the authoritative server records once the background fetch completes.
+      const submittedAttachments = (() => {
+        // Prefer the attachment records the server returned (most reliable).
+        const serverAtts =
+          newTicket?.attachments ||
+          newTicket?.ticket_attachments ||
+          response?.attachments ||
+          [];
+        if (Array.isArray(serverAtts) && serverAtts.length > 0) return serverAtts;
+
+        // Fall back to the local File objects we sent so the tab is never empty on first open.
+        const cleanFiles = files.filter((f) => f.status === 'clean');
+        const draftAtts = existingDraftAttachments.map((att, idx) => ({
+          id: att.id || att.attachment_id || `draft-att-${idx}`,
+          name: att.name || att.file_name || `Attachment #${idx + 1}`,
+          url: att.url || att.path || '',
+          source: 'ticket',
+        }));
+        const uploadedAtts = cleanFiles.map((f, idx) => ({
+          id: f.attachmentId || `upload-att-${idx}`,
+          name: f.name || f.file?.name || `File ${idx + 1}`,
+          url: f.url || f.preview || '',
+          source: 'ticket',
+        }));
+        return [...draftAtts, ...uploadedAtts];
+      })();
+
+      const createdTicketObj = {
+        ...newTicket,
+        id: newTicket.ticket_number || (newTicketId ? `TKT-${String(newTicketId).padStart(4, '0')}` : 'TKT-0001'),
+        ticket_ID: newTicketId,
+        title: finalTitle.trim(),
+        description: normalizedDesc.trim(),
+        priority: newTicket?.priority_name
+          || (typeof newTicket?.priority === 'string' ? newTicket.priority : newTicket?.priority?.priority_name)
+          || options.ticket_priorities?.find(p => String(p.priority_ID || p.id) === String(newTicket?.priority_ID ?? formData.priority_ID))?.priority_name
+          || 'Low',
+        category: derivedCategoryName || 'General',
+        equipment: selectedAsset?.name || 'Equipment',
+        status: 'Open',
+        date_created: new Date().toISOString(),
+        attachments: submittedAttachments,
+      };
+      setCreatedTicketSummary(createdTicketObj);
+      setShowCreatedSummaryModal(true);
       fetchCustomerOpenCount();
     } catch (err) {
       setError(err?.response?.data?.message || 'Failed to submit ticket. Please try again.');
@@ -670,15 +719,6 @@ export default function TicketCreation() {
       navigate('/customer-dashboard');
     }
   };
-
-  const equipmentOptions = options.equipment_options?.length
-    ? options.equipment_options
-    : (options.machines || []).map((machine) => ({
-      value: machine.machine_ID,
-      label: `${machine.machine_name} - ${machine.serial_number}`,
-    }));
-
-  const selectedMachine = (options.machines || []).find((m) => String(m.machine_ID) === String(formData.machine_ID)) || null;
 
   const priorityOptions = options.priority_options?.length
     ? options.priority_options
@@ -706,6 +746,9 @@ export default function TicketCreation() {
             </Button>
           }
         />
+
+        {/* Spec 3.1: the machine list comes from the CMS; warn when it may be stale. */}
+        <CmsSyncBanner />
 
         {isFromAi && (
           <div className="rounded-xl p-3.5 bg-blue-50/80 border border-blue-200 text-xs text-primary flex items-center justify-between shadow-xs">
@@ -742,7 +785,7 @@ export default function TicketCreation() {
               type="button"
               onClick={() => {
                 setDraftId(null);
-                setFormData({ title: '', machine_ID: '', description: '', priority_ID: 1 });
+                setFormData({ title: '', machine_ID: '', problem_category_ID: '', description: '', priority_ID: '' });
                 setExistingDraftAttachments([]);
                 setFiles([]);
               }}
@@ -788,70 +831,47 @@ export default function TicketCreation() {
                 />
               </div>
 
+              {/* Spec 0047 (AC-3): one picker with only the customer's own equipment and software. */}
               <div className="space-y-1.5">
-                <Label htmlFor="ticket-category">Problem Category</Label>
-                <div className="relative">
-                  <select
-                    id="ticket-category"
-                    name="problem_category_ID"
-                    value={formData.problem_category_ID || ''}
-                    onChange={(e) => {
-                      setCategoryTouched(true);
-                      handleChange(e);
-                    }}
-                    disabled={loadingOptions}
-                    className="flex h-10 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-dark-slate shadow-xs focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/20 outline-none disabled:opacity-50"
-                  >
-                    <option value="">Let AI decide</option>
-                    {(options.problem_categories || []).map((c) => (
-                      <option key={c.problem_category_ID} value={c.problem_category_ID}>{c.category_name}</option>
-                    ))}
-                  </select>
-                  {categoryPreview.loading && !categoryTouched && (
-                    <Loader2 className="pointer-events-none absolute right-8 top-3 h-4 w-4 animate-spin text-muted-slate" aria-hidden="true" />
+                <Label htmlFor="ticket-machine">
+                  Equipment / Software <span className="text-destructive">*</span>
+                </Label>
+                {loadingOptions ? (
+                  <Skeleton className="h-10 w-full rounded-lg" data-testid="equipment-skeleton" aria-label="Loading equipment and software" />
+                ) : (
+                <select
+                  id="ticket-machine"
+                  name="machine_ID"
+                  required
+                  value={formData.machine_ID}
+                  onChange={handleChange}
+                  disabled={loadingOptions}
+                  className="flex h-10 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-dark-slate shadow-xs focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/20 outline-none disabled:opacity-50"
+                >
+                  <option value="">Select your equipment or software</option>
+                  {equipmentAssets.length > 0 && (
+                    <optgroup label="Equipment">
+                      {equipmentAssets.map((a) => (
+                        <option key={a.machine_ID} value={a.machine_ID}>{withContractNote(a.label || a.name, a)}</option>
+                      ))}
+                    </optgroup>
                   )}
-                </div>
-                <p className="text-xs text-muted-slate">
-                  {categoryTouched ? 'You chose this category.' : 'Suggested by AI from your description. You can change it.'}
-                </p>
+                  {softwareAssets.length > 0 && (
+                    <optgroup label="Software">
+                      {softwareAssets.map((a) => (
+                        <option key={a.machine_ID} value={a.machine_ID}>{withContractNote(a.name, a)}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                )}
+                {selectedAsset?.contract_note && (
+                  <p className="text-xs font-medium text-red-700 mt-2" data-testid="asset-contract-note">
+                    {selectedAsset.contract_note}. You can still report the problem.
+                  </p>
+                )}
               </div>
             </div>
-
-            {showEquipment && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-1.5">
-                  <Label htmlFor="ticket-machine">
-                    Machine / Equipment {equipmentRequired ? <span className="text-destructive">*</span> : <span className="text-muted-slate text-xs font-normal ml-1">(optional)</span>}
-                  </Label>
-                  <select
-                    id="ticket-machine"
-                    name="machine_ID"
-                    required={equipmentRequired}
-                    value={formData.machine_ID}
-                    onChange={handleChange}
-                    disabled={loadingOptions}
-                    className="flex h-10 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-dark-slate shadow-xs focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/20 outline-none disabled:opacity-50"
-                  >
-                    <option value="">Select a machine</option>
-                    {equipmentOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="ticket-serial">Serial Number</Label>
-                  <Input
-                    id="ticket-serial"
-                    type="text"
-                    readOnly
-                    tabIndex={-1}
-                    value={selectedMachine?.serial_number || ''}
-                    placeholder="Select a machine"
-                    className="bg-page"
-                  />
-                </div>
-              </div>
-            )}
 
             <div className="space-y-1.5">
               <Label htmlFor="ticket-description">Detailed Description <span className="text-destructive">*</span></Label>
@@ -865,6 +885,28 @@ export default function TicketCreation() {
                 onBlur={handleDescriptionBlur}
                 placeholder="Please describe symptoms, error messages, and current machine status in detail..."
               />
+            </div>
+
+            {/* Spec 0047 (AC-4): the category follows the chosen item; the customer only double checks it. */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="space-y-1.5">
+                <Label htmlFor="ticket-category">Problem Category</Label>
+                {loadingOptions ? (
+                  <Skeleton className="h-10 w-full rounded-lg" data-testid="category-skeleton" aria-label="Loading problem category" />
+                ) : (
+                <div
+                  id="ticket-category"
+                  aria-readonly="true"
+                  data-testid="derived-category"
+                  className="flex h-10 w-full items-center rounded-lg border border-border bg-page px-3 text-sm text-dark-slate"
+                >
+                  {derivedCategoryName || <span className="text-muted-slate">Set automatically from your equipment or software</span>}
+                </div>
+                )}
+                <p className="text-xs text-muted-slate">
+                  Equipment problems go to Service, software problems go to Software.
+                </p>
+              </div>
             </div>
 
 
@@ -1052,6 +1094,72 @@ export default function TicketCreation() {
         message="Your support ticket has been created and will be reviewed shortly."
         onClose={handleSuccessClose}
       />
+
+      {showCreatedSummaryModal && createdTicketSummary && (
+        <CustomerTicketDetailModal
+          ticket={createdTicketSummary}
+          onClose={() => {
+            setShowCreatedSummaryModal(false);
+            navigate('/customer-dashboard');
+          }}
+          onDiscard={null}
+          onReopen={null}
+          onResolve={null}
+          allowReopen={false}
+          onDone={() => {
+            setShowCreatedSummaryModal(false);
+            navigate('/my-tickets');
+          }}
+          customerName={user?.name || `${user?.first_name || ''} ${user?.last_name || ''}`.trim() || 'Customer'}
+        />
+      )}
+
+      {showAiBackConfirm && (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl border border-gray-200 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-gray-900">Return to AI Chatbot?</h3>
+                <p className="text-xs text-gray-600 leading-relaxed">
+                  Are you sure you want to go back to the AI chatbot? You can save your ticket as a draft before leaving, or return without saving.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAiBackConfirm(false)}
+                className="w-full sm:w-auto px-3.5 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmBackWithoutSaving}
+                className="w-full sm:w-auto px-3.5 py-2 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded-lg transition-colors cursor-pointer"
+              >
+                Go Back without Saving
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowAiBackConfirm(false);
+                  await handleSaveDraft();
+                }}
+                disabled={savingDraft}
+                className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-white bg-[#252578] hover:bg-[#1d1d60] rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-xs"
+              >
+                {savingDraft ? <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" /> : null}
+                <span>Save to Draft</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

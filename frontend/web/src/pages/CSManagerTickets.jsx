@@ -1,146 +1,68 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Inbox,
   Search,
   RefreshCw,
   UserCheck,
   UserPlus,
-  ExternalLink,
-  Clock,
   ArrowLeft,
   RotateCcw,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
+import EscalationRowActions from '@/components/manager/EscalationRowActions';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import Pagination from '@/components/Pagination';
 import { useAuth } from '@/context/AuthContext';
-import SlaStatusBadge, { getTicketSlaDueDate, getTicketSlaStatus } from '@/components/sla/SlaStatusBadge';
-import { AssignModal } from '@/components/CSModals';
-import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
+import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
+import SlaStatusBadge, { getTicketSlaDueDate } from '@/components/sla/SlaStatusBadge';
+import { AssignModal, TicketSummary } from '@/components/CSModals';
 import {
-  getCSIncomingTickets,
+  getManagerTickets,
+  getTicketDetails,
   getAssignableEmployees,
   assignTicketToEmployees,
   getDepartments,
+  updateTicket,
+  closeTicket,
+  cancelTicket,
+  respondReassignment,
 } from '@/services/ticketService';
 import { cn } from '@/lib/utils';
+import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
 
-// Fallback seed tickets for instant responsiveness
-const MOCK_CS_TICKETS = [
-  {
-    id: 7001,
-    ticket_ID: 'TICK-CS-101',
-    title: "St. Luke's Medical Center - Enterprise Client Portal MFA Lockout",
-    description: 'Chief biomedical administrator locked out following credential sync timeout during emergency surgery intake.',
-    priority: 'Critical',
-    status: 'In Progress',
-    department: 'Customer Service',
-    category: 'Account Access',
-    created_at: new Date(Date.now() - 36 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() - 14 * 3600 * 1000).toISOString(),
-    assigned: [1],
-    assigned_names: ['Ava Santos'],
-  },
-  {
-    id: 7002,
-    ticket_ID: 'TICK-CS-102',
-    title: 'Philippine General Hospital - Monthly Equipment SLA Invoice Discrepancy',
-    description: 'Finance billing discrepancy regarding quarterly preventive maintenance coverage on oncology linear accelerators.',
-    priority: 'High',
-    status: 'In Progress',
-    department: 'Customer Service',
-    category: 'Billing',
-    created_at: new Date(Date.now() - 18 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
-    assigned: [1037],
-    assigned_names: ['Fiona Gallagher'],
-  },
-  {
-    id: 7003,
-    ticket_ID: 'TICK-CS-103',
-    title: 'The Medical City - Patient Telemetry Intake API Webhook Desync',
-    description: 'Webhook endpoint returning 504 Gateway Timeout during clinical shift handoff.',
-    priority: 'Critical',
-    status: 'Pending Assignment',
-    department: 'Customer Service',
-    category: 'Integration',
-    created_at: new Date(Date.now() - 8 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-    assigned: [],
-    assigned_names: [],
-  },
-  {
-    id: 7004,
-    ticket_ID: 'TICK-CS-104',
-    title: 'QC General Hospital - Scheduled Preventive Maintenance Confirmation',
-    description: 'Confirmation requested for upcoming Sunday radiology equipment shutdown window.',
-    priority: 'Medium',
-    status: 'In Progress',
-    department: 'Customer Service',
-    category: 'Inquiry',
-    created_at: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-    assigned: [1042],
-    assigned_names: ['Kevin Bacon'],
-  },
-  {
-    id: 7005,
-    ticket_ID: 'TICK-CS-105',
-    title: 'Makati Medical Center - Extended Warranty Coverage & Spare Parts Contract',
-    description: 'Inquiry regarding warranty coverage tiers for newly installed ultrasound transducers.',
-    priority: 'Low',
-    status: 'In Progress',
-    department: 'Customer Service',
-    category: 'Contract',
-    created_at: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() + 12 * 3600 * 1000).toISOString(),
-    assigned: [1049],
-    assigned_names: ['Rachel Green'],
-  },
-  {
-    id: 7006,
-    ticket_ID: 'TICK-CS-106',
-    title: 'Asian Hospital - Urgent Bio-Containment Unit Service Dispatch Request',
-    description: 'Isolation ward negative pressure controller alerting. Immediate technician dispatch required.',
-    priority: 'Critical',
-    status: 'In Progress',
-    department: 'Customer Service',
-    category: 'Emergency Dispatch',
-    created_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
-    assigned: [1056],
-    assigned_names: ['Yara Shahidi'],
-  },
-  {
-    id: 7007,
-    ticket_ID: 'TICK-CS-107',
-    title: 'Cardinal Santos Medical Center - Service Agreement Annual Tier Renewal',
-    description: 'Verification of SLA commitments, guaranteed response times, and after-hours escalation matrix.',
-    priority: 'Medium',
-    status: 'Pending Assignment',
-    department: 'Customer Service',
-    category: 'Support',
-    created_at: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
-    sla_due_date: new Date(Date.now() + 36 * 3600 * 1000).toISOString(),
-    assigned: [],
-    assigned_names: [],
-  },
-];
+const PRIORITY_IDS = { Low: 1, Medium: 2, High: 3, Critical: 4 };
+const STATUS_IDS = {
+  Open: 1,
+  'In Progress': 2,
+  Resolved: 3,
+  Closed: 4,
+  Escalated: 5,
+  'Pending Evaluation': 6,
+  Pending: 7,
+  Reopened: 8,
+  Reopen: 8,
+  'Pending Assignment': 10,
+};
 
 export default function CSManagerTickets() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  // Data state
   const [tickets, setTickets] = useState([]);
+  const [serverTime, setServerTime] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState(null);
 
-  // Filter toolbar state
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [priorityFilter, setPriorityFilter] = useState('All');
@@ -148,41 +70,28 @@ export default function CSManagerTickets() {
   const [page, setPage] = useState(1);
   const itemsPerPage = 10;
 
-  // Modals state
-  const [assignModalTicket, setAssignModalTicket] = useState(null);
   const [assignEmployees, setAssignEmployees] = useState([]);
   const [assignDepartments, setAssignDepartments] = useState([]);
-  const [detailModalTicket, setDetailModalTicket] = useState(null);
+  const [modal, setModal] = useState(null); // { mode: 'assign' | 'summary', ticket }
+  const [modalLoading, setModalLoading] = useState(false);
+  const [acceptingId, setAcceptingId] = useState(null);
 
-  // Fetch CS Tickets
+  const showNotice = useCallback((tone, text) => {
+    setNotice({ tone, text });
+  }, []);
+
   const loadTickets = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
     setRefreshing(true);
+    setLoadError('');
     try {
-      const apiTickets = await getCSIncomingTickets({ limit: 100, forceRefresh: true });
-      const csScoped = (apiTickets || []).filter((t) => {
-        const dept = (t.department || t.department_target || '').toLowerCase();
-        const cat = (t.category || '').toLowerCase();
-        return (
-          dept.includes('customer') ||
-          dept.includes('cs') ||
-          dept.includes('support') ||
-          cat.includes('support') ||
-          cat.includes('inquiry') ||
-          cat.includes('account') ||
-          cat.includes('billing') ||
-          cat.includes('access') ||
-          cat.includes('contract') ||
-          t.ticket_type === 'External' ||
-          !t.is_internal
-        );
-      });
-
-      const merged = csScoped.length > 0 ? csScoped : MOCK_CS_TICKETS;
-      setTickets(merged);
+      const data = await getManagerTickets();
+      setTickets(Array.isArray(data?.tickets) ? data.tickets : []);
+      setServerTime(data?.server_time || null);
     } catch (err) {
-      console.warn('Failed to load CS tickets, falling back to mock tickets:', err);
-      setTickets(MOCK_CS_TICKETS);
+      console.error('Failed to load CS manager tickets:', err);
+      setTickets([]);
+      setLoadError(err?.response?.data?.message || 'Failed to load branch tickets. Please refresh.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -193,90 +102,73 @@ export default function CSManagerTickets() {
     loadTickets();
   }, [loadTickets]);
 
-  // Fetch assignable employees & departments
+  useRealtimeRefresh({
+    refresh: () => loadTickets({ silent: true }),
+    channels: [
+      { name: 'ticket-updates', event: 'ticket.changed' },
+      { name: 'employee-status', event: 'employee.status.changed' },
+    ],
+    intervalMs: 30000,
+  });
+
   useEffect(() => {
     Promise.all([
       getAssignableEmployees({ forceRefresh: false }).catch(() => []),
       getDepartments().catch(() => []),
     ]).then(([emps, deps]) => {
-      const formattedStaff = [
-        { id: 1, name: 'Ava Santos (CS Manager)', email: 'cs@gmail.com', role: 'Customer Support Lead', department: 'Customer Service' },
-        { id: 1037, name: 'Fiona Gallagher', email: 'fiona.gallagher@hospital.com', role: 'Customer Support Specialist', department: 'Customer Service' },
-        { id: 1042, name: 'Kevin Bacon', email: 'kevin.bacon@hospital.com', role: 'Senior Customer Care Representative', department: 'Customer Service' },
-        { id: 1049, name: 'Rachel Green', email: 'rachel.green@hospital.com', role: 'Client Relations Specialist', department: 'Customer Service' },
-        { id: 1056, name: 'Yara Shahidi', email: 'yara.shahidi@hospital.com', role: 'Support Representative', department: 'Customer Service' },
-      ];
-
-      const mergedEmps = [...formattedStaff];
-      (emps || []).forEach((e) => {
-        const id = Number(e.id ?? e.emp_id);
-        if (!mergedEmps.some((m) => m.id === id)) {
-          mergedEmps.push({
-            id,
-            name: e.name || `${e.first_name || ''} ${e.last_name || ''}`.trim() || e.email,
-            email: e.email,
-            role: e.role,
-            department: e.department || 'Customer Service',
-          });
-        }
-      });
-
-      setAssignEmployees(mergedEmps);
-      setAssignDepartments(deps && deps.length > 0 ? deps.map((d) => d.name || d) : ['Customer Service', 'Service', 'IT Department']);
+      setAssignEmployees(
+        (emps || []).map((e) => ({
+          id: Number(e.id ?? e.emp_id),
+          name: e.name || `${e.first_name || ''} ${e.last_name || ''}`.trim() || e.email,
+          email: e.email,
+          role: e.role,
+          department: e.department || 'Service',
+        }))
+      );
+      setAssignDepartments(
+        Array.isArray(deps) && deps.length > 0
+          ? deps.map((d) => d.name || d)
+          : ['IT', 'Customer Service', 'Service']
+      );
     });
   }, []);
 
-  // Filtered & Evaluated Tickets
   const evaluatedTickets = useMemo(() => {
     return tickets.map((t) => {
-      const assignedList = Array.isArray(t.assigned)
-        ? t.assigned
-        : Array.isArray(t.assigned_to)
-        ? t.assigned_to
-        : t.assigned_to_user
-        ? [t.assigned_to_user]
-        : [];
-
-      const assignedNamesList = Array.isArray(t.assigned_names)
-        ? t.assigned_names
-        : Array.isArray(t.assignee_names)
-        ? t.assignee_names
-        : [];
-
-      const isUnassigned =
-        assignedList.length === 0 &&
-        assignedNamesList.length === 0 &&
-        (!t.status || t.status.toLowerCase().includes('pending assignment') || t.status.toLowerCase() === 'unassigned');
-
-      const assigneeName = assignedNamesList.length > 0
-        ? assignedNamesList.join(', ')
-        : assignedList.length > 0
-        ? `Agent #${assignedList[0]}`
-        : 'Unassigned';
-
+      const assignees = Array.isArray(t.assignees) ? t.assignees : [];
+      const isUnassigned = assignees.length === 0 && !t.assigned_department_id;
+      const assigneeName = assignees.length > 0
+        ? assignees.map((a) => a.name).join(', ')
+        : t.assigned_department_id
+          ? 'Department Queue'
+          : 'Unassigned';
       const dueDate = getTicketSlaDueDate(t);
-      const isBreached = dueDate ? new Date() > new Date(dueDate) : false;
+      const statusLower = String(t.status || '').trim().toLowerCase();
+      const canCsAccept = isUnassigned && (statusLower === 'open' || statusLower === 'reopened');
 
       return {
         ...t,
+        assigned: assignees.map((a) => a.id),
         isUnassigned,
         assigneeName,
         dueDate,
-        isBreached,
+        isBreached: Boolean(t.is_breached),
+        canCsAccept,
       };
     });
   }, [tickets]);
 
   const filteredTickets = useMemo(() => {
     return evaluatedTickets.filter((t) => {
-      if (search) {
+      if (search.trim()) {
         const q = search.toLowerCase();
-        const matchesId = (t.ticket_ID || `TICK-${t.id}`).toLowerCase().includes(q);
+        const matchesId = String(t.id || t.ticket_ID || '').toLowerCase().includes(q);
         const matchesTitle = (t.title || '').toLowerCase().includes(q);
         const matchesDesc = (t.description || '').toLowerCase().includes(q);
+        const matchesCustomer = (t.customer || '').toLowerCase().includes(q);
         const matchesAssignee = (t.assigneeName || '').toLowerCase().includes(q);
         const matchesCategory = (t.category || '').toLowerCase().includes(q);
-        if (!matchesId && !matchesTitle && !matchesDesc && !matchesAssignee && !matchesCategory) {
+        if (!matchesId && !matchesTitle && !matchesDesc && !matchesCustomer && !matchesAssignee && !matchesCategory) {
           return false;
         }
       }
@@ -291,19 +183,15 @@ export default function CSManagerTickets() {
         }
       }
 
-      if (priorityFilter !== 'All') {
-        if ((t.priority || '').toLowerCase() !== priorityFilter.toLowerCase()) {
-          return false;
-        }
+      if (priorityFilter !== 'All' && (t.priority || '').toLowerCase() !== priorityFilter.toLowerCase()) {
+        return false;
       }
 
       if (assigneeFilter !== 'All') {
         if (assigneeFilter === 'Unassigned') {
           if (!t.isUnassigned) return false;
-        } else {
-          if (!t.assigneeName.toLowerCase().includes(assigneeFilter.toLowerCase())) {
-            return false;
-          }
+        } else if (!t.assigneeName.toLowerCase().includes(assigneeFilter.toLowerCase())) {
+          return false;
         }
       }
 
@@ -323,7 +211,7 @@ export default function CSManagerTickets() {
   const assigneeOptions = useMemo(() => {
     const names = new Set();
     evaluatedTickets.forEach((t) => {
-      if (!t.isUnassigned && t.assigneeName && t.assigneeName !== 'Unassigned') {
+      if (t.assigneeName && t.assigneeName !== 'Unassigned') {
         names.add(t.assigneeName);
       }
     });
@@ -339,45 +227,145 @@ export default function CSManagerTickets() {
     setAssigneeFilter('All');
   };
 
-  const handleAssignSubmit = async (payload) => {
+  const openTicketModal = async (t, mode = 'summary') => {
+    setModalLoading(true);
     try {
-      if (payload.ticketId) {
-        await assignTicketToEmployees(payload.ticketId, payload.employeeIds, payload.priority, payload.department);
-      }
-      const assignedEmployeeObjs = assignEmployees.filter((e) =>
-        (payload.employeeIds || []).includes(e.id)
-      );
-      const assignedNames = assignedEmployeeObjs.map((e) => e.name);
-
-      setTickets((prev) =>
-        prev.map((t) => {
-          if (t.id === payload.ticketId || t.ticket_ID === payload.ticketId) {
-            return {
-              ...t,
-              status: 'In Progress',
-              priority: payload.priority || t.priority,
-              assigned: payload.employeeIds,
-              assigned_names: assignedNames,
-            };
-          }
-          return t;
-        })
-      );
-
-      setAssignModalTicket(null);
+      const ticketId = t.ticket_ID || Number(String(t.id || '').replace(/\D/g, ''));
+      const details = await getTicketDetails(ticketId, { forceRefresh: true });
+      setModal({
+        mode,
+        ticket: {
+          ...t,
+          ...(details || {}),
+          ticket_ID: details?.ticket_ID ?? ticketId,
+          assigned: details?.assigned || t.assigned || [],
+        },
+      });
     } catch (err) {
-      console.error('Failed to assign ticket:', err);
-      window.alert('Failed to reassign ticket. Please try again.');
+      console.warn('Failed to fetch live ticket details, falling back to row data:', err);
+      setModal({ mode, ticket: t });
+    } finally {
+      setModalLoading(false);
+    }
+  };
+
+  // CS Manager handles an Open/Reopened ticket directly as CS (In Progress, CS-owned).
+  const handleCsAccept = async (t) => {
+    const ticketId = Number(t.ticket_ID || String(t.id || '').replace(/\D/g, ''));
+    setAcceptingId(ticketId);
+    setNotice(null);
+    try {
+      await updateTicket({
+        ticketId,
+        statusId: STATUS_IDS['In Progress'],
+        assignedByEmail: user?.email,
+      });
+      showNotice('success', `${t.id || `Ticket #${ticketId}`} is now In Progress (CS-owned).`);
+      window.dispatchEvent(new Event('notifications:updated'));
+      await loadTickets({ silent: true });
+    } catch (err) {
+      showNotice('error', err?.response?.data?.message || 'Failed to accept ticket as Customer Service.');
+    } finally {
+      setAcceptingId(null);
+    }
+  };
+
+  const handleAssignSave = async (updated) => {
+    const ticketId = Number(updated?.ticket_ID || String(updated?.id || '').replace(/\D/g, ''));
+    const employeeIds = (updated?.assigned || []).map(Number).filter(Boolean);
+    if (!ticketId || employeeIds.length === 0) return false;
+
+    await assignTicketToEmployees({
+      ticketId,
+      employeeIds,
+      assignedByEmail: user?.email,
+      priorityId: PRIORITY_IDS[updated?.priority] ?? undefined,
+    });
+    showNotice('success', `Updated assignment for ${updated.id || `Ticket #${ticketId}`}.`);
+    window.dispatchEvent(new Event('notifications:updated'));
+    await loadTickets({ silent: true });
+    return true;
+  };
+
+  const handleCloseTicket = async (ticket, remarks) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id || '').replace(/\D/g, ''));
+    await closeTicket(ticketId, remarks);
+    setModal(null);
+    showNotice('success', `Ticket ${ticket.ticket_number || ticket.id} was resolved.`);
+    window.dispatchEvent(new Event('notifications:updated'));
+    await loadTickets({ silent: true });
+  };
+
+  const handleCancelTicket = async (ticket, reason) => {
+    const ticketId = ticket.ticket_ID || Number(String(ticket.id || '').replace(/\D/g, ''));
+    await cancelTicket(ticketId, reason);
+    setModal(null);
+    showNotice('success', `Ticket ${ticket.ticket_number || ticket.id} was cancelled.`);
+    window.dispatchEvent(new Event('notifications:updated'));
+    await loadTickets({ silent: true });
+  };
+
+  const handleRespondReassignment = async (ticketId, action) => {
+    try {
+      await respondReassignment({ ticketId, action });
+      setModal(null);
+      await loadTickets({ silent: true });
+      if (action === 'approve') {
+        const numericId = Number(String(ticketId).replace(/\D/g, ''));
+        const details = await getTicketDetails(numericId, { forceRefresh: true }).catch(() => null);
+        if (details) {
+          setModal({ mode: 'assign', ticket: { ...details, ticket_ID: details.ticket_ID ?? numericId } });
+        }
+      }
+    } catch (err) {
+      showNotice('error', err?.response?.data?.message || 'Failed to respond to reassignment request.');
+    }
+  };
+
+  const handleSummaryStatusUpdate = async (updatedFields) => {
+    setModal((prev) => (prev ? { ...prev, ticket: { ...prev.ticket, ...updatedFields } } : null));
+
+    if (
+      updatedFields.status === 'On Hold'
+      || updatedFields.status === 'Escalated'
+      || updatedFields.category
+      || updatedFields.priority
+    ) {
+      await loadTickets({ silent: true });
+      return;
+    }
+
+    try {
+      const numericId = modal?.ticket?.ticket_ID || Number(String(updatedFields.id || modal?.ticket?.id || '').replace(/\D/g, ''));
+      if (updatedFields.reassignmentStatus) {
+        if (!updatedFields.reassignmentHandled) {
+          await respondReassignment({
+            ticketId: numericId,
+            action: updatedFields.reassignmentStatus === 'Approved' ? 'approve' : 'deny',
+            reason: updatedFields.reassignmentDenyReason ?? '',
+          });
+        }
+      } else if (updatedFields.status) {
+        await updateTicket({
+          ticketId: numericId,
+          statusId: STATUS_IDS[updatedFields.status] ?? 2,
+          assignedByEmail: user?.email,
+          proof_rejected: updatedFields.proofRejected ?? false,
+          rejection_reason: updatedFields.rejectionReason ?? null,
+        });
+      }
+      await loadTickets({ silent: true });
+    } catch (err) {
+      showNotice('error', err?.response?.data?.message || 'Failed to update ticket status.');
     }
   };
 
   return (
     <div className="w-full max-w-full space-y-6">
-      {/* Page Header */}
       <PageHeader
         pattern="B"
         title="CS Ticket Queue & Assignment"
-        subtitle="Manage assignments, triage incoming customer tickets, and track agent workload for Customer Support."
+        subtitle="Triage incoming tickets, handle CS-owned tickets, assign to departments or engineers, and oversee branch SLA health."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -403,14 +391,27 @@ export default function CSManagerTickets() {
         }
       />
 
-      {/* Filter Toolbar Controls */}
+      {notice && (
+        <div
+          role="status"
+          className={cn(
+            'p-4 rounded-xl border text-xs flex items-start gap-2',
+            notice.tone === 'error' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          )}
+        >
+          {notice.tone === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+          <span className="flex-1">{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-semibold underline cursor-pointer">Dismiss</button>
+        </div>
+      )}
+
       <div className="bg-card rounded-xl border border-border p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative flex-1 min-w-[240px]">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <input
               type="text"
-              placeholder="Search by ticket ID, subject, assignee, customer..."
+              placeholder="Search by ticket ID, subject, customer, assignee..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-border bg-page text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
@@ -425,11 +426,12 @@ export default function CSManagerTickets() {
               className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
             >
               <option value="All">All Statuses</option>
+              <option value="Open">Open</option>
               <option value="Pending Assignment">Pending Assignment</option>
               <option value="In Progress">In Progress</option>
-              <option value="Pending">Pending</option>
-              <option value="Resolved">Resolved</option>
-              <option value="Closed">Closed</option>
+              <option value="On Hold">On Hold</option>
+              <option value="Pending Evaluation">Pending Evaluation</option>
+              <option value="Escalated">Escalated</option>
             </select>
           </div>
 
@@ -479,7 +481,12 @@ export default function CSManagerTickets() {
         </div>
       </div>
 
-      {/* Ticket Queue Table Card */}
+      {loadError && (
+        <div role="alert" className="rounded-lg border border-destructive/20 bg-destructive/10 px-4 py-2 text-xs font-semibold text-destructive">
+          {loadError}
+        </div>
+      )}
+
       <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden min-h-[500px] flex flex-col justify-between">
         <div className="overflow-x-auto">
           <Table>
@@ -489,62 +496,58 @@ export default function CSManagerTickets() {
                 <TableHead className="min-w-[260px] font-semibold text-xs">Subject &amp; Inquiry</TableHead>
                 <TableHead className="w-28 font-semibold text-xs">Priority</TableHead>
                 <TableHead className="w-32 font-semibold text-xs">Status</TableHead>
-                <TableHead className="min-w-[180px] font-semibold text-xs">Assigned Agent</TableHead>
+                <TableHead className="min-w-[180px] font-semibold text-xs">Assigned Agent / Team</TableHead>
                 <TableHead className="w-36 font-semibold text-xs">SLA Due Date</TableHead>
-                <TableHead className="w-36 text-right font-semibold text-xs">Action</TableHead>
+                <TableHead className="w-48 text-right font-semibold text-xs">Action</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
                 <DataTableSkeleton columns={7} rows={6} />
               ) : filteredTickets.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="h-64 text-center">
-                    <DataTableEmptyState
-                      title="No CS tickets found"
-                      description={hasActiveFilters ? "Try adjusting your search query or status filter." : "The Customer Service queue is currently up to date."}
-                    />
-                  </TableCell>
-                </TableRow>
+                <DataTableEmptyState
+                  colSpan={7}
+                  title="No CS tickets found"
+                  description={hasActiveFilters ? 'Try adjusting your search query or status filter.' : 'All Customer Support tickets in your branch are resolved.'}
+                />
               ) : (
                 paginatedTickets.map((t) => (
                   <TableRow
                     key={t.id || t.ticket_ID}
-                    onClick={() => setDetailModalTicket(t)}
+                    onClick={() => openTicketModal(t, 'summary')}
                     className={cn(
                       'cursor-pointer hover:bg-slate-50/80 transition-colors duration-150',
                       t.isBreached && 'bg-rose-50/20 hover:bg-rose-50/40'
                     )}
                   >
                     <TableCell className="font-mono text-xs font-bold text-primary">
-                      {t.ticket_ID || `TICK-${t.id}`}
+                      {t.id || `TKT-${String(t.ticket_ID).padStart(4, '0')}`}
                     </TableCell>
 
                     <TableCell>
                       <div className="space-y-0.5">
-                        <p
-                          onClick={() => setDetailModalTicket(t)}
-                          className="text-xs font-bold text-foreground hover:text-accent cursor-pointer transition-colors line-clamp-1"
-                          title={t.title}
-                        >
+                        <p className="text-xs font-bold text-foreground hover:text-accent transition-colors line-clamp-1" title={t.title}>
                           {t.title}
                         </p>
                         <p className="text-[11px] text-muted-foreground line-clamp-1">
-                          {t.description || 'No additional inquiry details.'}
+                          {t.customer ? `${t.customer} · ` : ''}{t.description || 'No additional inquiry details.'}
                         </p>
                       </div>
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.priority)} className="text-[10px]">
-                        {t.priority}
-                      </Badge>
+                      <PriorityBadge priority={t.priority} color={t.priority_color} className="text-[10px]" />
                     </TableCell>
 
                     <TableCell>
-                      <Badge variant={getStatusBadgeVariant(t.status)} className="text-[10px]">
-                        {t.status || 'Pending Assignment'}
-                      </Badge>
+                      <div className="flex flex-col items-start gap-1">
+                        <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} className="text-[10px]">
+                          {holdRequestDisplayStatus(t, t.custom_status?.name || t.status || 'Open')}
+                        </Badge>
+                        {t.escalation_timer && (
+                          <EscalationCountdownBadge timer={t.escalation_timer} serverTime={serverTime} className="text-[10px]" />
+                        )}
+                      </div>
                     </TableCell>
 
                     <TableCell>
@@ -570,17 +573,35 @@ export default function CSManagerTickets() {
 
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        {t.canCsAccept && (
+                          <Button
+                            size="sm"
+                            disabled={acceptingId === Number(t.ticket_ID)}
+                            title="Accept and handle this ticket directly as Customer Service"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCsAccept(t);
+                            }}
+                            className="text-xs h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium gap-1 cursor-pointer"
+                          >
+                            {acceptingId === Number(t.ticket_ID)
+                              ? <Loader2 className="w-3 h-3 animate-spin" />
+                              : <CheckCircle2 className="w-3 h-3" />}
+                            <span>Accept</span>
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setAssignModalTicket(t);
+                            openTicketModal(t, 'assign');
                           }}
                           className="text-xs h-7 px-2.5 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium gap-1 cursor-pointer"
                         >
                           {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
                           <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
                         </Button>
+                        <EscalationRowActions ticket={t} onChanged={() => loadTickets({ silent: true })} />
                       </div>
                     </TableCell>
                   </TableRow>
@@ -606,24 +627,48 @@ export default function CSManagerTickets() {
         )}
       </div>
 
-      {/* Assignment Modal */}
-      {assignModalTicket && (
-        <AssignModal
-          ticket={assignModalTicket}
+      {modalLoading && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs">
+          <div className="bg-card border border-border rounded-xl p-6 shadow-xl flex flex-col items-center gap-3 max-w-xs w-full mx-4">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            <p className="text-sm font-semibold text-foreground">Loading ticket details...</p>
+          </div>
+        </div>
+      )}
+
+      {!modalLoading && modal?.mode === 'summary' && (
+        <TicketSummary
+          ticket={modal.ticket}
           employees={assignEmployees}
-          departments={assignDepartments}
-          priorityOptions={['Low', 'Medium', 'High', 'Critical']}
-          onClose={() => setAssignModalTicket(null)}
-          onAssign={handleAssignSubmit}
+          onClose={() => setModal(null)}
+          onEdit={() => setModal((prev) => (prev ? { mode: 'assign', ticket: prev.ticket } : null))}
+          onCloseTicket={handleCloseTicket}
+          onCancelTicket={handleCancelTicket}
+          onStatusUpdate={handleSummaryStatusUpdate}
+          onRespondReassignment={handleRespondReassignment}
         />
       )}
 
-      {/* Ticket Details Inspection Modal */}
-      {detailModalTicket && (
-        <CustomerTicketDetailModal
-          ticket={detailModalTicket}
-          isOpen={Boolean(detailModalTicket)}
-          onClose={() => setDetailModalTicket(null)}
+      {!modalLoading && modal?.mode === 'assign' && (
+        <AssignModal
+          ticket={modal.ticket}
+          employees={assignEmployees}
+          departments={assignDepartments}
+          priorityOptions={['Low', 'Medium', 'High', 'Critical']}
+          onClose={() => setModal(null)}
+          onSave={handleAssignSave}
+          onCloseTicket={handleCloseTicket}
+          onCancelTicket={handleCancelTicket}
+          onRouted={async (routedTicket, meta) => {
+            setModal(null);
+            showNotice('success', `Ticket ${routedTicket?.ticket_number || routedTicket?.id || ''} routed to ${meta?.departmentName || 'department'}.`);
+            await loadTickets({ silent: true });
+          }}
+          onEscalated={async (escalatedTicket, meta) => {
+            setModal(null);
+            showNotice('success', `Ticket ${escalatedTicket?.ticket_number || escalatedTicket?.id || ''} escalated to ${meta?.recipientText || 'the team lead'}.`);
+            await loadTickets({ silent: true });
+          }}
         />
       )}
     </div>

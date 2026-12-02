@@ -88,12 +88,16 @@ class BranchCategoryTest extends TestCase
             'Radiology Support' => 'Imaging equipment calibration and radiology software support',
         ] as $name => $description) {
             $categoryIds[$name] = $db::table('problem_categories')
-                ->where('branch_id', 'luzon')->where('category_name', $name)->value('problem_category_ID')
+                ->where('category_name', $name)->value('problem_category_ID')
                 ?? $db::table('problem_categories')->insertGetId([
-                    'category_name' => $name, 'branch_id' => 'luzon', 'description' => $description,
+                    'category_name' => $name, 'description' => $description,
                     'is_active' => true, 'is_system_default' => false,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
+            $db::table('problem_category_branches')->insertOrIgnore([
+                'problem_category_id' => $categoryIds[$name], 'branch_id' => 'luzon',
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
         }
 
         $db::table('branch_sla_policies')->updateOrInsert(
@@ -172,10 +176,11 @@ class BranchCategoryTest extends TestCase
 
         $created = $res->json('category');
         $this->assertSame('Cardiology Lab Equipment', $created['name']);
-        $this->assertSame('luzon', $created['branch_id']);
+        // Omitted branch_ids default to the branch the request came from.
+        $this->assertSame(['luzon'], $created['branch_ids']);
 
-        $this->assertDatabaseHas('problem_categories', [
-            'category_name' => 'Cardiology Lab Equipment',
+        $this->assertDatabaseHas('problem_category_branches', [
+            'problem_category_id' => $created['id'],
             'branch_id' => 'luzon',
         ]);
 
@@ -208,27 +213,17 @@ class BranchCategoryTest extends TestCase
             ->assertStatus(201);
 
         $created = $res->json('category');
-        $this->assertNull($created['branch_id']);
+        $this->assertSame([], $created['branch_ids']);
 
-        $this->assertDatabaseHas('problem_categories', [
-            'category_name' => 'Global IT Facilities',
-            'branch_id' => null,
-        ]);
+        $this->assertDatabaseHas('problem_categories', ['category_name' => 'Global IT Facilities']);
+        $this->assertDatabaseMissing('problem_category_branches', ['problem_category_id' => $created['id']]);
     }
 
     public function test_update_category(): void
     {
         Event::fake([BranchCategoryChanged::class]);
 
-        $catId = DB::table('problem_categories')->insertGetId([
-            'category_name' => 'Original Diagnostics Name',
-            'description' => 'Original desc',
-            'branch_id' => 'luzon',
-            'is_active' => true,
-            'is_system_default' => false,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $catId = $this->insertCategory('Original Diagnostics Name', ['luzon']);
 
         $res = $this->actingAs($this->superAdmin, 'api')
             ->putJson("/api/superadmin/branches/luzon/categories/{$catId}", [
@@ -253,7 +248,6 @@ class BranchCategoryTest extends TestCase
     public function test_category_removal_is_blocked_when_open_tickets_reference_it(): void
     {
         $catId = DB::table('problem_categories')
-            ->where('branch_id', 'luzon')
             ->where('category_name', 'Biomedical Facility Maintenance')
             ->value('problem_category_ID');
         $this->assertNotNull($catId);
@@ -298,15 +292,7 @@ class BranchCategoryTest extends TestCase
     {
         Event::fake([BranchCategoryChanged::class]);
 
-        $catId = DB::table('problem_categories')->insertGetId([
-            'category_name' => 'Deletable Category With Zero Tickets',
-            'description' => 'No tickets created',
-            'branch_id' => 'luzon',
-            'is_active' => true,
-            'is_system_default' => false,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $catId = $this->insertCategory('Deletable Category With Zero Tickets', ['luzon']);
 
         $res = $this->actingAs($this->superAdmin, 'api')
             ->deleteJson("/api/superadmin/branches/luzon/categories/{$catId}")
@@ -441,5 +427,105 @@ class BranchCategoryTest extends TestCase
 
         $res2 = $slaService->assignSlaToTicket($ticketId2, 1, $itCatId, 'High', now(), null, 'luzon');
         $this->assertSame(500, $res2['resolution_time_limit']);
+    }
+    /** Inserts a category with the given visibility set (empty = all branches) and returns its id. */
+    private function insertCategory(string $name, array $branchSlugs = [], bool $systemDefault = false): int
+    {
+        $id = DB::table('problem_categories')->insertGetId([
+            'category_name' => $name,
+            'is_active' => true,
+            'is_system_default' => $systemDefault,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        foreach ($branchSlugs as $slug) {
+            DB::table('problem_category_branches')->insert([
+                'problem_category_id' => $id, 'branch_id' => $slug, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        return $id;
+    }
+
+    public function test_branch_list_shows_only_categories_visible_to_that_branch(): void
+    {
+        $this->insertCategory('Visayas Only Category', ['visayas']);
+        $shared = $this->insertCategory('Luzon And Visayas Category', ['luzon', 'visayas']);
+        $this->insertCategory('Everyone Category');
+
+        $categories = collect($this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/branches/luzon/categories')
+            ->assertOk()
+            ->json('categories'));
+        $names = $categories->pluck('name');
+
+        $this->assertFalse($names->contains('Visayas Only Category'));
+        $this->assertTrue($names->contains('Luzon And Visayas Category'));
+        $this->assertTrue($names->contains('Everyone Category'));
+
+        $row = $categories->firstWhere('id', $shared);
+        $this->assertEqualsCanonicalizing(['luzon', 'visayas'], $row['branchIds']);
+        $this->assertStringContainsString('Luzon Regional Center', $row['visibleInLabel']);
+        $this->assertSame('All branches', $categories->firstWhere('name', 'Everyone Category')['visibleInLabel']);
+        $this->assertArrayNotHasKey('description', $row);
+    }
+
+    public function test_ticket_count_is_for_the_selected_branch_only(): void
+    {
+        $catId = $this->insertCategory('Shared Count Category', ['luzon', 'visayas']);
+        $clientId = DB::table('clients')->value('id') ?? 1;
+        foreach (['luzon', 'visayas', 'visayas'] as $i => $branch) {
+            DB::table('tickets')->insert([
+                'ticket_number' => "CNT-{$catId}-{$i}", 'title' => 'Count', 'problem_category_ID' => $catId,
+                'branch_id' => $branch, 'created_by' => $clientId, 'ticket_type_ID' => 1, 'ticket_status_ID' => 1,
+                'priority_ID' => 2, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $row = collect($this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/superadmin/branches/luzon/categories')
+            ->json('categories'))->firstWhere('id', $catId);
+
+        $this->assertSame(1, $row['ticketCount']);
+    }
+
+    public function test_update_replaces_the_visibility_set(): void
+    {
+        $catId = $this->insertCategory('Rescoped Category', ['luzon']);
+
+        $this->actingAs($this->superAdmin, 'api')
+            ->putJson("/api/superadmin/branches/luzon/categories/{$catId}", ['branch_ids' => ['luzon', 'visayas']])
+            ->assertOk();
+
+        $this->assertEqualsCanonicalizing(
+            ['luzon', 'visayas'],
+            DB::table('problem_category_branches')->where('problem_category_id', $catId)->pluck('branch_id')->all()
+        );
+
+        $this->actingAs($this->superAdmin, 'api')
+            ->putJson("/api/superadmin/branches/luzon/categories/{$catId}", ['branch_ids' => []])
+            ->assertOk();
+        $this->assertSame(0, DB::table('problem_category_branches')->where('problem_category_id', $catId)->count());
+    }
+
+    public function test_duplicate_name_is_rejected_across_branches(): void
+    {
+        $this->insertCategory('Network Duplicate Check', ['visayas']);
+
+        $this->actingAs($this->superAdmin, 'api')
+            ->postJson('/api/superadmin/branches/luzon/categories', ['category_name' => 'network duplicate check'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['category_name' => 'A category with this name already exists.']);
+    }
+
+    public function test_unknown_branch_in_visibility_set_is_rejected(): void
+    {
+        $this->actingAs($this->superAdmin, 'api')
+            ->postJson('/api/superadmin/branches/luzon/categories', [
+                'category_name' => 'Unknown Branch Category',
+                'branch_ids' => ['no-such-branch'],
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['branch_ids']);
     }
 }

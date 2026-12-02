@@ -61,7 +61,7 @@ class TicketNotificationService
         if (!$eventKey) return null;
         return match ($eventKey) {
             'ticket_created' => 'new_ticket',
-            'ticket_assigned', 'ticket_escalated' => 'escalation_delegation',
+            'ticket_assigned', 'ticket_escalated', 'ticket_department_routed' => 'escalation_delegation',
             'ticket_status_changed', 'ticket_resolved', 'ticket_closed' => 'status_update',
             'new_message' => 'new_message',
             'sla_breach_warning', 'overdue_sla_breach' => 'overdue_sla_breach',
@@ -103,16 +103,24 @@ class TicketNotificationService
         string $message,
         ?int $ticketId = null,
         ?array $data = null,
-        ?string $alertKey = null
+        ?string $alertKey = null,
+        bool $forceInApp = false
     ): void {
         $key = $alertKey ?? $this->inferAlertKey($title);
         $channel = $this->getDeliveryChannel($key);
 
-        // If configured as 'email' only, skip in-app notification insertion
-        if ($channel === 'email') {
+        // If configured as 'email' only, skip in-app notification insertion.
+        // $forceInApp overrides this for notices staff must act on (e.g. a reassignment
+        // request awaiting the CS decision), which must always reach the in-app bell.
+        if ($channel === 'email' && !$forceInApp) {
             Log::info("In-app notification for alert [{$key}] skipped due to 'email only' delivery channel setting.");
             return;
         }
+
+        // notifications.type is generated from data->type, so every row carries one: a caller's
+        // specific event type wins, otherwise the alert key this notification was routed under.
+        $data = $data ?? [];
+        $data['type'] = $data['type'] ?? $key;
 
         DB::table('notifications')->insert([
             'recipient_id'   => $recipientId,
@@ -120,7 +128,7 @@ class TicketNotificationService
             'title'          => $title,
             'message'        => $message,
             'ticket_id'      => $ticketId,
-            'data'           => $data ? json_encode($data) : null,
+            'data'           => json_encode($data),
             'is_read'        => false,
             'created_at'     => now(),
             'updated_at'     => now(),
@@ -130,7 +138,7 @@ class TicketNotificationService
     /**
      * Notify all customer service employees.
      */
-    public function notifyCS(string $title, string $message, ?int $ticketId = null, ?array $data = null, ?int $excludeUserId = null, ?string $alertKey = null): void
+    public function notifyCS(string $title, string $message, ?int $ticketId = null, ?array $data = null, ?int $excludeUserId = null, ?string $alertKey = null, bool $forceInApp = false): void
     {
         $csUsers = DB::table('employees')
             ->where(function ($q) {
@@ -153,7 +161,7 @@ class TicketNotificationService
             if ($excludeUserId !== null && (int) $csEmpId === $excludeUserId) {
                 continue;
             }
-            $this->notifyRecipient((int)$csEmpId, 'employee', $title, $message, $ticketId, $data, $alertKey ?? 'reassignment');
+            $this->notifyRecipient((int)$csEmpId, 'employee', $title, $message, $ticketId, $data, $alertKey ?? 'reassignment', $forceInApp);
         }
     }
 
@@ -162,13 +170,17 @@ class TicketNotificationService
      */
     public function notifyCustomer(int $customerId, string $title, string $message, ?int $ticketId = null, ?array $data = null, ?string $alertKey = null): void
     {
-        $this->notifyRecipient($customerId, 'client', $title, $message, $ticketId, $data, $alertKey);
+        $ticket = $ticketId
+            ? DB::table('tickets')->where('ticket_ID', $ticketId)->first(['requested_by', 'is_internal'])
+            : null;
 
-        if ($ticketId) {
-            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first(['requested_by']);
-            if ($ticket && $ticket->requested_by) {
-                $this->notifyRecipient((int)$ticket->requested_by, 'employee', $title, $message, $ticketId, $data, $alertKey);
-            }
+        // Internal tickets store a placeholder client in created_by; the real requester is requested_by.
+        if (!$ticket || empty($ticket->is_internal)) {
+            $this->notifyRecipient($customerId, 'client', $title, $message, $ticketId, $data, $alertKey);
+        }
+
+        if ($ticket && $ticket->requested_by) {
+            $this->notifyRecipient((int)$ticket->requested_by, 'employee', $title, $message, $ticketId, $data, $alertKey);
         }
     }
 
@@ -187,6 +199,34 @@ class TicketNotificationService
         if (str_contains($normalized, 'message')) return 'new_message';
         if (str_contains($normalized, 'sla')) return 'sla_breach_warning';
         return null;
+    }
+
+
+    /**
+     * Fills ticket_status / previous_status for status templates when the caller did not pass them,
+     * so the email never shows a guessed status. The new status comes from the change message
+     * ("from \"X\" to \"Y\"" or "updated to \"Y\"") or the ticket's current row.
+     */
+    protected function withStatusData(int $ticketId, string $message, array $data): array
+    {
+        if (preg_match('/from\s+"([^"]+)"\s+to\s+"([^"]+)"/i', $message, $m)) {
+            $data['previous_status'] = $data['previous_status'] ?? $m[1];
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[2];
+        } elseif (preg_match('/updated to\s+"([^"]+)"/i', $message, $m)) {
+            $data['ticket_status'] = $data['ticket_status'] ?? $m[1];
+        }
+
+        if (empty($data['ticket_status'])) {
+            $current = DB::table('tickets')
+                ->join('ticket_statuses', 'ticket_statuses.ticket_status_ID', '=', 'tickets.ticket_status_ID')
+                ->where('tickets.ticket_ID', $ticketId)
+                ->value('ticket_statuses.status_name');
+            if ($current) {
+                $data['ticket_status'] = $current;
+            }
+        }
+
+        return $data;
     }
 
     /**
@@ -255,8 +295,10 @@ class TicketNotificationService
             return;
         }
 
-        $ticketRef = 'TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT);
-        $ticketLink = url("/tickets/{$ticketId}");
+        $ticketRef = DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_number')
+            ?: ('TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT));
+        $employeeBaseUrl = env('EMPLOYEE_PORTAL_URL', env('EMPLOYEE_FRONTEND_URL', 'http://localhost:5006/ticketing'));
+        $ticketLink = rtrim($employeeBaseUrl, '/') . '/machine';
 
         $inferredKey = $eventKey ?? $this->inferEventKey($subject);
         $templateDispatched = $this->dispatchTemplateEmail($employee->email, $inferredKey, array_merge([
@@ -268,7 +310,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -283,7 +325,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                trim(($employee->first_name ?? '') . ' ' . ($employee->last_name ?? ''))
             ), $alertKey, ConfigServiceMailer::CATEGORY_NOTIFICATION);
         } catch (\Throwable $e) {
             Log::warning("Failed to send ticket email to employee {$empId}: {$e->getMessage()}");
@@ -304,6 +347,15 @@ class TicketNotificationService
         ?string $eventKey = null,
         array $extraData = []
     ): void {
+        // Internal tickets: email the employee who filed it, never the placeholder client in created_by.
+        $internal = DB::table('tickets')->where('ticket_ID', $ticketId)->first(['is_internal', 'requested_by']);
+        if ($internal && !empty($internal->is_internal)) {
+            if (!empty($internal->requested_by)) {
+                $this->sendTicketEmail((int) $internal->requested_by, $subject, $message, $ticketId, $ticketTitle, $category, $priority, $eventKey, $extraData);
+            }
+            return;
+        }
+
         $client = DB::table('clients')->where('id', $customerId)->first();
         if (!$client || !$client->email) {
             return;
@@ -318,8 +370,10 @@ class TicketNotificationService
             return;
         }
 
-        $ticketRef = 'TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT);
-        $ticketLink = url("/tickets/{$ticketId}");
+        $ticketRef = DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_number')
+            ?: ('TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT));
+        $customerBaseUrl = env('CUSTOMER_PORTAL_URL', env('CUSTOMER_FRONTEND_URL', 'http://localhost:5006'));
+        $ticketLink = rtrim($customerBaseUrl, '/') . "/my-tickets?ticketId={$ticketId}";
 
         $inferredKey = $eventKey ?? $this->inferEventKey($subject);
         $templateDispatched = $this->dispatchTemplateEmail($client->email, $inferredKey, array_merge([
@@ -330,7 +384,7 @@ class TicketNotificationService
             'ticket_category' => $category,
             'ticket_link'     => $ticketLink,
             'message_preview' => $message,
-        ], $extraData));
+        ], $this->withStatusData($ticketId, $message, $extraData)));
 
         if ($templateDispatched) {
             return;
@@ -345,7 +399,8 @@ class TicketNotificationService
                 $ticketTitle,
                 $category,
                 $priority,
-                $ticketLink
+                $ticketLink,
+                (string) ($client->client_name ?? '')
             ), $alertKey, ConfigServiceMailer::CATEGORY_NOTIFICATION);
         } catch (\Throwable $e) {
             Log::warning("Failed to send customer email to client {$customerId}: {$e->getMessage()}");
@@ -359,23 +414,14 @@ class TicketNotificationService
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
 
-        $fullTicket = null;
-        if ($ticketId > 0) {
-            if (isset($payload['ticket'])) {
-                $fullTicket = $payload['ticket'];
-            } else {
-                try {
-                    $fullTicket = app(TicketService::class)->getFullTicketDetails($ticketId);
-                } catch (\Throwable $e) {
-                    $fullTicket = null;
-                }
-            }
-        }
+        // employee-service has no TicketService; listeners refetch GET /tickets/{id} on this event instead.
+        $fullTicket = $payload['ticket'] ?? null;
 
         $assignedEmpIds = [];
         if ($ticketId > 0) {
             $assignedEmpIds = DB::table('ticket_assignments')
                 ->where('ticket_ID', $ticketId)
+                ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
                 ->pluck('employee_ID')
                 ->map(fn($id) => (int)$id)
                 ->all();

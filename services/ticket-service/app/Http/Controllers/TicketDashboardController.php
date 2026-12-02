@@ -3,9 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Services\TicketDashboardService;
-use App\Services\TicketForecastService;
-use App\Services\TicketCacheService;
-use Carbon\Carbon;
 use Illuminate\Http\Request;
 
 class TicketDashboardController extends Controller
@@ -37,7 +34,10 @@ class TicketDashboardController extends Controller
             'date_to' => $request->query('date_to'),
         ];
 
-        $data = app(\App\Actions\Dashboards\GetCustomerDashboardMetricsAction::class)->execute($createdBy, $limit, $filters);
+        // Realtime refreshes (websocket / poll) ask for fresh rows instead of the 60s cache.
+        $forceRefresh = filter_var($request->query('forceRefresh', $request->query('force_refresh', false)), FILTER_VALIDATE_BOOLEAN);
+
+        $data = app(\App\Actions\Dashboards\GetCustomerDashboardMetricsAction::class)->execute($createdBy, $limit, $filters, $forceRefresh);
         return response()->json($data);
     }
 
@@ -124,7 +124,24 @@ class TicketDashboardController extends Controller
 
         $forceRefresh = filter_var($request->query('forceRefresh', $request->query('force_refresh', false)), FILTER_VALIDATE_BOOLEAN);
 
+        // CS staff only see tickets of their own branch (the branch of the ticket's equipment).
+        // Part of the filters, so the cached rows are kept per branch.
+        $filters['branch_scope'] = app(\App\Services\CsBranchScope::class)->forViewer($request->user());
+
         $data = $this->dashboardService->getCsIncoming($perPage, $typeFilter, $page, $filters, $forceRefresh);
+
+        // The rows are cached for every viewer, so the viewer's own escalation flags and live triage locks go on afterwards.
+        $chain = app(\App\Services\EscalationChain::class);
+        $annotated = $chain->annotateRowsForViewer($data['data'] ?? $data['incoming_tickets'] ?? [], $request->user());
+        $triageLocks = app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)
+            ->activeLocksFor(array_column($annotated, 'ticket_ID'));
+        foreach ($annotated as &$row) {
+            $row['triage_lock'] = $triageLocks[(int) ($row['ticket_ID'] ?? 0)] ?? null;
+        }
+        unset($row);
+        $data['data'] = $annotated;
+        $data['incoming_tickets'] = $annotated;
+
         return response()->json($data);
     }
 
@@ -143,7 +160,7 @@ class TicketDashboardController extends Controller
 
         // Branch dashboard is Admin and Super Admin only (same allow list as adminReports).
         $role = strtolower(trim((string) ($user->role ?? '')));
-        $allowedRoles = ['superadmin', 'super admin', 'admin', 'systemadministrator', 'itadmin', 'it admin'];
+        $allowedRoles = ['superadmin', 'super admin', 'admin', 'branch admin', 'branchadmin', 'branch_admin', 'systemadministrator', 'itadmin', 'it admin'];
         if (!in_array($role, $allowedRoles, true)) {
             return response()->json([
                 'status' => 'error',
@@ -173,7 +190,7 @@ class TicketDashboardController extends Controller
         }
 
         $role = strtolower(trim((string) ($user->role ?? '')));
-        $allowedRoles = ['superadmin', 'super admin', 'admin', 'systemadministrator', 'itadmin', 'it admin'];
+        $allowedRoles = ['superadmin', 'super admin', 'admin', 'branch admin', 'branchadmin', 'branch_admin', 'systemadministrator', 'itadmin', 'it admin'];
         if (!in_array($role, $allowedRoles, true)) {
             return response()->json([
                 'status' => 'error',
@@ -204,62 +221,15 @@ class TicketDashboardController extends Controller
             ], 422);
         }
 
+        if ($reportType === 'predictive_risk' && !\App\Services\TicketConfigurationService::isPredictiveAnalyticsEnabled()) {
+            return response()->json([
+                'status' => 'disabled',
+                'code' => 'predictive_analytics_disabled',
+                'message' => 'Predictive analytics is currently disabled by the system administrator.',
+            ], 403);
+        }
+
         $data = $this->dashboardService->getAdminReports($user, $filters, $forceRefresh);
         return response()->json($data);
-    }
-
-    public function triggerEtl(
-        Request $request,
-        TicketForecastService $forecastService,
-        TicketCacheService $cacheService
-    ) {
-        $user = $request->user();
-        if (!$user) {
-            return response()->json(['message' => 'Unauthorized'], 401);
-        }
-
-        $role = strtolower(trim((string) ($user->role ?? '')));
-        if (!in_array($role, ['admin', 'superadmin', 'super admin'], true)) {
-            return response()->json(['message' => 'Access denied: Admin or SuperAdmin role required.'], 403);
-        }
-
-        $isSuperAdmin = in_array($role, ['superadmin', 'super admin'], true);
-        $fullSync = filter_var($request->input('full_sync', false), FILTER_VALIDATE_BOOLEAN);
-        $requestedBranchId = $request->input('branch_id');
-
-        // Non-superadmin cannot trigger ETL for other branches
-        if (!$isSuperAdmin && !empty($requestedBranchId)) {
-            $userBranchId = (string) ($user->branch_id ?? '');
-            if ((string) $requestedBranchId !== $userBranchId && strtolower((string) $requestedBranchId) !== 'current' && strtolower((string) $requestedBranchId) !== 'assigned') {
-                return response()->json(['message' => 'Access denied: You are restricted to your assigned branch scope.'], 403);
-            }
-        }
-
-        $startTime = microtime(true);
-
-        $recordsProcessed = 0;
-        if ($isSuperAdmin && ($fullSync || empty($requestedBranchId) || strtolower((string) $requestedBranchId) === 'all')) {
-            $forecastResults = $forecastService->calculateAndPersistAllBranches(7);
-            foreach ($forecastResults as $branchResult) {
-                $recordsProcessed += (int) ($branchResult['records_processed'] ?? 0);
-            }
-        } else {
-            $branch = $this->dashboardService->resolveBranchScope($user, ['branch_id' => $requestedBranchId]);
-            $forecastResult = $forecastService->calculateAndPersistBranchForecasts($branch, 7);
-            $recordsProcessed = (int) ($forecastResult['records_processed'] ?? 0);
-        }
-
-        // Invalidate dashboard and analytics caches
-        $cacheService->clearTicketCaches();
-
-        $durationMs = (int) round((microtime(true) - $startTime) * 1000);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'ETL synchronization completed successfully.',
-            'records_processed' => $recordsProcessed,
-            'duration_ms' => $durationMs,
-            'timestamp' => Carbon::now()->toIso8601String(),
-        ]);
     }
 }

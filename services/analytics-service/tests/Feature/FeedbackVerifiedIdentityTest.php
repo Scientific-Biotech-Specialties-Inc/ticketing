@@ -3,19 +3,19 @@
 namespace Tests\Feature;
 
 use App\Models\CustomerFeedback;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Ticketing\Auth\Dto\AuthenticatedUserDto;
+use Tests\RefreshReportingDatabase;
 use Tests\TestCase;
 
 /**
- * Spec 0034 (AC-4 to AC-7, AC-13): feedback and stats routes take identity from the verified token only.
+ * Feedback and stats routes take identity from the verified token only.
  */
 class FeedbackVerifiedIdentityTest extends TestCase
 {
-    use DatabaseTransactions;
+    use RefreshReportingDatabase;
 
     protected function setUp(): void
     {
@@ -40,7 +40,7 @@ class FeedbackVerifiedIdentityTest extends TestCase
     {
         Http::fake([
             '*feedback-form/status*' => Http::response(['is_enabled' => true], 200),
-            // Spec 0038 AC-34: the real GET /tickets/{id}/ownership response shape (flat, not wrapped).
+            // The real GET /tickets/{id}/ownership response shape (flat, not wrapped).
             '*/api/tickets/*/ownership' => Http::response([
                 'ticket_ID' => 5001,
                 'ticket_number' => 'TKT-0001',
@@ -48,6 +48,7 @@ class FeedbackVerifiedIdentityTest extends TestCase
                 'status_name' => $status,
                 'is_internal' => false,
             ], 200),
+            '*/api/tickets/*/feedback-received' => Http::response(['status' => 'success'], 200),
         ]);
     }
 
@@ -128,6 +129,23 @@ class FeedbackVerifiedIdentityTest extends TestCase
 
         $this->actingAs($this->customer(9001))->postJson('/api/feedback', $this->payload())->assertStatus(503);
         $this->assertSame(0, CustomerFeedback::where('ticket_id', '5001')->count());
+    }
+
+    public function test_saved_feedback_asks_ticket_service_to_notify_the_staff_after_the_response(): void
+    {
+        $this->fakeTicket(9001);
+
+        $this->actingAs($this->customer(9001))
+            ->withHeader('Authorization', 'Bearer customer-token-abc')
+            ->postJson('/api/feedback', $this->payload())
+            ->assertStatus(201);
+        app()->terminate();
+
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && str_ends_with($request->url(), '/api/tickets/5001/feedback-received')
+            && $request->hasHeader('Authorization', 'Bearer customer-token-abc')
+            && (float) $request['rating'] === 5.0
+            && $request['updated'] === false);
     }
 
     public function test_ticket_lookup_is_made_as_the_caller_with_their_own_token(): void

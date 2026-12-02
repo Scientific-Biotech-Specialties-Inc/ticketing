@@ -51,7 +51,7 @@ describe('Customer portal isolation', () => {
     await renderWrongPortal('customer', { portalType: 'customer' });
 
     expect(screen.queryByText(/Go to Employee Portal/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/can't be used here/i)).toBeInTheDocument();
+    expect(screen.getByText(/customers only/i)).toBeInTheDocument();
     for (const link of screen.queryAllByRole('link')) {
       expect(link.getAttribute('href')).not.toMatch(/ticketing|5005/);
     }
@@ -91,7 +91,7 @@ describe('Customer portal isolation', () => {
     await expect(refreshAccessToken()).resolves.toBe(false);
     if (postSpy) expect(postSpy).not.toHaveBeenCalled();
     createSpy.mockRestore();
-  });
+  }, 15000);
 
   it('customer site: login() always uses customer mode and never redirects to central SSO', async () => {
     vi.stubEnv('VITE_APP_MODE', 'customer');

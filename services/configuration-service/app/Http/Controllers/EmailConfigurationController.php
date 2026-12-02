@@ -14,6 +14,14 @@ use Illuminate\Validation\ValidationException;
 
 class EmailConfigurationController extends Controller
 {
+    /** Event keys whose template may be missing, mapped to the template used instead. */
+    private const TEMPLATE_FALLBACKS = [
+        'ticket_department_routed' => 'ticket_assigned',
+        // Automatic escalation step up: the reminder and the step up reuse the escalation template.
+        'escalation_step_up_reminder' => 'ticket_escalated',
+        'escalation_stepped_up' => 'ticket_escalated',
+    ];
+
     /**
      * Email categories accepted by dispatchEmail(). "security" mail (OTP, password reset,
      * provisioning) is never skipped by notification channel settings (spec 0040, AC-5).
@@ -437,11 +445,25 @@ class EmailConfigurationController extends Controller
 
         $template = EmailTemplate::where('event_key', $eventKey)->first();
 
-        // If template doesn't exist or is disabled by SuperAdmin, cleanly skip dispatch
-        if (!$template || !$template->is_enabled) {
+        // Spec 0051: a newer event without its own template row falls back to an older template.
+        if (!$template && isset(self::TEMPLATE_FALLBACKS[$eventKey])) {
+            $template = EmailTemplate::where('event_key', self::TEMPLATE_FALLBACKS[$eventKey])->first();
+        }
+
+        // No template for this event: tell the caller so it sends its own branded fallback email
+        // instead of the notification being silently dropped.
+        if (!$template) {
+            return response()->json([
+                'status'  => 'no_template',
+                'message' => "No email template exists for event \"{$eventKey}\".",
+            ]);
+        }
+
+        // Disabled by the Super Admin: the email is intentionally not sent.
+        if (!$template->is_enabled) {
             return response()->json([
                 'status'  => 'skipped',
-                'message' => "Email notification for event \"{$eventKey}\" is disabled or template not found.",
+                'message' => "Email notification for event \"{$eventKey}\" is disabled.",
             ]);
         }
 
@@ -459,8 +481,9 @@ class EmailConfigurationController extends Controller
             '{ticket_number}'    => $data['ticket_number'] ?? 'TKT-0000',
             '{ticket_subject}'   => $data['ticket_subject'] ?? 'Ticket Notification',
             '{ticket_priority}'  => $data['ticket_priority'] ?? 'Medium',
-            '{ticket_status}'    => $data['ticket_status'] ?? 'Open',
-            '{previous_status}'  => $data['previous_status'] ?? 'Open',
+            // Never guess a status: a wrong "Open" is worse than an explicit unknown.
+            '{ticket_status}'    => $data['ticket_status'] ?? '—',
+            '{previous_status}'  => $data['previous_status'] ?? '—',
             '{agent_name}'       => $data['agent_name'] ?? 'Support Specialist',
             '{sender_name}'      => $data['sender_name'] ?? 'Support Team',
             '{message_preview}'  => $data['message_preview'] ?? '',
@@ -545,7 +568,7 @@ class EmailConfigurationController extends Controller
         if (!$eventKey) return null;
         return match ($eventKey) {
             'ticket_created' => 'new_ticket',
-            'ticket_assigned', 'ticket_escalated' => 'escalation_delegation',
+            'ticket_assigned', 'ticket_escalated', 'ticket_department_routed' => 'escalation_delegation',
             'ticket_status_changed', 'ticket_resolved', 'ticket_closed' => 'status_update',
             'new_message' => 'new_message',
             'sla_breach_warning', 'overdue_sla_breach' => 'overdue_sla_breach',

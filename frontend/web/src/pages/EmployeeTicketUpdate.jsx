@@ -20,22 +20,29 @@ import {
   History,
   UserCheck,
   Download,
+  ReceiptText,
+  PauseCircle,
+  PlayCircle,
 } from 'lucide-react';
-import { formatDisplayDate } from '@/utils/dateUtils';
-import { getTicketDetails, updateEmployeeTicket, saveWorkLog, getAssignableEmployees, acceptTicket } from '@/services/ticketService';
+import { formatDisplayDate, getManilaDateString } from '@/utils/dateUtils';
+import { getTicketDetails, updateEmployeeTicket, saveWorkLog, getAssignableEmployees, acceptTicket, getInternalNotes, cancelHoldRequest, resumeTicket } from '@/services/ticketService';
 import { getTicketMessages } from '@/services/messagingService';
 import ProofCompletionModal from '@/components/employee/ProofCompletionModal';
+import SermsReimbursementModal from '@/components/employee/SermsReimbursementModal';
+import useTicketReimbursement from '@/hooks/useTicketReimbursement';
 import ActionErrorModal, { getActionError } from '@/components/employee/ActionErrorModal';
 import ReassignmentModal from '@/components/employee/ReassignmentModal';
+import HoldRequestModal from '@/components/employee/HoldRequestModal';
 import DelegateTicketModal from '@/components/employee/DelegateTicketModal';
 import ReassignmentDisapprovalBanner from '@/components/employee/ReassignmentDisapprovalBanner';
 import { isReassignmentDenied, hasPendingReassignment } from '@/utils/reassignmentUtils';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import useMaxFileCount from '@/hooks/useMaxFileCount';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, checkIsTeamLead } from '@/context/AuthContext';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import InternalNotesSection from '@/components/InternalNotesSection';
 import TicketFeedbackSection from '@/components/feedback/TicketFeedbackSection';
+import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
 import { PageHeader } from '@/components/ui/page-header';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,19 +50,37 @@ import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Skeleton } from '@/components/ui/skeleton';
 import CustomerInfoPanel from '@/components/employee/CustomerInfoPanel';
 
-const STATUS_OPTIONS = ['In Progress', 'Pending', 'Resolved', 'On Hold'];
+// Spec 0048 (AC-1): Pending and On Hold need CS approval, so employees use "Request On Hold" instead.
+const STATUS_OPTIONS = ['In Progress', 'Resolved'];
+const HOLD_PENDING_MESSAGE = 'On Hold request pending CS review';
 
 export default function EmployeeTicketUpdate() {
   const navigate = useNavigate();
   const location = useLocation();
   const state = location.state;
   const { user } = useAuth();
+  // A team lead decides on reassignment requests; they never ask to be reassigned themself.
+  const isTeamLead = checkIsTeamLead(user);
 
   const queryTicketId = useMemo(() => {
     const params = new URLSearchParams(location.search);
     const val = params.get('ticketId') || params.get('id');
     return val ? Number(String(val).replace(/\D/g, '')) : null;
   }, [location.search]);
+
+  const managerRouteBase = useMemo(() => {
+    const p = location.pathname.toLowerCase();
+    if (p.startsWith('/service-manager')) return '/service-manager';
+    if (p.startsWith('/it-manager')) return '/it-manager';
+    const role = String(user?.role || '').toLowerCase().trim();
+    if (role === 'service_manager' || role === 'service manager' || role === 'service department manager') {
+      return '/service-manager';
+    }
+    if (role === 'it_manager' || role === 'it manager' || role === 'it department manager') {
+      return '/it-manager';
+    }
+    return null;
+  }, [location.pathname, user?.role]);
 
   const [ticket, setTicket] = useState(state?.ticket ?? null);
   const [statusDraft, setStatusDraft] = useState(state?.ticket?.status ?? '');
@@ -68,7 +93,16 @@ export default function EmployeeTicketUpdate() {
   const [actionError, setActionError] = useState(null);
 
   const [showProofModal, setShowProofModal] = useState(false);
+  const [showSermsModal, setShowSermsModal] = useState(false);
+  const { claim: existingReimbursement, refresh: refreshReimbursement } = useTicketReimbursement(
+    ticket?.ticket_ID || ticket?.id,
+    { enabled: Boolean(ticket) }
+  );
   const [showReassignModal, setShowReassignModal] = useState(false);
+  const [showHoldRequestModal, setShowHoldRequestModal] = useState(false);
+  const [isCancellingHold, setIsCancellingHold] = useState(false);
+  const [isResuming, setIsResuming] = useState(false);
+  const [showResumeConfirm, setShowResumeConfirm] = useState(false);
   const [showDelegateModal, setShowDelegateModal] = useState(false);
   const [assignableEmployees, setAssignableEmployees] = useState([]);
   const [isDelegating, setIsDelegating] = useState(false);
@@ -84,7 +118,7 @@ export default function EmployeeTicketUpdate() {
   // Work Log state
   const [workLogTask, setWorkLogTask] = useState('');
   const [workLogHours, setWorkLogHours] = useState('');
-  const [workLogDate, setWorkLogDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [workLogDate, setWorkLogDate] = useState(() => getManilaDateString());
   const [isSavingLog, setIsSavingLog] = useState(false);
   const [workLogError, setWorkLogError] = useState('');
   const [workLogSuccess, setWorkLogSuccess] = useState('');
@@ -132,28 +166,33 @@ export default function EmployeeTicketUpdate() {
     }
   }, [location.pathname, location.search, location.state]);
 
-  /**
-   * Load the ticket. `background: true` (work log save, 30s poll, realtime event)
-   * refreshes in place without skeletons (spec 0038 AC-21 / AC-22). Skeletons show
-   * only on the first load of a ticket.
-   */
-  const loadTicketData = useCallback(async ({ background = false } = {}) => {
+  // silent keeps the page on screen (no skeleton) for refreshes after an in-place action.
+  const loadTicketData = useCallback(async ({ forceRefresh = false, silent = false } = {}) => {
     if (!numericId) return;
-    if (!background) setLoading(true);
-    if (!background) setErrorMessage('');
+    if (!silent) setLoading(true);
+    setErrorMessage('');
     try {
-      const details = background
-        ? await getTicketDetails(numericId, { forceRefresh: true })
-        : await getTicketDetails(numericId);
-      // AC-23: server values win, except the four local only reassignment fields.
+      const details = await getTicketDetails(numericId, { forceRefresh });
+      let notes = [];
+      try {
+        if (typeof getInternalNotes === 'function') {
+          const res = await getInternalNotes(numericId);
+          notes = Array.isArray(res) ? res : [];
+        }
+      } catch {
+        notes = [];
+      }
+
       setTicket((prev) => ({
         ...(prev || {}),
         ...details,
+        internalNotes: notes.length > 0 ? notes : (details?.internalNotes || prev?.internalNotes || []),
         timeline: details?.timeline || prev?.timeline,
-        reassignmentDenyReason: prev?.reassignmentDenyReason || details?.reassignmentDenyReason,
-        disapprovalReason: prev?.disapprovalReason || details?.disapprovalReason,
-        reassignmentStatus: prev?.reassignmentStatus || details?.reassignmentStatus,
-        deniedReassignment: prev?.deniedReassignment ?? details?.deniedReassignment,
+        // The server is the source of truth for reassignment state, so a CS approve or deny replaces stale local values.
+        reassignmentDenyReason: details ? details.reassignmentDenyReason : prev?.reassignmentDenyReason,
+        disapprovalReason: details ? details.disapprovalReason : prev?.disapprovalReason,
+        reassignmentStatus: details ? details.reassignmentStatus : prev?.reassignmentStatus,
+        deniedReassignment: details ? details.deniedReassignment : prev?.deniedReassignment,
       }));
       if (Array.isArray(details?.worklogs)) {
         setSavedWorkLogs(details.worklogs);
@@ -164,32 +203,31 @@ export default function EmployeeTicketUpdate() {
 
       // TS040: Automatically load complete customer and support conversation thread
       try {
-        if (!background) setConversationLoading(true);
+        if (!silent) setConversationLoading(true);
         const msgs = await getTicketMessages(numericId);
         setConversationMessages(Array.isArray(msgs) ? msgs : []);
         setConversationError('');
       } catch (cErr) {
         console.warn('Could not load real-time conversation messages:', cErr);
-        if (!background) setConversationError('Unable to load customer conversation messages.');
+        setConversationError('Unable to load customer conversation messages.');
       } finally {
-        if (!background) setConversationLoading(false);
+        setConversationLoading(false);
       }
     } catch (err) {
       const msg = err?.response?.data?.message || 'Failed to load ticket details.';
-      if (!background) setErrorMessage(msg);
-      else console.warn('Background ticket refresh failed:', msg);
+      setErrorMessage(msg);
     } finally {
-      if (!background) setLoading(false);
+      setLoading(false);
     }
   }, [numericId, statusDraft]);
 
   useEffect(() => {
     if (!numericId) {
-      navigate('/employee/machine', { replace: true });
+      navigate(managerRouteBase ? `${managerRouteBase}/tickets` : '/employee/machine', { replace: true });
     } else {
       loadTicketData();
     }
-  }, [numericId]);
+  }, [numericId, managerRouteBase]);
 
   useEffect(() => {
     if (ticket) {
@@ -198,14 +236,12 @@ export default function EmployeeTicketUpdate() {
   }, [ticket?.status]);
 
   useRealtimeRefresh({
-    refresh: () => loadTicketData({ background: true }),
+    // A ticket.changed event means the cached details are stale (e.g. CS decided a hold request).
+    refresh: () => loadTicketData({ forceRefresh: true, silent: true }),
     channels: [{ name: 'ticket-updates', event: 'ticket.changed' }],
     intervalMs: 30000,
-    // The poll has no payload and always refreshes; a realtime event refreshes
-    // only when it is about this ticket.
-    shouldRefresh: ({ source, payload }) => {
-      if (source === 'poll') return true;
-      return Boolean(
+    shouldRefresh: ({ payload }) => {
+      return (
         payload &&
         (Number(payload.ticketId) === numericId || Number(payload.ticket_ID) === numericId)
       );
@@ -334,7 +370,7 @@ export default function EmployeeTicketUpdate() {
 
       setSuccessMessage(`Ticket successfully delegated to ${targetName}.`);
       setShowDelegateModal(false);
-      await loadTicketData({ background: true });
+      await loadTicketData();
     } catch (err) {
       const msg = err?.response?.data?.message || err?.message || 'Failed to delegate ticket. Ticket assignment remains unchanged.';
       setErrorMessage(msg);
@@ -419,21 +455,35 @@ export default function EmployeeTicketUpdate() {
 
     try {
       await updateEmployeeTicket(numericId, formData);
+      setShowStatusConfirm(false);
+      if (statusDraft === 'Resolved') {
+        goToListAfterResolve('Resolved');
+        return;
+      }
       setSuccessMessage('Status updated successfully!');
       setRemarks('');
       setAttachedFiles([]);
-      setShowStatusConfirm(false);
-      await loadTicketData({ background: true });
+      await loadTicketData({ silent: true });
     } catch (err) {
       // Every failed status change opens a modal explaining why.
       const notice = getActionError(err, 'Failed to update status.');
       setShowStatusConfirm(false);
-      // AC-25: return the dropdown to the saved status so nobody thinks it saved.
-      setStatusDraft(ticket.status);
       setActionError(notice);
       setErrorMessage(notice.inline);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // After a resolve, open the list that now holds the ticket: the manager's My Tickets, the
+  // employee's Pending Evaluation tab (external proof awaits CS), or Ticket History (Resolved).
+  const goToListAfterResolve = (targetStatus) => {
+    if (managerRouteBase) {
+      navigate(`${managerRouteBase}/tickets`, { state: { view: 'mine' } });
+    } else if (targetStatus === 'Resolved') {
+      navigate('/employee/progress');
+    } else {
+      navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
     }
   };
 
@@ -466,7 +516,11 @@ export default function EmployeeTicketUpdate() {
       await updateEmployeeTicket(numericId, formData);
       setSuccessMessage('Internal note added successfully!');
       setTimeout(() => setSuccessMessage(''), 4000);
-      await loadTicketData({ background: true });
+      // Refresh only the notes so the rest of the page stays put.
+      const notes = await getInternalNotes(numericId).catch(() => null);
+      if (Array.isArray(notes)) {
+        setTicket((prev) => (prev ? { ...prev, internalNotes: notes } : prev));
+      }
     } catch (err) {
       // Revert optimistic note
       setTicket((prev) => prev ? {
@@ -481,9 +535,69 @@ export default function EmployeeTicketUpdate() {
     }
   };
 
+  // Spec 0048: hold request state comes from staff ticket details.
+  const pendingHold = ticket?.pending_hold_request || null;
+  const rejectedHold = !pendingHold ? (ticket?.latest_rejected_hold_request || null) : null;
+  const myEmpId = Number(user?.emp_id ?? user?.id ?? 0);
+  const isMyHoldRequest = Boolean(pendingHold && Number(pendingHold.requested_by?.id) === myEmpId);
+  const canRequestHold =
+    !pendingHold &&
+    !hasPendingReassignment(ticket || {}) &&
+    !['On Hold', 'Pending', 'Resolved', 'Closed', 'Pending Evaluation', 'Cancelled', 'Discarded'].includes(ticket?.status);
+
+  // Display only: "Pending On Hold" (amber) while CS reviews, "On Hold Rejected" (red) after a rejection.
+  const displayStatus = pendingHold ? 'Pending On Hold' : rejectedHold ? 'On Hold Rejected' : ticket?.status;
+
+  // An On Hold ticket must be resumed before it can be resolved.
+  const isOnHold = ['On Hold', 'Pending'].includes(ticket?.status);
+
+  // SERMS expense reimbursement opens only once the work is done (Resolved, or Closed after it).
+  // A claim already filed stays viewable even if the ticket is later reopened.
+  const canUseReimbursement = ['Resolved', 'Closed'].includes(ticket?.status) || Boolean(existingReimbursement);
+
+  const handleResumeTicket = async () => {
+    setIsResuming(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      await resumeTicket(numericId);
+      setShowResumeConfirm(false);
+      setSuccessMessage('Ticket resumed. It is back In Progress and the SLA clock is running again.');
+      setTimeout(() => setSuccessMessage(''), 4000);
+      await loadTicketData({ forceRefresh: true });
+    } catch (err) {
+      setErrorMessage(err?.response?.data?.message || 'Failed to resume the ticket.');
+    } finally {
+      setIsResuming(false);
+    }
+  };
+
+  const handleCancelHoldRequest = async () => {
+    if (!pendingHold) return;
+    setIsCancellingHold(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      await cancelHoldRequest(pendingHold.id, numericId);
+      setSuccessMessage('Your On Hold request was cancelled.');
+      setTimeout(() => setSuccessMessage(''), 4000);
+      await loadTicketData();
+    } catch (err) {
+      setErrorMessage(err?.response?.data?.message || 'Failed to cancel the On Hold request.');
+    } finally {
+      setIsCancellingHold(false);
+    }
+  };
+
   if (!ticket) return null;
 
   const backDestination = () => {
+    if (state?.returnTo) {
+      return state.returnTo;
+    }
+    if (managerRouteBase) {
+      return `${managerRouteBase}/tickets`;
+    }
     const activeStatuses = ['In Progress', 'Pending', 'Pending Evaluation', 'On Hold'];
     const historyStatuses = ['Closed', 'Resolved'];
     if (ticket && activeStatuses.includes(ticket.status)) {
@@ -495,6 +609,9 @@ export default function EmployeeTicketUpdate() {
   };
 
   const backLabel = () => {
+    if (managerRouteBase) {
+      return 'Back to My Tickets';
+    }
     if (ticket && ['In Progress', 'Pending', 'Pending Evaluation', 'On Hold'].includes(ticket.status)) {
       return 'Back to Assigned Tickets';
     } else if (ticket && ['Closed', 'Resolved'].includes(ticket.status)) {
@@ -504,13 +621,13 @@ export default function EmployeeTicketUpdate() {
   };
 
   return (
-    <div className="space-y-6 w-full min-w-0 max-w-full">
+    <div className="space-y-6 w-full max-w-5xl mx-auto pb-10">
       {/* Back button */}
       <div>
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => navigate(backDestination())}
+          onClick={() => navigate(backDestination(), managerRouteBase ? { state: { view: 'mine' } } : undefined)}
           className="text-primary hover:text-primary gap-2 -ml-2 font-medium"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -531,8 +648,8 @@ export default function EmployeeTicketUpdate() {
               <span className="text-xs font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-md">
                 {ticket.id}
               </span>
-              <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                {ticket.status}
+              <Badge variant={getStatusBadgeVariant(displayStatus)}>
+                {displayStatus}
               </Badge>
               <Badge
                 variant={
@@ -561,7 +678,7 @@ export default function EmployeeTicketUpdate() {
                   Delegate Escalated Ticket
                 </Button>
               )}
-              {isReassignmentDenied(ticket) && (
+              {!isTeamLead && isReassignmentDenied(ticket) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -569,6 +686,20 @@ export default function EmployeeTicketUpdate() {
                   className={`border-destructive/30 text-destructive hover:bg-destructive/10 text-xs font-medium ${!isEscalated ? 'ml-auto' : 'ml-2'}`}
                 >
                   Request Reassignment Again
+                </Button>
+              )}
+
+              {canUseReimbursement && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowSermsModal(true)}
+                  className={`border-[#252578]/30 bg-[#252578]/5 hover:bg-[#252578]/10 text-[#252578] text-xs font-semibold gap-1.5 cursor-pointer ${
+                    !isEscalated && !isReassignmentDenied(ticket) ? 'ml-auto' : 'ml-2'
+                  }`}
+                >
+                  <ReceiptText className="h-3.5 w-3.5 text-[#252578]" />
+                  {existingReimbursement ? 'View Reimbursement' : 'Request Reimbursement'}
                 </Button>
               )}
             </div>
@@ -648,7 +779,7 @@ export default function EmployeeTicketUpdate() {
               ticketId={numericId}
               ticket={ticket}
               user={user}
-              onViewRelatedTicket={(machineId) => {
+              onViewRelatedTicket={managerRouteBase ? undefined : (machineId) => {
                 navigate('/employee/progress', { state: { machineFilter: machineId } });
               }}
             />
@@ -667,8 +798,132 @@ export default function EmployeeTicketUpdate() {
               </div>
             )}
 
-            {/* Proof of Completion Card */}
-            {(statusDraft === 'Resolved' ||
+            {/* Spec 0048 (AC-6, AC-7): On Hold request pending CS review */}
+            {pendingHold && (
+              <div
+                role="status"
+                className="bg-warning/10 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-warning/30 text-warning-foreground"
+              >
+                <div className="flex items-start gap-4">
+                  <PauseCircle className="h-5 w-5 text-warning shrink-0 mt-1" aria-hidden="true" />
+                  <div className="text-sm">
+                    <span className="font-bold">{HOLD_PENDING_MESSAGE}</span>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Requested by {pendingHold.requested_by?.name || 'the assigned employee'}
+                      {pendingHold.requested_at ? ` on ${formatDisplayDate(pendingHold.requested_at)}` : ''}. The SLA keeps running until CS approves.
+                    </p>
+                    <p className="text-xs mt-2 italic break-words">&quot;{pendingHold.remarks}&quot;</p>
+                  </div>
+                </div>
+                {isMyHoldRequest && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleCancelHoldRequest}
+                    loading={isCancellingHold}
+                    className="shrink-0 self-start sm:self-center"
+                  >
+                    Cancel Request
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {/* On Hold: the employee must resume the ticket before resolving it */}
+            {isOnHold && !ticket.reassignmentRequested && (
+              <div
+                role="status"
+                className="bg-warning/10 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-warning/30 text-warning-foreground"
+              >
+                <div className="flex items-start gap-4">
+                  <PauseCircle className="h-5 w-5 text-warning shrink-0 mt-1" aria-hidden="true" />
+                  <div className="text-sm">
+                    <span className="font-bold">This ticket is On Hold</span>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {ticket.hold_reason ? `Reason: "${ticket.hold_reason}". ` : ''}
+                      Resume the ticket before resolving it. Resuming restarts the SLA clock.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setShowResumeConfirm(true)}
+                  disabled={isResuming}
+                  className="shrink-0 self-start sm:self-center gap-2"
+                >
+                  <PlayCircle className="w-4 h-4" aria-hidden="true" />
+                  Resume Ticket
+                </Button>
+              </div>
+            )}
+
+            {/* Spec 0048 (AC-12): the latest rejected request, until a new request or a status change */}
+            {rejectedHold && (
+              <div role="status" className="bg-destructive/10 rounded-xl p-6 flex items-start gap-4 border border-destructive/20 text-destructive">
+                <AlertCircle className="h-5 w-5 shrink-0 mt-1" aria-hidden="true" />
+                <div className="text-sm">
+                  <span className="font-bold">On Hold request rejected</span>
+                  {rejectedHold.reviewed_by?.name ? ` by ${rejectedHold.reviewed_by.name}` : ''}
+                  <p className="text-xs mt-1 break-words">Reason: &quot;{rejectedHold.review_note}&quot;</p>
+                  <p className="text-xs text-muted-foreground mt-1">You can send a new request with more detail if work still cannot continue.</p>
+                </div>
+              </div>
+            )}
+
+            {/* Dedicated SERMS Expense Reimbursement Section (only once the ticket is resolved) */}
+            {canUseReimbursement && (
+            <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+              {(() => {
+                const existingClaim = existingReimbursement;
+                return (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-10 h-10 rounded-xl bg-[#252578] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
+                        <ReceiptText className="w-5 h-5 text-white" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-bold text-foreground uppercase tracking-wider">
+                            Expense Reimbursement (SERMS)
+                          </h3>
+                          {existingClaim ? (
+                            <Badge variant="outline" className="text-amber-800 bg-amber-50 border-amber-300 font-bold text-xs">
+                              Claim #{existingClaim.claimNumber} · ₱{Number(existingClaim.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })} ({existingClaim.status})
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="text-emerald-700 bg-emerald-50 border-emerald-300 font-semibold text-xs">
+                              Eligible for Claim
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-1 max-w-2xl">
+                          {existingClaim
+                            ? `Claim filed on ${new Date(existingClaim.submittedAt).toLocaleDateString()} for ${existingClaim.category} (₱${Number(existingClaim.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}). Click to view details.`
+                            : 'Incurred out-of-pocket expenses (transportation, emergency parts, meals) while resolving this ticket? Submit a reimbursement claim to SERMS.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      onClick={() => setShowSermsModal(true)}
+                      className="bg-[#252578] hover:bg-[#1e1e62] text-white shrink-0 gap-2 font-bold text-xs h-9 px-4 self-start sm:self-center cursor-pointer"
+                    >
+                      <ReceiptText className="w-4 h-4" />
+                      {existingClaim ? 'View Reimbursement' : 'Request Reimbursement'}
+                    </Button>
+                  </div>
+                );
+              })()}
+            </div>
+            )}
+
+            {/* Proof of Completion Card (hidden while On Hold: resume first) */}
+            {!isOnHold && (statusDraft === 'Resolved' ||
               ticket.status === 'Resolved' ||
               ticket.status === 'Pending Evaluation' ||
               isProofRejected) && (
@@ -693,9 +948,11 @@ export default function EmployeeTicketUpdate() {
                       : 'Supporting documentation (PDF, PNG, Word up to 15MB each, 45MB total) must be verified before the ticket can be resolved.'}
                   </p>
                 </div>
-                {ticket.reassignmentRequested ? (
+                {ticket.reassignmentRequested || pendingHold ? (
                   <span className="text-xs text-warning bg-warning/10 border border-warning/20 px-3 py-2 rounded-lg font-medium">
-                    Proof upload disabled while reassignment is pending
+                    {pendingHold
+                      ? `Proof upload disabled: ${HOLD_PENDING_MESSAGE}`
+                      : 'Proof upload disabled while reassignment is pending'}
                   </span>
                 ) : (
                   <Button
@@ -758,11 +1015,62 @@ export default function EmployeeTicketUpdate() {
                     </div>
                   </div>
                 )}
+
+                {/* SERMS Reimbursement Integration Banner (only once the ticket is resolved) */}
+                {canUseReimbursement && (
+                <div className="w-full mt-4 pt-4 border-t border-border">
+                  {(() => {
+                    const existingClaim = existingReimbursement;
+                    return (
+                      <div className="bg-gradient-to-r from-blue-50/70 to-indigo-50/70 border border-blue-200/80 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-[#252578] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                            <ReceiptText className="w-5 h-5 text-white" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-[#252578] uppercase tracking-wider">
+                                Expense Reimbursement (SERMS)
+                              </span>
+                              {existingClaim ? (
+                                <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                                  Claim #{existingClaim.claimNumber} · ₱{Number(existingClaim.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })} ({existingClaim.status})
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                  Eligible for Claim
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 mt-1">
+                              {existingClaim
+                                ? `Claim filed on ${new Date(existingClaim.submittedAt).toLocaleDateString()} for ${existingClaim.category}. Click to review details.`
+                                : 'Incurred out-of-pocket expenses (transportation, emergency parts, meals)? Request reimbursement via SERMS.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          onClick={() => setShowSermsModal(true)}
+                          className="bg-[#252578] hover:bg-[#1e1e62] text-white shrink-0 gap-1.5 self-start sm:self-center font-bold text-xs h-9 px-3.5"
+                        >
+                          <ReceiptText className="w-4 h-4" />
+                          {existingClaim ? 'View Reimbursement' : 'Request Reimbursement'}
+                        </Button>
+                      </div>
+                    );
+                  })()}
+                </div>
+                )}
               </div>
             )}
 
             {/* Status Update Form */}
             {!ticket.reassignmentRequested &&
+              !isOnHold &&
               ticket.status !== 'Pending Evaluation' &&
               ticket.status !== 'Resolved' && (
                 <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
@@ -771,13 +1079,19 @@ export default function EmployeeTicketUpdate() {
                   </h3>
 
                   <div className="space-y-4">
+                    {pendingHold && (
+                      <p className="text-xs font-semibold text-warning bg-warning/10 border border-warning/20 rounded-lg px-4 py-2">
+                        {HOLD_PENDING_MESSAGE}
+                      </p>
+                    )}
                     <div>
-                      <label className="block text-xs font-semibold text-muted-foreground mb-1.5">
+                      <label htmlFor="employee-status-select" className="block text-xs font-semibold text-muted-foreground mb-1.5">
                         Select new status
                       </label>
                       <select
+                        id="employee-status-select"
                         value={statusDraft}
-                        disabled={isSaving}
+                        disabled={isSaving || Boolean(pendingHold)}
                         onChange={(e) => setStatusDraft(e.target.value)}
                         className="w-full text-sm border border-border rounded-lg px-3 py-2.5 bg-background text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent font-semibold cursor-pointer disabled:opacity-50"
                       >
@@ -789,7 +1103,7 @@ export default function EmployeeTicketUpdate() {
                       </select>
                     </div>
 
-                    {statusDraft !== ticket.status && (
+                    {statusDraft !== ticket.status && !pendingHold && (
                       <div className="space-y-4">
                         {(statusDraft !== 'Resolved' || isInternal) && (
                           <>
@@ -890,19 +1204,44 @@ export default function EmployeeTicketUpdate() {
                 </div>
               )}
 
-            {/* Request Reassignment Card */}
-            {!hasPendingReassignment(ticket) ? (
+            {/* Spec 0048 (AC-3): Request On Hold card, next to Request Reassignment */}
+            {canRequestHold && (
               <div className="rounded-xl border border-border bg-card p-6 shadow-xs flex items-center justify-between flex-wrap gap-4">
                 <div>
-                  <h3 className="text-sm font-bold text-foreground">Request Reassignment</h3>
+                  <h3 className="text-sm font-bold text-foreground">Request On Hold</h3>
                   <p className="text-xs text-muted-foreground mt-1">
-                    Cannot complete this ticket? Request to have it reassigned to another technician.
+                    Work cannot continue for now? Ask Customer Service to put this ticket On Hold. The SLA pauses only once they approve.
                   </p>
                 </div>
                 <Button
                   type="button"
                   variant="outline"
                   disabled={isSaving}
+                  onClick={() => setShowHoldRequestModal(true)}
+                  className="gap-2"
+                >
+                  <PauseCircle className="h-4 w-4 text-warning" aria-hidden="true" />
+                  Request On Hold
+                </Button>
+              </div>
+            )}
+
+            {/* Request Reassignment Card: never for a team lead */}
+            {isTeamLead ? null : !hasPendingReassignment(ticket) ? (
+              <div className="rounded-xl border border-border bg-card p-6 shadow-xs flex items-center justify-between flex-wrap gap-4">
+                <div>
+                  <h3 className="text-sm font-bold text-foreground">Request Reassignment</h3>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {pendingHold
+                      ? HOLD_PENDING_MESSAGE
+                      : 'Cannot complete this ticket? Request to have it reassigned to another technician.'}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSaving || Boolean(pendingHold)}
+                  title={pendingHold ? HOLD_PENDING_MESSAGE : undefined}
                   onClick={() => setShowReassignModal(true)}
                   className="text-destructive border-destructive/30 hover:bg-destructive/10"
                 >
@@ -1001,98 +1340,33 @@ export default function EmployeeTicketUpdate() {
               </div>
             )}
 
-            {/* TS040: Complete Customer & Support Conversation History */}
-            <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
-              <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-                <h3 className="text-sm font-bold text-foreground uppercase tracking-wider flex items-center gap-2">
-                  <MessageSquare className="h-4 w-4 text-primary" />
-                  Customer Conversation History ({conversationMessages.length})
-                </h3>
-                <span className="text-xs text-muted-foreground">
-                  Unified thread across Customer, CS &amp; Assigned Employees
-                </span>
+            {/* TS040: Customer & Support Conversation Summary */}
+            <div className="rounded-xl border border-border bg-card p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-foreground">
+                    Customer Conversation ({conversationMessages.length})
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {conversationMessages.length > 0
+                      ? `Latest: "${(conversationMessages[conversationMessages.length - 1].message || conversationMessages[conversationMessages.length - 1].text || '').slice(0, 80)}${(conversationMessages[conversationMessages.length - 1].message || '').length > 80 ? '...' : ''}"`
+                      : 'Customer and support communication thread recorded for this ticket.'}
+                  </p>
+                </div>
               </div>
-
-              {conversationLoading ? (
-                <div className="space-y-3">
-                  <Skeleton className="h-16 w-full rounded-lg" />
-                  <Skeleton className="h-16 w-full rounded-lg" />
-                </div>
-              ) : conversationError ? (
-                <div className="rounded-lg bg-destructive/10 border border-destructive/20 text-destructive p-3 text-xs flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{conversationError}</span>
-                </div>
-              ) : conversationMessages.length === 0 ? (
-                <div className="text-center py-6 border border-dashed border-border rounded-lg bg-muted/20">
-                  <p className="text-xs text-muted-foreground">No customer-facing messages exchanged yet.</p>
-                </div>
-              ) : (
-                <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-                  {conversationMessages.map((msg, idx) => {
-                    const senderName = msg.sender_name || msg.user_name || msg.sender?.name || msg.author || 'User';
-                    const senderRole = msg.sender_role || msg.user_role || msg.sender?.role || 'Customer';
-                    const isPriorEmp = isPreviousEmployee(senderName, senderRole);
-                    const isCustomer = /customer|client/i.test(senderRole);
-
-                    return (
-                      <div
-                        key={msg.id || msg._id || idx}
-                        className={`rounded-lg border p-4 text-xs transition-colors ${
-                          isCustomer
-                            ? 'bg-muted/30 border-border'
-                            : 'bg-primary/5 border-primary/20'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-foreground">
-                              {senderName}
-                            </span>
-                            {isPriorEmp ? (
-                              <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-950 rounded-md border border-amber-300">
-                                {senderName} (previous Assigned Employee)
-                              </span>
-                            ) : (
-                              <Badge variant="outline" className="text-[10px] py-0">
-                                {senderRole}
-                              </Badge>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-muted-foreground">
-                            {formatDisplayDate(msg.created_at || msg.timestamp || msg.date)}
-                          </span>
-                        </div>
-
-                        <p className="text-sm text-foreground whitespace-pre-wrap leading-relaxed mt-1">
-                          {msg.message || msg.text || msg.body}
-                        </p>
-
-                        {/* Attachments within message */}
-                        {Array.isArray(msg.attachments) && msg.attachments.length > 0 && (
-                          <div className="mt-3 flex flex-wrap gap-2 pt-2 border-t border-border/50">
-                            {msg.attachments.map((att, aIdx) => {
-                              const attName = typeof att === 'string' ? att.split('/').pop() : (att.name || att.file_name || `Attachment-${aIdx + 1}`);
-                              const attUrl = typeof att === 'string' ? att : (att.url || att.file_path || '');
-                              return (
-                                <button
-                                  key={aIdx}
-                                  type="button"
-                                  onClick={() => setPreviewFile({ name: attName, url: attUrl })}
-                                  className="inline-flex items-center gap-1.5 text-xs bg-card hover:bg-muted text-primary font-medium px-2.5 py-1 rounded-md border border-border transition-colors cursor-pointer"
-                                >
-                                  <Paperclip className="h-3 w-3 text-muted-foreground" />
-                                  <span>{attName}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={() => navigate(managerRouteBase ? `${managerRouteBase}/messages` : '/employee/messages', { state: { selectedTicketId: numericId, autoSelectTicketId: numericId } })}
+                className="text-xs font-semibold gap-2 bg-[#252578] hover:bg-[#1d1d60] text-white shrink-0 cursor-pointer h-9 px-4"
+              >
+                <MessageSquare className="w-4 h-4" />
+                <span>View conversation</span>
+              </Button>
             </div>
 
             {/* Staff-Only Internal Notes */}
@@ -1122,7 +1396,7 @@ export default function EmployeeTicketUpdate() {
                   {savedWorkLogs.map((log, i) => (
                     <div key={i} className="bg-muted/40 border border-border rounded-lg p-3">
                       <div className="flex justify-between items-center text-xs text-muted-foreground mb-1">
-                        <span className="font-bold text-primary">{log.log_date}</span>
+                        <span className="font-bold text-primary">{String(log.log_date || '').slice(0, 10)}</span>
                         <span>{log.hours_spent}h</span>
                       </div>
                       <p className="text-sm text-foreground">{log.task_description}</p>
@@ -1149,15 +1423,26 @@ export default function EmployeeTicketUpdate() {
                         hours_spent: parseFloat(workLogHours),
                         log_date: workLogDate,
                       };
-                      await saveWorkLog(payload);
+                      const res = await saveWorkLog(payload);
+                      // Show the saved log in place instead of reloading the page
+                      // (loadTicketData swaps the whole view for the skeleton).
+                      const rawLog = res?.work_log || { ...payload, created_at: new Date().toISOString() };
+                      const savedLog = {
+                        ...rawLog,
+                        log_date: String(rawLog.log_date || payload.log_date || '').slice(0, 10),
+                      };
+                      setSavedWorkLogs((prev) => [savedLog, ...prev].sort((a, b) => (
+                        String(b.log_date || '').localeCompare(String(a.log_date || ''))
+                        || String(b.created_at || '').localeCompare(String(a.created_at || ''))
+                      )));
                       setWorkLogTask('');
                       setWorkLogHours('');
-                      setWorkLogDate(new Date().toISOString().split('T')[0]);
+                      setWorkLogDate(getManilaDateString());
                       setWorkLogSuccess('Work log saved successfully.');
                       setTimeout(() => setWorkLogSuccess(''), 3000);
-                      await loadTicketData({ background: true });
                     } catch (err) {
-                      setWorkLogError(err?.response?.data?.message || 'Failed to save work log.');
+                      const fieldError = err?.response?.data?.errors ? Object.values(err.response.data.errors).flat()[0] : null;
+                      setWorkLogError(fieldError || err?.response?.data?.message || 'Failed to save work log.');
                     } finally {
                       setIsSavingLog(false);
                     }
@@ -1196,6 +1481,7 @@ export default function EmployeeTicketUpdate() {
                       <input
                         type="date"
                         value={workLogDate}
+                        max={getManilaDateString()}
                         onChange={(e) => setWorkLogDate(e.target.value)}
                         disabled={isSavingLog}
                         className="w-full text-sm border border-border rounded-lg px-3 py-2 bg-background text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent disabled:opacity-50"
@@ -1270,7 +1556,7 @@ export default function EmployeeTicketUpdate() {
             </div>
 
             {/* Customer Satisfaction Feedback */}
-            {(ticket.status === 'Resolved' || ticket.status === 'Closed') && (
+            {(ticket.status === 'Resolved' || ticket.status === 'Closed' || hasFeedbackBeenSubmitted(ticket.id || ticket.ticket_ID)) && (
               <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
                 <TicketFeedbackSection ticket={ticket} readOnly={true} />
               </div>
@@ -1279,17 +1565,31 @@ export default function EmployeeTicketUpdate() {
         </>
       )}
 
+      {/* Confirmation before resuming an On Hold ticket */}
+      <ConfirmationModal
+        isOpen={showResumeConfirm}
+        onClose={() => !isResuming && setShowResumeConfirm(false)}
+        loading={isResuming}
+        variant="primary"
+        icon={<PlayCircle className="h-6 w-6" />}
+        title="Resume Ticket?"
+        description={`Resume ${ticket.id || `ticket #${numericId}`} from On Hold? The ticket goes back In Progress and the SLA clock starts running again.`}
+        confirmLabel="Yes, Resume Ticket"
+        cancelLabel="Cancel"
+        onConfirm={handleResumeTicket}
+      />
+
       {/* Confirmation Modal for status change */}
       <ConfirmationModal
         isOpen={showStatusConfirm}
         onClose={() => setShowStatusConfirm(false)}
+        loading={isSaving}
         title="Confirm Status Change"
         description={`Are you sure you want to change the status from "${ticket.status}" to "${statusDraft}"?`}
         confirmLabel={isSaving ? 'Saving...' : 'Yes, Save Changes'}
         cancelLabel="Cancel"
         onConfirm={handleStatusSave}
-        loading={isSaving}
-        variant="primary"
+        isDestructive={false}
       />
 
       {showProofModal && (
@@ -1299,10 +1599,35 @@ export default function EmployeeTicketUpdate() {
           onStatusChange={(id, newStatus) =>
             setTicket((prev) => ({ ...prev, status: newStatus }))
           }
+          onAfterSubmit={goToListAfterResolve}
+        />
+      )}
+
+      {showSermsModal && (
+        <SermsReimbursementModal
+          ticket={ticket}
+          open={showSermsModal}
+          onClose={() => {
+            setShowSermsModal(false);
+            refreshReimbursement();
+          }}
+          onReimbursementSubmitted={() => refreshReimbursement()}
         />
       )}
 
       <ActionErrorModal error={actionError} onClose={() => setActionError(null)} />
+
+      <HoldRequestModal
+        isOpen={showHoldRequestModal}
+        ticket={ticket}
+        onClose={() => setShowHoldRequestModal(false)}
+        onSubmitted={async () => {
+          setShowHoldRequestModal(false);
+          setSuccessMessage('On Hold request sent. Customer Service will review your remark.');
+          setTimeout(() => setSuccessMessage(''), 6000);
+          await loadTicketData({ forceRefresh: true });
+        }}
+      />
 
       {showReassignModal && (
         <ReassignmentModal

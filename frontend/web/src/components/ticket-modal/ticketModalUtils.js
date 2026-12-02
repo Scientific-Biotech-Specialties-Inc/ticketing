@@ -128,99 +128,165 @@ export const getStepIndex = (status, isAssigned) => {
 };
 
 /**
- * Parse assignee details
+ * Parse all assignee details into a normalized array of employee objects.
+ * Handles ticket.assigned_employees (array of objects/ids), ticket.assigned (array of objects/ids),
+ * or single string/object properties like ticket.assigned_employee.
  */
-export const getAssigneeInfo = (ticket, employees = []) => {
-  let name = '';
-  let department = ticket?.department || 'Support Department';
+/**
+ * Online only when the server says so: `presence === 'online'` or an explicit `is_online` / `online` flag.
+ */
+const resolveIsOnline = (emp) => {
+  if (!emp || typeof emp !== 'object') return false;
+  if (emp.presence) return String(emp.presence).toLowerCase() === 'online';
+  return Boolean(emp.is_online ?? emp.online ?? false);
+};
 
-  if (Array.isArray(ticket?.assigned_employees) && ticket.assigned_employees.length > 0) {
-    const first = ticket.assigned_employees[0];
-    name = first.name || first.full_name || '';
-    if (first.department) department = first.department;
-  } else if (Array.isArray(ticket?.assigned) && ticket.assigned.length > 0) {
-    const first = ticket.assigned[0];
-    if (typeof first === 'object' && first?.name) {
-      name = first.name;
-      if (first.department) department = first.department;
-    } else {
-      const match = employees.find((e) => String(e.id) === String(first) || String(e.emp_id) === String(first));
+export const getAllAssignees = (ticket, employees = []) => {
+  if (!ticket) return [];
+  const list = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+
+  const addAssignee = (raw, idx = 0) => {
+    if (!raw) return;
+    let id = null;
+    let name = '';
+    let department = ticket?.department || 'Support Department';
+    let role = 'Assigned Technician';
+    let email = '';
+    let assignmentStatus = 'assigned';
+    // Unknown presence is shown as offline, never assumed online (spec 0035).
+    let isOnline = false;
+
+    if (typeof raw === 'object' && raw !== null) {
+      id = raw.id || raw.emp_id || raw.employee_id;
+      name = raw.name || raw.full_name || (raw.first_name ? `${raw.first_name} ${raw.last_name || ''}`.trim() : '');
+      department = raw.department || raw.dept || department;
+      role = raw.role || raw.position || raw.job_title || role;
+      email = raw.email || '';
+      assignmentStatus = raw.assignment_status || raw.status || 'assigned';
+      isOnline = resolveIsOnline(raw);
+    } else if (typeof raw === 'string' || typeof raw === 'number') {
+      const match = (employees || []).find(
+        (e) =>
+          String(e.id) === String(raw) ||
+          String(e.emp_id) === String(raw) ||
+          (typeof raw === 'string' && e.name && e.name.toLowerCase() === raw.toLowerCase())
+      );
       if (match) {
-        name = match.name;
-        if (match.department) department = match.department;
+        id = match.id || match.emp_id;
+        name = match.name || match.full_name || '';
+        department = match.department || department;
+        role = match.role || match.position || match.job_title || role;
+        email = match.email || '';
+        isOnline = resolveIsOnline(match);
+      } else if (typeof raw === 'string' && raw.toLowerCase() !== 'unassigned') {
+        name = raw;
       }
     }
-  }
 
-  if (!name) {
-    name = ticket?.assigned_employee || ticket?.assigned_employee_name || ticket?.assigned_to_name || '';
-  }
+    if (!name || name.toLowerCase() === 'unassigned') return;
 
-  if (!name && ticket?.assigned_to && typeof ticket.assigned_to === 'string' && ticket.assigned_to.toLowerCase() !== 'unassigned') {
-    name = ticket.assigned_to;
-  }
+    // Try to enrich from employees array if info is missing
+    if (Array.isArray(employees) && employees.length > 0) {
+      const matched = employees.find(
+        (e) =>
+          (id && (String(e.id) === String(id) || String(e.emp_id) === String(id))) ||
+          (name && e.name && e.name.toLowerCase() === name.toLowerCase())
+      );
+      if (matched) {
+        id = id || matched.id || matched.emp_id;
+        if (!email && matched.email) email = matched.email;
+        if ((department === 'Support Department' || !department) && matched.department) {
+          department = matched.department;
+        }
+        if (role === 'Assigned Technician' && (matched.role || matched.position)) {
+          role = matched.role || matched.position;
+        }
+        const rawHasPresence = typeof raw === 'object' && raw !== null
+          && (raw.presence !== undefined || raw.is_online !== undefined || raw.online !== undefined);
+        if (!rawHasPresence) isOnline = resolveIsOnline(matched);
+      }
+    }
 
-  const isAssigned = Boolean(name && name.toLowerCase() !== 'unassigned');
-  const displayName = isAssigned ? name : 'Unassigned';
-  const firstName = isAssigned ? displayName.split(' ')[0] : 'Support';
-  const initials = isAssigned
-    ? displayName
+    const key = id ? `id-${id}` : `name-${name.toLowerCase()}`;
+    if (seenIds.has(key) || seenNames.has(name.toLowerCase())) return;
+    if (id) seenIds.add(key);
+    seenNames.add(name.toLowerCase());
+
+    const firstName = name.split(' ')[0] || 'Staff';
+    const initials =
+      name
         .split(' ')
         .filter(Boolean)
         .map((p) => p[0])
         .join('')
         .slice(0, 2)
-        .toUpperCase()
-    : 'CS';
+        .toUpperCase() || 'ST';
+
+    list.push({
+      id: id || `assignee-${idx}`,
+      name,
+      firstName,
+      initials,
+      department,
+      role,
+      email,
+      assignmentStatus,
+      isOnline,
+    });
+  };
+
+  // 1. Check ticket.assigned_employees array
+  if (Array.isArray(ticket.assigned_employees) && ticket.assigned_employees.length > 0) {
+    ticket.assigned_employees.forEach((emp, i) => addAssignee(emp, i));
+  }
+
+  // 2. Check ticket.assigned array
+  if (Array.isArray(ticket.assigned) && ticket.assigned.length > 0) {
+    ticket.assigned.forEach((emp, i) => addAssignee(emp, i));
+  }
+
+  // 3. Check single assignee properties if still empty
+  if (list.length === 0) {
+    const single =
+      ticket.assigned_employee ||
+      ticket.assigned_employee_name ||
+      ticket.assigned_to_name ||
+      ticket.assigned_to;
+    if (single) addAssignee(single, 0);
+  }
+
+  return list;
+};
+
+/**
+ * Parse primary assignee details with full backward-compatible interface
+ */
+export const getAssigneeInfo = (ticket, employees = []) => {
+  const all = getAllAssignees(ticket, employees);
+  if (all.length > 0) {
+    const first = all[0];
+    return {
+      isAssigned: true,
+      name: first.name,
+      firstName: first.firstName,
+      initials: first.initials,
+      department: first.department,
+      count: all.length,
+      assignees: all,
+    };
+  }
 
   return {
-    isAssigned,
-    name: displayName,
-    firstName,
-    initials,
-    department,
+    isAssigned: false,
+    name: 'Unassigned',
+    firstName: 'Support',
+    initials: 'CS',
+    department: ticket?.department || 'Support Department',
+    count: 0,
+    assignees: [],
   };
-};
-
-/**
- * Every active assignee of a ticket, in assignment order (spec 0038 AC-7 / AC-10).
- * Active means `completed_at` is empty and the assignment status is `assigned`
- * or `accepted`. Returns [] when there are none, so callers can keep the
- * single "None assigned" row (AC-11).
- */
-export const getAssigneeList = (ticket) => {
-  const rows = Array.isArray(ticket?.assigned_employees) ? ticket.assigned_employees : [];
-  return rows
-    .filter((e) => {
-      if (!e || typeof e !== 'object') return false;
-      if (e.completed_at) return false;
-      const status = String(e.assignment_status || 'assigned').toLowerCase();
-      return status === 'assigned' || status === 'accepted';
-    })
-    .map((e) => {
-      const name = e.name || e.full_name || 'Unnamed employee';
-      const status = String(e.assignment_status || 'assigned').toLowerCase();
-      return {
-        id: e.id ?? e.emp_id ?? e.employee_id ?? null,
-        name,
-        firstName: name.split(' ')[0],
-        department: e.department || ticket?.department || 'Support Department',
-        isAccepted: status === 'accepted' || e.accepted === true,
-        lastReminderSentAt: e.last_reminder_sent_at || null,
-      };
-    });
-};
-
-const EMPLOYEE_PORTAL_PREFIXES = ['cs-manager', 'service-manager', 'it-manager', 'cs', 'employee'];
-
-/**
- * Messages route for the portal you are in (spec 0038 AC-17 / AC-18).
- * `pathname` must be the router relative path (`useLocation().pathname`), so the
- * `/ticketing/` basename never breaks the match. Customers get `/messages`.
- */
-export const getMessagesPath = (pathname = '') => {
-  const first = String(pathname).split('/').filter(Boolean)[0] || '';
-  return EMPLOYEE_PORTAL_PREFIXES.includes(first) ? `/${first}/messages` : '/messages';
 };
 
 /**
@@ -343,6 +409,156 @@ export const buildTechnicianTimeline = (ticket) => {
   });
 
   return events;
+};
+
+/**
+ * Returns active assignees in order, excluding completed or reassign_requested entries.
+ */
+export const getAssigneeList = (ticket = {}) => {
+  const list = Array.isArray(ticket?.assigned_employees) ? ticket.assigned_employees : [];
+  return list
+    .filter((emp) => {
+      if (!emp) return false;
+      if (emp.completed_at) return false;
+      const status = String(emp.assignment_status || '').toLowerCase();
+      if (status === 'reassign_requested' || status === 'completed') return false;
+      return true;
+    })
+    .map((emp) => {
+      const fullName = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim() || '';
+      const firstName = emp.first_name || fullName.split(/\s+/)[0] || '';
+      const status = String(emp.assignment_status || '').toLowerCase();
+      return {
+        ...emp,
+        firstName,
+        isAccepted: status === 'accepted',
+        lastReminderSentAt: emp.last_reminder_sent_at || null,
+      };
+    });
+};
+
+/**
+ * Maps a portal pathname to its corresponding messages route.
+ */
+export const getMessagesPath = (pathname = '/') => {
+  const p = String(pathname || '/');
+  if (p.startsWith('/cs-manager')) return '/cs-manager/messages';
+  if (p.startsWith('/cs')) return '/cs/messages';
+  if (p.startsWith('/service-manager')) return '/service-manager/messages';
+  if (p.startsWith('/it-manager')) return '/it-manager/messages';
+  if (p.startsWith('/employee')) return '/employee/messages';
+  return '/messages';
+};
+
+/**
+ * Determine whether the given user is one of the technicians assigned to solve this ticket.
+ */
+export const isUserAssignedToTicket = (ticket, user) => {
+  if (!ticket || !user) return false;
+  const userIds = [user.emp_id, user.id, user.employee_id]
+    .filter((v) => v != null && v !== '')
+    .map(String);
+  const userEmail = user.email ? String(user.email).trim().toLowerCase() : '';
+  const userName = (
+    user.name ||
+    user.full_name ||
+    `${user.first_name || ''} ${user.last_name || ''}`.trim()
+  )
+    .trim()
+    .toLowerCase();
+
+  const scalarIds = [ticket.assigned_to, ticket.assigned_emp_id, ticket.emp_id]
+    .filter((v) => v != null && v !== '')
+    .map(String);
+  if (scalarIds.some((id) => userIds.includes(id))) {
+    return true;
+  }
+
+  const assignees = getAllAssignees(ticket);
+  return assignees.some((a) => {
+    if (a.id != null && userIds.includes(String(a.id))) return true;
+    if (userEmail && a.email && String(a.email).trim().toLowerCase() === userEmail) return true;
+    if (userName && a.name && String(a.name).trim().toLowerCase() === userName) return true;
+    return false;
+  });
+};
+
+/**
+ * Determine whether the given user is the requestor/creator of this ticket.
+ */
+export const isUserRequestorOfTicket = (ticket, user) => {
+  if (!ticket || !user) return false;
+  const userIds = [user.client_ID, user.client_id, user.id, user.emp_id]
+    .filter((v) => v != null && v !== '')
+    .map(String);
+  const creatorIds = [ticket.created_by, ticket.client_ID, ticket.client_id, ticket.requestor_id]
+    .filter((v) => v != null && v !== '')
+    .map(String);
+  if (creatorIds.some((id) => userIds.includes(id))) {
+    return true;
+  }
+
+  const userEmail = user.email ? String(user.email).trim().toLowerCase() : '';
+  const ticketEmail = String(ticket.requestor_email || ticket.customer_email || '').trim().toLowerCase();
+  if (userEmail && ticketEmail && userEmail === ticketEmail) {
+    return true;
+  }
+
+  const userName = (
+    user.name ||
+    user.full_name ||
+    `${user.first_name || ''} ${user.last_name || ''}`.trim()
+  )
+    .trim()
+    .toLowerCase();
+  const ticketRequestor = String(ticket.customer || ticket.requestor || '').trim().toLowerCase();
+  return Boolean(userName && ticketRequestor && userName === ticketRequestor);
+};
+
+/**
+ * Resolve the ticket's SLA resolution due timestamp across backend and legacy field names.
+ */
+export const resolveTicketSlaDueDate = (ticket) => {
+  if (!ticket) return null;
+  return (
+    ticket.resolution_due_at ||
+    ticket.due_at ||
+    ticket.sla_metrics?.due_at ||
+    ticket.sla?.resolution?.target ||
+    ticket.sla_due_at ||
+    ticket.sla_due_date ||
+    ticket.slaDueDate ||
+    ticket.expected_resolution ||
+    null
+  );
+};
+
+/**
+ * Format the ticket's CS/first-response SLA target and recorded response time for staff modals.
+ */
+export const formatTicketResponseSla = (ticket) => {
+  if (!ticket) return null;
+  const dueAt = ticket.response_due_at || null;
+  const respondedAt = ticket.first_response_at || null;
+  if (!dueAt && !respondedAt) return null;
+
+  const rawStatus = ticket.response_sla_status ? String(ticket.response_sla_status).trim().toUpperCase() : null;
+  const statusLabel =
+    rawStatus === 'MET'
+      ? 'Met'
+      : rawStatus === 'BREACHED'
+      ? 'Breached'
+      : rawStatus === 'PENDING'
+      ? 'Pending'
+      : null;
+
+  if (respondedAt) {
+    const respondedText = `Responded ${formatPHT(respondedAt)}`;
+    return statusLabel ? `${respondedText} (${statusLabel})` : respondedText;
+  }
+
+  const dueText = `Due ${formatPHT(dueAt)}`;
+  return statusLabel ? `${dueText} (${statusLabel})` : dueText;
 };
 
 

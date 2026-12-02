@@ -14,7 +14,6 @@ vi.mock('@/services/ticketService', () => ({
   getTicketDraft: vi.fn(),
   uploadAttachments: vi.fn(),
   getEscalateHandoff: vi.fn(),
-  classifyDepartment: vi.fn(),
 }));
 
 vi.mock('@/services/configurationService', () => ({

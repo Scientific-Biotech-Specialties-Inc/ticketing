@@ -34,9 +34,11 @@ import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
 import { DashboardHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton } from '@/components/ui/data-table';
+import { holdRequestDisplayStatus } from '@/utils/holdRequestStatus';
 
 export default function CSDashboard() {
   const { refreshKey = 0 } = useOutletContext() || {};
@@ -217,12 +219,39 @@ export default function CSDashboard() {
     deferRefresh: false,
   });
 
+  const isTicketAssigned = useCallback((t) => {
+    if (!t) return false;
+    if (t.reassignmentRequested || t.attentionType === 'reassign') return true;
+    const rawStatus = String(t.status || '').toLowerCase().trim();
+    if (rawStatus === 'pending assignment' || rawStatus === 'open') return false;
+    if (Array.isArray(t.assigned_employees) && t.assigned_employees.length > 0) return true;
+    if (Array.isArray(t.assigned) && t.assigned.length > 0) return true;
+    if (t.assigned_to && String(t.assigned_to).toLowerCase() !== 'unassigned') return true;
+    if (t.assigned_employee && String(t.assigned_employee).toLowerCase() !== 'unassigned') return true;
+    if (t.assigned_to_name && String(t.assigned_to_name).toLowerCase() !== 'unassigned') return true;
+    return false;
+  }, []);
+
+  // Direct assignment modal opener
+  const handleAssignTicket = useCallback(async (t) => {
+    setModalLoading(true);
+    try {
+      const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
+      const full = await getTicketDetails(ticketId, { forceRefresh: true });
+      setAssignModalTicket({ ...t, ...full, description: full?.description || t.description || '' });
+    } catch {
+      setAssignModalTicket(t);
+    } finally {
+      setModalLoading(false);
+    }
+  }, []);
+
   // Contextual ticket details modal viewer with assignment dispatch
   const handleViewTicket = useCallback(async (t) => {
     setModalLoading(true);
     try {
       const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
-      const full = await getTicketDetails(ticketId);
+      const full = await getTicketDetails(ticketId, { forceRefresh: true });
       setSelectedTicket({ ...t, ...full, description: full?.description || t.description || '' });
     } catch {
       setSelectedTicket(t);
@@ -440,7 +469,13 @@ export default function CSDashboard() {
                   {attentionTickets.map((t) => (
                     <TableRow
                       key={t.id}
-                      onClick={() => handleViewTicket(t)}
+                      onClick={() => {
+                        if (!isTicketAssigned(t)) {
+                          handleAssignTicket(t);
+                        } else {
+                          handleViewTicket(t);
+                        }
+                      }}
                       className="hover:bg-muted/40 transition-colors cursor-pointer"
                     >
                       <TableCell className="font-semibold text-primary text-xs whitespace-nowrap">
@@ -590,7 +625,13 @@ export default function CSDashboard() {
                     {queuedTickets.map((t) => (
                       <TableRow
                         key={t.id}
-                        onClick={() => handleViewTicket(t)}
+                        onClick={() => {
+                          if (!isTicketAssigned(t)) {
+                            handleAssignTicket(t);
+                          } else {
+                            handleViewTicket(t);
+                          }
+                        }}
                         className="hover:bg-muted/40 transition-colors cursor-pointer"
                       >
                         <TableCell className="font-semibold text-primary text-xs whitespace-nowrap">
@@ -603,12 +644,10 @@ export default function CSDashboard() {
                           {t.customer || 'Customer'}
                         </TableCell>
                         <TableCell>
-                          <Badge variant={getStatusBadgeVariant(t.status)}>{t.status}</Badge>
+                          <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>{holdRequestDisplayStatus(t)}</Badge>
                         </TableCell>
                         <TableCell>
-                          <Badge variant={t.priority === 'Critical' ? 'destructive' : t.priority === 'High' ? 'warning' : 'secondary'}>
-                            {t.priority}
-                          </Badge>
+                          <PriorityBadge priority={t.priority} color={t.priority_color} />
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                           {t.updated}
@@ -754,6 +793,7 @@ export default function CSDashboard() {
           priorityOptions={['Low', 'Medium', 'High', 'Critical']}
           onClose={() => setAssignModalTicket(null)}
           onSave={handleAssignSave}
+          onEscalated={() => loadDashboardData()}
         />
       )}
 

@@ -19,6 +19,8 @@ class TicketConfigurationService
         'reopenWindowDays' => 2,
         'autoCloseEnabled' => true,
         'autoCloseWindowDays' => 2,
+        'reassignmentLimitEnabled' => false,
+        'maxReassignmentRequests' => 3,
     ];
 
     public const DEFAULT_ROUTING = [
@@ -34,7 +36,7 @@ class TicketConfigurationService
 
     public const DEFAULT_NUMBER_FORMAT = [
         'prefix' => 'TKT',
-        'includeDeptCode' => false,
+        'includeBranchCode' => false,
         'dateSegment' => 'none',
         'digitLength' => 4,
     ];
@@ -42,7 +44,7 @@ class TicketConfigurationService
     public const DEFAULT_DEFAULTS = [
         'status' => 'Open',
         'priority' => 'Low',
-        'slaPolicy' => 'dynamic',
+        'slaPolicy' => 'Standard SLA',
     ];
 
     public const DEFAULT_TRANSITIONS = [
@@ -52,7 +54,7 @@ class TicketConfigurationService
             'description' => 'Initial ticket state upon customer or internal creation.',
         ],
         'In Progress (CS-owned)' => [
-            'allowed' => ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Escalated'],
+            'allowed' => ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Cancelled', 'Escalated'],
             'type' => 'editable',
             'description' => 'Ticket being triaged or actively handled directly by Customer Service.',
         ],
@@ -109,6 +111,12 @@ class TicketConfigurationService
 
     private const TRANSITIONS_CACHE_KEY = 'ticket:config:transitions';
 
+    /**
+     * Holds only rules that really came from configuration-service (never the defaults), so a
+     * caller that must not run on a guess can tell an outage apart from a live config.
+     */
+    private const TRANSITIONS_LIVE_CACHE_KEY = 'ticket:config:transitions:live';
+
     private const DEFAULTS_CACHE_KEY = 'ticket:config:defaults';
 
     private const LIMIT_CACHE_KEY = 'ticket:config:limits';
@@ -121,11 +129,112 @@ class TicketConfigurationService
      */
     public const DEFAULT_BUSINESS_HOURS = [
         'enabled' => true,
-        'timezone' => 'UTC',
+        'timezone' => 'Asia/Manila',
         'startTime' => '08:00',
         'endTime' => '17:00',
         'workingDays' => [1, 2, 3, 4, 5],
+        'holidays' => [],
     ];
+
+    /**
+     * Automatic step up from team lead to branch admin (mirrors configuration-service
+     * 'escalation_step_up'). Priorities are keyed by name here; configuration-service stores them
+     * keyed by priority id, and normalizeEscalationStepUp() resolves the names when it falls back.
+     */
+    public const DEFAULT_ESCALATION_STEP_UP = [
+        'enabled' => true,
+        'reminder_percent' => 75,
+        'priorities' => [
+            'Critical' => ['minutes' => 60, 'clock' => 'wall'],
+            'High' => ['minutes' => 240, 'clock' => 'wall'],
+            'Medium' => ['minutes' => 480, 'clock' => 'business'],
+            'Low' => ['minutes' => 1440, 'clock' => 'business'],
+        ],
+        'fallback' => ['minutes' => 480, 'clock' => 'business'],
+        'branches' => [],
+    ];
+
+    private const ESCALATION_STEP_UP_CACHE_KEY = 'ticket:config:escalation_step_up';
+
+    /**
+     * The step up windows, from configuration-service (cached), or the code defaults when it is
+     * unreachable. Always returns priorities keyed by priority id.
+     */
+    public static function getEscalationStepUpConfig(): array
+    {
+        try {
+            return Cache::remember(self::ESCALATION_STEP_UP_CACHE_KEY, 300, function () {
+                $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
+                $response = Http::timeout(5)->get("{$configUrl}/api/ticket-configurations/escalation_step_up");
+                if (!$response->successful()) {
+                    throw new \RuntimeException('HTTP ' . $response->status());
+                }
+                $json = $response->json();
+
+                return self::normalizeEscalationStepUp((array) ($json['value'] ?? $json));
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Failed to fetch escalation step up configuration from configuration-service: ' . $e->getMessage());
+
+            return self::normalizeEscalationStepUp(self::DEFAULT_ESCALATION_STEP_UP);
+        }
+    }
+
+    /**
+     * Fill gaps with defaults and turn priority name keys into priority ids.
+     */
+    public static function normalizeEscalationStepUp(array $value): array
+    {
+        $defaults = self::DEFAULT_ESCALATION_STEP_UP;
+        $entry = function ($raw, array $fallback): array {
+            $raw = is_array($raw) ? $raw : [];
+            $minutes = (int) ($raw['minutes'] ?? $fallback['minutes']);
+            $clock = in_array($raw['clock'] ?? null, ['wall', 'business'], true) ? $raw['clock'] : $fallback['clock'];
+
+            return ['minutes' => $minutes > 0 ? $minutes : $fallback['minutes'], 'clock' => $clock];
+        };
+
+        $fallback = $entry($value['fallback'] ?? null, $defaults['fallback']);
+        $priorityIds = [];
+        try {
+            $priorityIds = DB::table('ticket_priorities')->pluck('priority_ID', 'priority_name')
+                ->mapWithKeys(fn ($id, $name) => [strtolower(trim((string) $name)) => (int) $id])->all();
+        } catch (\Throwable $e) {
+            // Without the table, name keys cannot be resolved; those entries fall back.
+        }
+        $byId = function (array $priorities) use ($priorityIds, $entry, $fallback): array {
+            $out = [];
+            foreach ($priorities as $key => $raw) {
+                $id = ctype_digit((string) $key) ? (int) $key : ($priorityIds[strtolower(trim((string) $key))] ?? 0);
+                if ($id > 0) {
+                    $out[$id] = $entry($raw, $fallback);
+                }
+            }
+
+            return $out;
+        };
+
+        $percent = (int) ($value['reminder_percent'] ?? $defaults['reminder_percent']);
+
+        $branches = [];
+        foreach ((array) ($value['branches'] ?? []) as $branchId => $branch) {
+            if ((int) $branchId <= 0 || !is_array($branch)) {
+                continue;
+            }
+            $branches[(int) $branchId] = [
+                'enabled' => array_key_exists('enabled', $branch) ? (bool) $branch['enabled'] : null,
+                'priorities' => $byId((array) ($branch['priorities'] ?? [])),
+            ];
+        }
+
+        return [
+            'enabled' => (bool) ($value['enabled'] ?? $defaults['enabled']),
+            'reminder_percent' => $percent >= 1 && $percent <= 99 ? $percent : $defaults['reminder_percent'],
+            'priorities' => $byId((array) ($value['priorities'] ?? $defaults['priorities'])),
+            'fallback' => $fallback,
+            'branches' => $branches,
+        ];
+    }
 
     /**
      * Retrieve the SLA business hours configuration (who counts SLA minutes, and in which timezone).
@@ -143,9 +252,9 @@ class TicketConfigurationService
 
                 $json = $response->json();
                 $val = (array) ($json['value'] ?? $json);
-                $timezone = (string) ($val['timezone'] ?? 'UTC');
+                $timezone = (string) ($val['timezone'] ?? self::DEFAULT_BUSINESS_HOURS['timezone']);
                 if (!in_array($timezone, \DateTimeZone::listIdentifiers(), true)) {
-                    $timezone = 'UTC';
+                    $timezone = self::DEFAULT_BUSINESS_HOURS['timezone'];
                 }
                 $days = array_values(array_filter(
                     array_map('intval', (array) ($val['workingDays'] ?? [1, 2, 3, 4, 5])),
@@ -158,6 +267,7 @@ class TicketConfigurationService
                     'startTime' => (string) ($val['startTime'] ?? '08:00'),
                     'endTime' => (string) ($val['endTime'] ?? '17:00'),
                     'workingDays' => $days ?: [1, 2, 3, 4, 5],
+                    'holidays' => is_array($val['holidays'] ?? null) ? $val['holidays'] : [],
                 ];
             });
         } catch (\Throwable $e) {
@@ -186,6 +296,8 @@ class TicketConfigurationService
                         'reopenWindowDays' => (int) ($val['reopenWindowDays'] ?? 2),
                         'autoCloseEnabled' => (bool) ($val['autoCloseEnabled'] ?? true),
                         'autoCloseWindowDays' => (int) ($val['autoCloseWindowDays'] ?? 2),
+                        'reassignmentLimitEnabled' => (bool) ($val['reassignmentLimitEnabled'] ?? false),
+                        'maxReassignmentRequests' => max(1, (int) ($val['maxReassignmentRequests'] ?? 3)),
                     ];
                 }
 
@@ -280,6 +392,8 @@ class TicketConfigurationService
             'reopenWindowDays' => (int) ($val['reopenWindowDays'] ?? 2),
             'autoCloseEnabled' => (bool) ($val['autoCloseEnabled'] ?? true),
             'autoCloseWindowDays' => (int) ($val['autoCloseWindowDays'] ?? 2),
+            'reassignmentLimitEnabled' => (bool) ($val['reassignmentLimitEnabled'] ?? false),
+            'maxReassignmentRequests' => max(1, (int) ($val['maxReassignmentRequests'] ?? 3)),
         ];
         Cache::put('ticket:config:windows', $updated, 300);
 
@@ -628,6 +742,37 @@ class TicketConfigurationService
     }
 
     /**
+     * Determine whether predictive analytics features are globally enabled.
+     */
+    public static function isPredictiveAnalyticsEnabled(): bool
+    {
+        $cacheKey = 'ticket:config:predictive_analytics';
+        $fallbackKey = 'ticket:config:predictive_analytics:last_known_good';
+
+        try {
+            $cached = Cache::get($cacheKey);
+            if ($cached !== null) {
+                return (bool) (is_array($cached) ? ($cached['enabled'] ?? true) : $cached);
+            }
+
+            $configUrl = rtrim((string) env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000'), '/');
+            $response = Http::timeout(3)->get("{$configUrl}/api/ticket-configurations/predictive-analytics");
+            if ($response->successful()) {
+                $json = $response->json();
+                $enabled = (bool) ($json['enabled'] ?? $json['value']['enabled'] ?? true);
+                Cache::put($cacheKey, ['enabled' => $enabled], 60);
+                Cache::forever($fallbackKey, $enabled ? 1 : 0);
+                return $enabled;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Failed fetching predictive_analytics config: ' . $e->getMessage());
+        }
+
+        $fallback = Cache::get($fallbackKey);
+        return $fallback === null ? true : (bool) $fallback;
+    }
+
+    /**
      * Retrieve log level.
      */
     public static function getLogLevel(): string
@@ -682,7 +827,7 @@ class TicketConfigurationService
 
                     return [
                         'prefix' => strtoupper(trim($val['prefix'] ?? 'TKT')),
-                        'includeDeptCode' => (bool) ($val['includeDeptCode'] ?? false),
+                        'includeBranchCode' => (bool) ($val['includeBranchCode'] ?? false),
                         'dateSegment' => in_array($val['dateSegment'] ?? '', ['none', 'YYYY', 'YYYYMM', 'YYYYMMDD'], true)
                             ? $val['dateSegment']
                             : 'none',
@@ -720,7 +865,7 @@ class TicketConfigurationService
         $val = $json['value'] ?? $json;
         $clean = [
             'prefix' => strtoupper(trim($val['prefix'] ?? $payload['prefix'] ?? 'TKT')),
-            'includeDeptCode' => (bool) ($val['includeDeptCode'] ?? $payload['includeDeptCode'] ?? false),
+            'includeBranchCode' => (bool) ($val['includeBranchCode'] ?? $payload['includeBranchCode'] ?? false),
             'dateSegment' => in_array($val['dateSegment'] ?? $payload['dateSegment'] ?? '', ['none', 'YYYY', 'YYYYMM', 'YYYYMMDD'], true)
                 ? ($val['dateSegment'] ?? $payload['dateSegment'])
                 : 'none',
@@ -752,7 +897,7 @@ class TicketConfigurationService
         $val = $json['value'] ?? $json;
         $clean = [
             'prefix' => strtoupper(trim($val['prefix'] ?? 'TKT')),
-            'includeDeptCode' => (bool) ($val['includeDeptCode'] ?? false),
+            'includeBranchCode' => (bool) ($val['includeBranchCode'] ?? false),
             'dateSegment' => (string) ($val['dateSegment'] ?? 'none'),
             'digitLength' => (int) ($val['digitLength'] ?? 4),
         ];
@@ -790,7 +935,7 @@ class TicketConfigurationService
                     return [
                         'status' => (string) ($val['status'] ?? 'Open'),
                         'priority' => (string) ($val['priority'] ?? 'Low'),
-                        'slaPolicy' => (string) ($val['slaPolicy'] ?? 'dynamic'),
+                        'slaPolicy' => (string) ($val['slaPolicy'] ?? 'Standard SLA'),
                     ];
                 }
 
@@ -825,7 +970,7 @@ class TicketConfigurationService
         $clean = [
             'status' => (string) ($val['status'] ?? $payload['status'] ?? 'Open'),
             'priority' => (string) ($val['priority'] ?? $payload['priority'] ?? 'Low'),
-            'slaPolicy' => (string) ($val['slaPolicy'] ?? $payload['slaPolicy'] ?? 'dynamic'),
+            'slaPolicy' => (string) ($val['slaPolicy'] ?? $payload['slaPolicy'] ?? 'Standard SLA'),
         ];
         Cache::put(self::DEFAULTS_CACHE_KEY, $clean, 300);
         return $clean;
@@ -854,7 +999,7 @@ class TicketConfigurationService
         $clean = [
             'status' => (string) ($val['status'] ?? 'Open'),
             'priority' => (string) ($val['priority'] ?? 'Low'),
-            'slaPolicy' => (string) ($val['slaPolicy'] ?? 'dynamic'),
+            'slaPolicy' => (string) ($val['slaPolicy'] ?? 'Standard SLA'),
         ];
         Cache::put(self::DEFAULTS_CACHE_KEY, $clean, 300);
         return $clean;
@@ -906,6 +1051,57 @@ class TicketConfigurationService
     }
 
     /**
+     * The live transition rules, or an exception. Never falls back to (or caches) the defaults:
+     * moves into custom statuses use this, because the defaults know nothing about them.
+     *
+     * @throws \App\Exceptions\CustomStatusRulesUnavailableException
+     */
+    public static function fetchTransitionsConfigStrict(): array
+    {
+        try {
+            $cached = Cache::get(self::TRANSITIONS_LIVE_CACHE_KEY);
+            if (is_array($cached) && !empty($cached)) {
+                return $cached;
+            }
+        } catch (\Throwable $e) {
+            // Cache down: go straight to configuration-service.
+        }
+
+        try {
+            $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
+            $response = Http::timeout(10)->get("{$configUrl}/api/ticket-configurations/transitions");
+        } catch (\Throwable $e) {
+            Log::warning('Transition rules unavailable for a custom status move: ' . $e->getMessage());
+            throw new \App\Exceptions\CustomStatusRulesUnavailableException();
+        }
+
+        $json = $response->successful() ? $response->json() : null;
+        $val = is_array($json) ? ($json['value'] ?? $json) : null;
+        if (!is_array($val) || empty($val) || !self::looksLikeRules($val)) {
+            Log::warning('Transition rules unavailable for a custom status move: HTTP ' . $response->status());
+            throw new \App\Exceptions\CustomStatusRulesUnavailableException();
+        }
+
+        try {
+            Cache::put(self::TRANSITIONS_LIVE_CACHE_KEY, $val, 300);
+        } catch (\Throwable $e) {
+        }
+
+        return $val;
+    }
+
+    /** A rules map has at least one state row with an allowed list. */
+    private static function looksLikeRules(array $value): bool
+    {
+        foreach ($value as $rule) {
+            if (is_array($rule) && array_key_exists('allowed', $rule)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Forward transitions configuration updates to configuration-service.
      */
     public static function updateTransitionsConfig(array $payload, $user = null): array
@@ -927,6 +1123,7 @@ class TicketConfigurationService
         $val = $json['value'] ?? $json;
         $rules = is_array($val) && !empty($val) ? $val : $payload;
         Cache::put(self::TRANSITIONS_CACHE_KEY, $rules, 300);
+        Cache::put(self::TRANSITIONS_LIVE_CACHE_KEY, $rules, 300);
 
         try {
             event(new TicketChanged([
@@ -962,7 +1159,19 @@ class TicketConfigurationService
         $json = $response->json();
         $val = $json['value'] ?? $json;
         $rules = is_array($val) && !empty($val) ? $val : self::DEFAULT_TRANSITIONS;
+
+        // The defaults know nothing about custom statuses: copy each active custom column from
+        // its base again so they stay usable after a reset.
+        $customs = app(CustomTicketStatusService::class);
+        if (!empty($customs->active())) {
+            $withCustoms = $customs->recopyActiveColumns($rules);
+            if ($withCustoms !== $rules) {
+                return self::updateTransitionsConfig($withCustoms, $user);
+            }
+        }
+
         Cache::put(self::TRANSITIONS_CACHE_KEY, $rules, 300);
+        Cache::put(self::TRANSITIONS_LIVE_CACHE_KEY, $rules, 300);
 
         try {
             event(new TicketChanged([

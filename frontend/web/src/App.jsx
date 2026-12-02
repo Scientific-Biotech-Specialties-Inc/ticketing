@@ -18,6 +18,7 @@ import {
 } from '@/context/AuthContext';
 import { BranchProvider } from '@/context/BranchContext';
 import PrivateRoute from '@/routes/PrivateRoute';
+import { checkIsRequestor, REQUESTOR_HOME } from '@/utils/ticketingAccess';
 import GuestRoute from '@/routes/GuestRoute';
 import AuthGate from '@/routes/AuthGate';
 import WrongPortal from '@/components/WrongPortal.jsx';
@@ -54,6 +55,8 @@ const Profile = React.lazy(() => import('./pages/Profile.jsx'));
 
 // Lazy loaded SuperAdmin page and layout components
 const SuperAdminLayout = React.lazy(() => import('./components/SuperAdminLayout.jsx'));
+const SuperAdminDashboard = React.lazy(() => import('./pages/SuperAdminDashboard.jsx'));
+const SuperAdminCMSIntegration = React.lazy(() => import('./pages/SuperAdminCMSIntegration.jsx'));
 const SuperAdminTicketConfig = React.lazy(() => import('./pages/SuperAdminTicketConfig.jsx'));
 const SuperAdminAuditLogs = React.lazy(() => import('./pages/SuperAdminAuditLogs.jsx'));
 const SuperAdminHistory = React.lazy(() => import('./pages/SuperAdminHistory.jsx'));
@@ -82,6 +85,9 @@ const AdminLayout = React.lazy(() => import('./components/AdminLayout.jsx'));
 const AdminDashboard = React.lazy(() => import('./pages/AdminDashboard.jsx'));
 const AdminEmployees = React.lazy(() => import('./pages/AdminEmployees.jsx'));
 const AdminReports = React.lazy(() => import('./pages/AdminReports.jsx'));
+const AdminTicketingEmployees = React.lazy(() => import('./pages/AdminTicketingEmployees.jsx'));
+const AdminEscalations = React.lazy(() => import('./pages/AdminEscalations.jsx'));
+const LeaveApprovals = React.lazy(() => import('./pages/LeaveApprovals.jsx'));
 const ExternalFeedbackPage = React.lazy(() => import('./pages/ExternalFeedbackPage.jsx'));
 
 // ─── Employee Portal Gate ─────────────────────────────────────────────────────
@@ -136,6 +142,8 @@ function EmployeePortalGate() {
 
   if (isSuperAdmin)     return <Navigate to="/superadmin/dashboard" replace />;
   if (isAdmin)          return <Navigate to="/admin/dashboard" replace />;
+  // Spec 0045 (AC-12): non designated staff land on My Tickets, whatever their role.
+  if (checkIsRequestor(user)) return <Navigate to={REQUESTOR_HOME} replace />;
   if (isItManager)      return <Navigate to="/it-manager/dashboard" replace />;
   if (isServiceManager) return <Navigate to="/service-manager/dashboard" replace />;
   if (isCSManager)      return <Navigate to="/cs-manager/dashboard" replace />;
@@ -152,8 +160,47 @@ function EmployeePortalGate() {
   return null;
 }
 
+class RootErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error, errorInfo) {
+    console.error('Unhandled application error:', error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-page p-6 text-dark-slate">
+          <div className="max-w-md w-full rounded-2xl border border-border bg-white p-8 text-center shadow-sm space-y-4">
+            <h1 className="text-xl font-bold text-primary">Something went wrong</h1>
+            <p className="text-sm text-muted-slate">
+              An unexpected error occurred while rendering this page. Reload to recover your session.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary-hover cursor-pointer"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function App() {
   return (
+    <RootErrorBoundary>
     <AuthProvider>
       <BranchProvider>
         <ToastProvider>
@@ -232,14 +279,16 @@ function App() {
               />
 
               {/* /superadmin/dev-login — dev-only mock login */}
-              <Route
-                path="/superadmin/dev-login"
-                element={
-                  <GuestRoute>
-                    <SuperAdminDevLogin />
-                  </GuestRoute>
-                }
-              />
+              {import.meta.env.DEV && (
+                <Route
+                  path="/superadmin/dev-login"
+                  element={
+                    <GuestRoute>
+                      <SuperAdminDevLogin />
+                    </GuestRoute>
+                  }
+                />
+              )}
 
               {/* External Customer Feedback (accessible directly via email links or portal) */}
               <Route path="/feedback/:ticketId" element={<ExternalFeedbackPage />} />
@@ -313,10 +362,12 @@ function App() {
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<ITManagerDashboard />} />
                 <Route path="tickets" element={<ITManagerTickets />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="breached" element={<Navigate to="/it-manager/dashboard" replace />} />
                 <Route path="history" element={<CSHistory roleContext="it_manager" />} />
                 <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
                 <Route path="my-tickets" element={<EmployeeMyTickets roleContext="it_manager" />} />
+                <Route path="ticket-update" element={<EmployeeTicketUpdate />} />
                 <Route path="messages" element={<MessagingPage />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
@@ -334,10 +385,12 @@ function App() {
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<ServiceManagerDashboard />} />
                 <Route path="tickets" element={<ServiceManagerTickets />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="breached" element={<Navigate to="/service-manager/dashboard" replace />} />
                 <Route path="history" element={<CSHistory roleContext="service_manager" />} />
                 <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
                 <Route path="my-tickets" element={<EmployeeMyTickets roleContext="service_manager" />} />
+                <Route path="ticket-update" element={<EmployeeTicketUpdate />} />
                 <Route path="messages" element={<MessagingPage />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
@@ -355,6 +408,7 @@ function App() {
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<CSManagerDashboard />} />
                 <Route path="tickets" element={<CSManagerTickets />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="breached" element={<Navigate to="/cs-manager/dashboard" replace />} />
                 <Route path="history" element={<CSHistory roleContext="cs_manager" />} />
                 <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
@@ -397,7 +451,12 @@ function App() {
                 }
               >
                 <Route index element={<Navigate to="dashboard" replace />} />
-                <Route path="dashboard" element={<AdminDashboard />} />
+                <Route path="dashboard" element={<SuperAdminDashboard />} />
+                <Route path="customers" element={<SuperAdminCMSIntegration />} />
+                <Route path="cms-integration" element={<Navigate to="/superadmin/customers" replace />} />
+                <Route path="departments" element={<AdminDashboard initialTab="departments" />} />
+                <Route path="employees" element={<AdminDashboard initialTab="employees" />} />
+                <Route path="predictive" element={<SuperAdminDashboard initialTab="predictive" />} />
                 <Route path="reports" element={<AdminReports />} />
                 <Route path="config" element={<SuperAdminTicketConfig />} />
                 <Route path="config/:subtab" element={<SuperAdminTicketConfig />} />
@@ -408,6 +467,7 @@ function App() {
                 <Route path="log-retention" element={<SuperAdminAuditLogs defaultTab="retention" />} />
                 <Route path="history" element={<SuperAdminHistory />} />
                 <Route path="knowledge-base" element={<AIKnowledgeBase />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="settings" element={<SuperAdminSettings />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
@@ -424,8 +484,14 @@ function App() {
               >
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<AdminDashboard />} />
-                <Route path="employees" element={<Navigate to="dashboard" replace />} />
+                <Route path="departments" element={<AdminDashboard initialTab="departments" />} />
+                <Route path="employees" element={<AdminDashboard initialTab="employees" />} />
+                <Route path="predictive" element={<AdminDashboard initialTab="predictive" />} />
                 <Route path="reports" element={<AdminReports />} />
+                <Route path="ticketing-employees" element={<AdminTicketingEmployees />} />
+                <Route path="escalations" element={<AdminEscalations />} />
+                <Route path="history/:ticketId" element={<EmployeeHistoryDetail />} />
+                <Route path="leave-requests" element={<LeaveApprovals />} />
                 <Route path="profile" element={<Profile />} />
                 <Route path="notifications" element={<Notifications />} />
               </Route>
@@ -441,7 +507,21 @@ function App() {
               <Route
                 path="*"
                 element={
-                  <div className="p-8 text-center text-red-500 font-bold">404 Page Not Found</div>
+                  <div className="min-h-screen flex items-center justify-center bg-page p-6 text-dark-slate">
+                    <div className="max-w-md w-full rounded-2xl border border-border bg-white p-8 text-center shadow-sm space-y-3">
+                      <div className="text-4xl font-bold text-primary">404</div>
+                      <h1 className="text-lg font-bold text-dark-slate">Page Not Found</h1>
+                      <p className="text-sm text-muted-slate">
+                        The page you requested does not exist or has been moved.
+                      </p>
+                      <a
+                        href={import.meta.env.BASE_URL || '/'}
+                        className="inline-flex items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary-hover"
+                      >
+                        Return Home
+                      </a>
+                    </div>
+                  </div>
                 }
               />
             </Routes>
@@ -451,6 +531,7 @@ function App() {
         </ToastProvider>
     </BranchProvider>
     </AuthProvider>
+    </RootErrorBoundary>
   );
 }
 

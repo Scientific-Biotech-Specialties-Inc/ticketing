@@ -134,6 +134,19 @@ export const checkIsCSManager = (user) => {
   );
 };
 
+/**
+ * A team lead: the manager of a department (position level Manager, a role naming a manager, or
+ * one of the department manager roles above), never an admin.
+ */
+export const checkIsTeamLead = (user) => {
+  if (!user) return false;
+  const role = resolveUserRole(user).toLowerCase();
+  if (role.includes('admin')) return false;
+  const posLevel = (user.position_level || user.profile?.position_level || '').toLowerCase();
+  return posLevel === 'manager' || role.includes('manager')
+    || checkIsServiceManager(user) || checkIsItManager(user) || checkIsCSManager(user);
+};
+
 export const checkIsCS = (user) => {
   if (!user) return false;
   if (checkIsCSManager(user)) return false;
@@ -158,7 +171,12 @@ export const checkIsAdmin = (user) => {
   if (!user) return false;
   const role = resolveUserRole(user).toLowerCase();
   const dept = resolveUserDepartment(user).toLowerCase();
-  return role === 'admin' || role === 'it admin' || (dept === 'admin' && role !== 'superadmin' && role !== 'super admin');
+  return (
+    role === 'admin' ||
+    role === 'it admin' ||
+    role === 'branch admin' ||
+    (dept === 'admin' && role !== 'superadmin' && role !== 'super admin')
+  );
 };
 
 export const checkIsEmployee = (user) => {
@@ -198,10 +216,19 @@ const normalizeUser = (userData) => {
     address: userData.profile.branch.address,
   } : null);
 
+  const resolvedFirstName = firstName || userData.name || '';
+  const resolvedLastName = lastName || '';
+  const resolvedName = String(
+    userData.client_name ||
+    userData.name ||
+    [resolvedFirstName, resolvedLastName].filter(Boolean).join(' ')
+  ).trim();
+
   return {
     ...userData,
-    first_name: firstName || userData.name || '',
-    last_name: lastName || '',
+    name: resolvedName,
+    first_name: resolvedFirstName,
+    last_name: resolvedLastName,
     phone: userData.phone || userData.contact_number || userData.profile?.phone || '',
     department,
     role,
@@ -478,9 +505,7 @@ export function AuthProvider({ children }) {
       }
       return true;
     } catch (err) {
-      // Only the customer portal has a customer-service refresh token. Staff sessions come from the
-      // central SSO, and the staff gateway closes auth/refresh (spec 0044, AC-14).
-      if (err.response?.status === 401 && IS_CUSTOMER_SITE) {
+      if (err.response?.status === 401) {
         try {
           const resp = await axiosInstance.post(AUTH_ENDPOINTS.REFRESH_TOKEN, {}, { withCredentials: true });
           const newToken = resp.data?.token;
@@ -558,11 +583,9 @@ export function AuthProvider({ children }) {
 
 
   // Login with email and password
-  const login = useCallback(async (email, password, requestedMode = 'customer') => {
-    // The customer site only ever authenticates against customer-service; it can never hand off
-    // to the central SSO / auth module, whatever mode a caller asks for.
-    const mode = IS_CUSTOMER_SITE ? 'customer' : requestedMode;
-    if (mode === 'employee') {
+  const login = useCallback(async (email, password, mode = 'customer') => {
+    const effectiveMode = IS_CUSTOMER_SITE ? 'customer' : mode;
+    if (effectiveMode === 'employee') {
       if (typeof window !== 'undefined') {
         window.location.href = '/';
       }
@@ -572,7 +595,7 @@ export function AuthProvider({ children }) {
       setError(null);
 
       if (MOCK_AUTH_ENABLED) {
-        const userData = getMockUser(email, mode);
+        const userData = getMockUser(email, effectiveMode);
 
         try {
           sessionStorage.removeItem('logged_out');
@@ -597,7 +620,7 @@ export function AuthProvider({ children }) {
       const response = await axiosInstance.post(AUTH_ENDPOINTS.LOGIN, {
         email,
         password: encryptPayload(password, public_key),
-        mode,
+        mode: effectiveMode,
       }, {
         headers: {
           'X-Key-Id': key_id

@@ -21,8 +21,11 @@ export default defineConfig({
       'Content-Security-Policy': "frame-ancestors 'self'",
     },
     watch: {
+      // Polling is required because file events do not cross the Windows bind mount, but a
+      // 100ms interval kept each dev server at ~37% CPU while idle. 1s is still quick for HMR.
       usePolling: true,
-      interval: 100,
+      interval: 1000,
+      binaryInterval: 3000,
     },
     proxy: {
       '/api/ticketing/customer': {
@@ -54,6 +57,12 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
         rewrite: (path) => path.replace(/^\/api\/ticketing\/messaging/, '/api')
+      },
+      '/api/ticketing/notification': {
+        target: process.env.VITE_NOTIFICATION_SERVICE_URL || 'http://127.0.0.1:8003',
+        changeOrigin: true,
+        secure: false,
+        rewrite: (path) => path.replace(/^\/api\/ticketing\/notification/, '/api')
       },
       '/api/ticketing/analytics': {
         target: process.env.VITE_ANALYTICS_SERVICE_URL || 'http://127.0.0.1:8004',

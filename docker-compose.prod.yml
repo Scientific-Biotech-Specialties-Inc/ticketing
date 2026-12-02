@@ -48,6 +48,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${CUSTOMER_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       REVERB_APP_ID: ${REVERB_APP_ID:-local}
       REVERB_APP_KEY: ${REVERB_APP_KEY:-local}
       REVERB_APP_SECRET: ${REVERB_APP_SECRET:-local}
@@ -70,9 +72,10 @@ services:
     container_name: customer-service-prod
     restart: always
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${CUSTOMER_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -107,6 +110,8 @@ services:
         condition: service_started
       reverb:
         condition: service_started
+      employee-service:
+        condition: service_started
     networks:
       default:
       shared-capstone-network:
@@ -122,6 +127,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${CUSTOMER_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -146,6 +153,8 @@ services:
         condition: service_started
       reverb:
         condition: service_started
+      employee-service:
+        condition: service_started
     networks:
       - default
 
@@ -158,6 +167,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${TICKET_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -196,6 +207,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${TICKET_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -209,7 +222,6 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
-      PHP_CLI_SERVER_WORKERS: 4
       REVERB_APP_ID: ${REVERB_APP_ID:-local}
       REVERB_APP_KEY: ${REVERB_APP_KEY:-local}
       REVERB_APP_SECRET: ${REVERB_APP_SECRET:-local}
@@ -230,6 +242,8 @@ services:
         condition: service_started
       reverb:
         condition: service_started
+      employee-service:
+        condition: service_started
     networks:
       default:
       shared-capstone-network:
@@ -245,6 +259,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${TICKET_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -269,6 +285,8 @@ services:
         condition: service_started
       reverb:
         condition: service_started
+      employee-service:
+        condition: service_started
     networks:
       - default
 
@@ -281,6 +299,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${EMPLOYEE_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -299,7 +319,6 @@ services:
       REVERB_HOST: reverb
       REVERB_PORT: 6001
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
-      PHP_CLI_SERVER_WORKERS: 4
       MAIL_MAILER: smtp
       MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
       MAIL_PORT: ${MAIL_PORT:-587}
@@ -321,6 +340,54 @@ services:
         aliases:
           - employee-service
 
+  # Employee Service Scheduler (leave handover safety net, internal ticket auto close)
+  employee-scheduler:
+    build:
+      context: ./services/employee-service
+    container_name: employee-scheduler-prod
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${EMPLOYEE_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      BROADCAST_DRIVER: reverb
+      QUEUE_CONNECTION: redis
+      SESSION_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REVERB_APP_ID: ${REVERB_APP_ID:-local}
+      REVERB_APP_KEY: ${REVERB_APP_KEY:-local}
+      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-local}
+      REVERB_HOST: reverb
+      REVERB_PORT: 6001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
+    command: php artisan schedule:work
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      employee-service:
+        condition: service_started
+    networks:
+      - default
+
   # 10. Configuration Service (Port 8000)
   configuration-service:
     build:
@@ -328,9 +395,10 @@ services:
     container_name: configuration-service-prod
     restart: always
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${CONFIGURATION_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -360,34 +428,43 @@ services:
     container_name: notification-service-prod
     restart: always
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${NOTIFICATION_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
       DB_DATABASE: ${MYSQL_DATABASE}
       DB_USERNAME: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # Owns the notifications table and serves the bell API (staff SSO + customer Passport tokens).
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_started
     networks:
       default:
       shared-capstone-network:
         aliases:
           - notification-service
 
-  # 12. Analytics Service (Port 8000)
-  analytics-service:
+  # 11b. Notification Service Scheduler (notifications:purge, daily 03:00)
+  notification-scheduler:
     build:
-      context: ./services/analytics-service
-    container_name: analytics-service-prod
+      context: ./services/notification-service
+    container_name: notification-scheduler-prod
     restart: always
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${NOTIFICATION_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -397,6 +474,40 @@ services:
       CACHE_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
+    command: php artisan schedule:work
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      notification-service:
+        condition: service_started
+    networks:
+      - default
+
+  # 12. Analytics Service (Port 8000)
+  analytics-service:
+    build:
+      context: ./services/analytics-service
+    container_name: analytics-service-prod
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${ANALYTICS_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      # Same technical department override as ticket-service (spec 0050). Empty means the departments table.
+      TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
     depends_on:
       db:
         condition: service_healthy
@@ -407,6 +518,41 @@ services:
       shared-capstone-network:
         aliases:
           - analytics-service
+
+  # Spec 0050 AC-2: analytics-service's scheduler (the nightly tickets:calculate-forecasts at 02:00). Same
+  # image and env as analytics-service, no port. Deploy order: ticket-service and ticket-scheduler first
+  # (forecast schedule entry removed), then this container, so the job never runs in both places.
+  analytics-scheduler:
+    build:
+      context: ./services/analytics-service
+    container_name: analytics-scheduler-prod
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${ANALYTICS_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
+    command: php artisan schedule:work
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      analytics-service:
+        condition: service_started
+    networks:
+      - default
 
   # 13. ClamAV Antivirus Daemon (Port 3310)
   clamav:
@@ -428,9 +574,10 @@ services:
     volumes:
       - attachment_data_prod:/var/www/storage/app/public
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${ATTACHMENT_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -472,9 +619,10 @@ services:
     container_name: ai-service-prod
     restart: always
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${AI_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mysql
       DB_HOST: db
       DB_PORT: 3306
@@ -535,6 +683,8 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${MESSAGING_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       REVERB_APP_ID: ${MESSAGING_REVERB_APP_ID:-messaging-local}
       REVERB_APP_KEY: ${MESSAGING_REVERB_APP_KEY:-messaging-local-key}
       REVERB_APP_SECRET: ${MESSAGING_REVERB_APP_SECRET:-messaging-local-secret}
@@ -557,9 +707,10 @@ services:
     container_name: messaging-service-prod
     restart: always
     environment:
-      PHP_CLI_SERVER_WORKERS: 4
       APP_ENV: production
       APP_DEBUG: "false"
+      APP_KEY: ${MESSAGING_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
       DB_CONNECTION: mongodb
       MONGODB_URI: mongodb://${MONGO_ROOT_USERNAME:-root}:${MONGO_ROOT_PASSWORD:-secret}@mongodb:27017/messaging?authSource=admin
       MONGODB_DATABASE: messaging
@@ -581,6 +732,8 @@ services:
       REVERB_HOST: messaging-reverb
       REVERB_PORT: 6002
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
       MAIL_MAILER: smtp
       MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
       MAIL_PORT: ${MAIL_PORT:-587}

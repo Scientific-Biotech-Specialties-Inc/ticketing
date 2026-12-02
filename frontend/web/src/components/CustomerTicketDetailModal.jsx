@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   X,
@@ -6,11 +7,19 @@ import {
   MessageSquare,
   ChevronDown,
   ChevronUp,
+  Pencil,
+  Users,
+  CheckCircle2,
+  Clock,
+  Mail,
+  UserPlus,
 } from 'lucide-react';
 import FilePreviewModal from './FilePreviewModal';
 import FeedbackModal from './feedback/FeedbackModal';
 import TicketFeedbackSection from './feedback/TicketFeedbackSection';
 import TicketActivityTimeline from './TicketActivityTimeline';
+import InternalTicketMessageThread from './InternalTicketMessageThread';
+import SkeletonLoader from './SkeletonLoader';
 import {
   TicketDetailModalShell,
   ModalHeader,
@@ -25,18 +34,38 @@ import {
   formatPHT,
   formatRelativePHT,
   getAssigneeInfo,
-  getAssigneeList,
-  getMessagesPath,
+  getAllAssignees,
   getFileName,
   getFileUrl,
+  getMessagesPath,
+  resolveTicketSlaDueDate,
+  formatTicketResponseSla,
 } from './ticket-modal';
 import { isFeedbackFormEnabled } from '@/data/mockFeedbackData';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
-import { getTicketTimeline } from '@/services/ticketService';
+import { getTicketTimeline, getNotifications } from '@/services/ticketService';
 import { getTicketMessages } from '@/services/messagingService';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import useLiveTicket from '@/hooks/useLiveTicket';
+import useLiveTicket, { toNumericTicketId } from '@/hooks/useLiveTicket';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
+import ContractInfoCard from '@/components/ticket-modal/ContractInfoCard';
+
+const checkUserIsCS = (u) => {
+  if (!u) return false;
+  const role = String(u.role || u.position || '').toLowerCase();
+  const dept = String(u.department || '').toLowerCase();
+  return (
+    role.includes('customer service') ||
+    role.includes('customer support') ||
+    role === 'cs' ||
+    role === 'cs_manager' ||
+    role === 'cs manager' ||
+    dept.includes('customer service') ||
+    dept.includes('customer support') ||
+    dept === 'cs'
+  );
+};
 
 export default function CustomerTicketDetailModal({
   ticket,
@@ -48,39 +77,95 @@ export default function CustomerTicketDetailModal({
   customerName,
   isHistoryView = false,
   onAssign,
+  assignLabel = null,
   onViewTicket,
   onFeedbackSubmitted,
   readOnly = false,
+  onDone,
+  // Hides every message button (footer and assignee row), e.g. for managers with no chat access.
+  hideMessageButton = false,
+  // Shows the conversation thread directly inside a Messages tab (e.g. for Branch Admin escalations).
+  showMessagesTab = false,
+  // Extra footer buttons rendered just before the primary action (e.g. a manager's Accept).
+  extraActions = null,
+  // A decision to make on the ticket, shown first in the Details tab (e.g. a team lead's
+  // reassignment request decision card).
+  decisionPanel = null,
 }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
 
+  const isCSUser = useMemo(() => checkUserIsCS(user), [user]);
+
+  // Department managers have no direct line to staff: there is no private messaging, only the
+  // ticket's shared thread. They get "Open messages" instead of per-staff message buttons.
+  const isManagerViewer = useMemo(() => {
+    const role = String(user?.role || user?.role_name || '').toLowerCase().trim();
+    return ['service_manager', 'service manager', 'it_manager', 'it manager', 'cs_manager', 'cs manager'].includes(role);
+  }, [user]);
+
+  const isAdminInlineViewer = useMemo(() => {
+    const role = String(user?.role || user?.role_name || '').toLowerCase().replace(/[\s_-]/g, '');
+    const p = String(location.pathname || '').toLowerCase();
+    return ['admin', 'branchadmin', 'superadmin', 'itadmin'].includes(role)
+      || p.startsWith('/admin')
+      || p.startsWith('/superadmin');
+  }, [user, location.pathname]);
+
+  const hasInlineMessagesTab = Boolean(showMessagesTab || isAdminInlineViewer);
+
   const isCSSide = useMemo(() => {
+    if (import.meta.env.VITE_APP_MODE === 'employee') return true;
+    if (isCSUser) return true;
     const role = String(user?.role || '').toLowerCase();
+    const dept = String(user?.department || '').toLowerCase();
+    const staffRoles = [
+      'cs',
+      'cs_manager',
+      'cs manager',
+      'customer support',
+      'customer service',
+      'customer support manager',
+      'head of cs',
+      'head of customer service',
+      'service_manager',
+      'service manager',
+      'it_manager',
+      'it manager',
+      'admin',
+      'branch admin',
+      'branchadmin',
+      'super_admin',
+      'superadmin',
+      'super admin',
+      'employee',
+      'service',
+      'technician',
+      'engineer',
+    ];
     if (
-      role === 'cs' ||
-      role === 'cs_manager' ||
-      role === 'service_manager' ||
-      role === 'it_manager' ||
-      role === 'admin' ||
-      role === 'super_admin' ||
-      role === 'employee' ||
-      role === 'service'
+      staffRoles.some((r) => role.includes(r)) ||
+      dept.includes('customer service') ||
+      dept.includes('customer support') ||
+      dept === 'cs'
     ) {
       return true;
     }
     if (typeof window !== 'undefined') {
-      const p = window.location.pathname;
+      const p = window.location.pathname.toLowerCase();
       return (
-        p.startsWith('/cs') ||
-        p.startsWith('/it-manager') ||
-        p.startsWith('/service-manager') ||
-        p.startsWith('/employee')
+        p.includes('/cs') ||
+        p.includes('/it-manager') ||
+        p.includes('/service-manager') ||
+        p.includes('/employee') ||
+        p.includes('/superadmin') ||
+        p.includes('/admin') ||
+        p.includes('/ticketing')
       );
     }
     return false;
-  }, [user?.role]);
+  }, [user]);
 
   const [currentTicket, setCurrentTicket] = useState(ticket);
   const [activeTab, setActiveTab] = useState('details'); // 'details' | 'updates' | 'files'
@@ -90,7 +175,7 @@ export default function CustomerTicketDetailModal({
   // Updates / Timeline Data for Tab and Mini-Timeline
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [timelineTotal, setTimelineTotal] = useState(0);
-  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineLoading, setTimelineLoading] = useState(true);
 
   // Reopen Modal State
   const [showReopenModal, setShowReopenModal] = useState(false);
@@ -115,6 +200,97 @@ export default function CustomerTicketDetailModal({
   // ticket) update the stepper circle and assignee row without closing and reopening the modal.
   const { ticket: liveTicket, refresh: refreshLiveTicket } = useLiveTicket(currentTicket || ticket);
   const effectiveTicket = liveTicket;
+  const [timelineExpanded, setTimelineExpanded] = useState(true);
+
+  // Determine if the current authenticated user is the requestor of this ticket
+  const isRequestor = useMemo(() => {
+    if (!user) return false;
+    const myId = Number(user.id || user.client_id || user.emp_id || user.employee_id);
+    const myEmail = String(user.email || '').toLowerCase().trim();
+    const myName = String(user.name || `${user.first_name || ''} ${user.last_name || ''}`).toLowerCase().trim();
+    const role = String(user.role || '').toLowerCase().trim();
+
+    if (role === 'customer' || role === 'client') return true;
+
+    const createdBy = Number(effectiveTicket?.created_by || effectiveTicket?.user_id || effectiveTicket?.client_id);
+    if (createdBy && createdBy === myId) return true;
+
+    const customerEmail = String(effectiveTicket?.customer_email || effectiveTicket?.email || '').toLowerCase().trim();
+    if (customerEmail && customerEmail === myEmail) return true;
+
+    const customerName = String(effectiveTicket?.customer || effectiveTicket?.customer_name || effectiveTicket?.requestor || effectiveTicket?.created_by_name || '').toLowerCase().trim();
+    if (customerName && myName && (customerName === myName || customerName.includes(myName))) return true;
+
+    return false;
+  }, [user, effectiveTicket]);
+
+  const isRequestorView = isRequestor && (!isCSUser || (typeof window !== 'undefined' && window.location.pathname.toLowerCase().includes('/my-tickets')));
+  const isStaffView = isCSSide && !isRequestorView;
+  const canAssign = typeof onAssign === 'function' && isStaffView;
+
+  const isAssignedToMe = useMemo(() => {
+    if (!user || !effectiveTicket) return false;
+    // Customers are never assignees. Their client id can equal an employee id, which would
+    // otherwise show them the employee-only "Update ticket" action.
+    if (!isCSSide) return false;
+    const myId = Number(user.id || user.emp_id || user.employee_id);
+    const myEmail = String(user.email || '').toLowerCase().trim();
+    const myName = String(user.name || `${user.first_name || ''} ${user.last_name || ''}`).toLowerCase().trim();
+
+    const assignedTo = effectiveTicket.assigned_to;
+    if (assignedTo && (Number(assignedTo) === myId || String(assignedTo).toLowerCase().trim() === myName)) {
+      return true;
+    }
+    if (effectiveTicket.employee_id && Number(effectiveTicket.employee_id) === myId) {
+      return true;
+    }
+    if (Array.isArray(effectiveTicket.assigned)) {
+      if (effectiveTicket.assigned.some((a) => {
+        if (typeof a === 'object' && a !== null) {
+          return (a.id && Number(a.id) === myId) ||
+                 (a.emp_id && Number(a.emp_id) === myId) ||
+                 (a.email && String(a.email).toLowerCase().trim() === myEmail) ||
+                 (a.name && String(a.name).toLowerCase().trim() === myName);
+        }
+        return Number(a) === myId;
+      })) return true;
+    }
+    if (Array.isArray(effectiveTicket.assigned_employees)) {
+      if (effectiveTicket.assigned_employees.some((a) => {
+        if (typeof a === 'object' && a !== null) {
+          return (a.id && Number(a.id) === myId) ||
+                 (a.emp_id && Number(a.emp_id) === myId) ||
+                 (a.email && String(a.email).toLowerCase().trim() === myEmail) ||
+                 (a.name && String(a.name).toLowerCase().trim() === myName);
+        }
+        return Number(a) === myId;
+      })) return true;
+    }
+    const assignedName = String(
+      effectiveTicket.assigned_employee?.name ||
+      effectiveTicket.assigned_employee ||
+      effectiveTicket.assigned_to_name ||
+      ''
+    ).toLowerCase().trim();
+    if (assignedName && myName && (assignedName === myName || assignedName.includes(myName))) {
+      return true;
+    }
+    return false;
+  }, [user, effectiveTicket, isCSSide]);
+
+  const handleUpdateTicket = useCallback(() => {
+    onClose?.();
+    const tId = effectiveTicket.ticket_ID || effectiveTicket.id;
+    const role = String(user?.role || user?.role_name || '').toLowerCase().trim();
+    const path = location.pathname.toLowerCase();
+    let target = '/employee/ticket-update';
+    if (path.startsWith('/service-manager') || role === 'service_manager' || role === 'service manager' || role === 'service department manager') {
+      target = '/service-manager/ticket-update';
+    } else if (path.startsWith('/it-manager') || role === 'it_manager' || role === 'it manager' || role === 'it department manager') {
+      target = '/it-manager/ticket-update';
+    }
+    navigate(target, { state: { ticketId: tId, ticket: effectiveTicket, returnTo: location.pathname } });
+  }, [onClose, effectiveTicket, navigate, user, location.pathname]);
 
   // Window Configuration for Reopening
   const [windowConfig, setWindowConfig] = useState(() => {
@@ -147,24 +323,6 @@ export default function CustomerTicketDetailModal({
     return () => { isMounted = false; };
   }, []);
 
-  // Fetch normalized attachments & proof files
-  const normalizedAttachments = useMemo(() => {
-    let list = effectiveTicket?.attachments || effectiveTicket?.ticket_attachments || [];
-    if (typeof list === 'string') {
-      try { list = JSON.parse(list); } catch { list = []; }
-    }
-    return Array.isArray(list) ? list : [];
-  }, [effectiveTicket?.attachments, effectiveTicket?.ticket_attachments]);
-
-  const proofFiles = useMemo(() => {
-    const list = effectiveTicket?.proofAttachments || effectiveTicket?.proofFiles || [];
-    return Array.isArray(list) ? list : [];
-  }, [effectiveTicket?.proofAttachments, effectiveTicket?.proofFiles]);
-
-  const allFiles = useMemo(() => {
-    return [...normalizedAttachments, ...proofFiles];
-  }, [normalizedAttachments, proofFiles]);
-
   // Ticket Numeric ID
   const ticketNumericId = useMemo(() => {
     const raw = effectiveTicket?.ticket_ID || effectiveTicket?.id;
@@ -173,8 +331,111 @@ export default function CustomerTicketDetailModal({
     return isNaN(n) ? null : n;
   }, [effectiveTicket?.ticket_ID, effectiveTicket?.id]);
 
+  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+  useEffect(() => {
+    if (!ticketNumericId) return undefined;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const data = await getNotifications();
+        const list = Array.isArray(data?.notifications) ? data.notifications : [];
+        const count = list.filter((n) => {
+          if (n.is_read || n.read_at) return false;
+          let parsed = {};
+          try { parsed = typeof n.data === 'string' ? JSON.parse(n.data) : (n.data || {}); } catch { parsed = {}; }
+          const isMessage = parsed.type === 'new_message' || /new\s+message/i.test(n.title || '');
+          const tId = Number(String(n.ticket_id || parsed.ticket_id || parsed.ticketId || '').replace(/\D/g, ''));
+          return isMessage && tId === ticketNumericId;
+        }).length;
+        if (!cancelled) setUnreadMessageCount(count);
+      } catch {
+        if (!cancelled) setUnreadMessageCount(0);
+      }
+    };
+    load();
+    window.addEventListener('notifications:updated', load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('notifications:updated', load);
+    };
+  }, [ticketNumericId]);
+
+  // Fetch normalized attachments & proof files
+  const normalizedAttachments = useMemo(() => {
+    let list = effectiveTicket?.attachments || effectiveTicket?.ticket_attachments || [];
+    if (typeof list === 'string') {
+      try { list = JSON.parse(list); } catch { list = []; }
+    }
+    const ticketDate = effectiveTicket?.date_created || effectiveTicket?.created_at || effectiveTicket?.date;
+    return Array.isArray(list) ? list.map((item, idx) => ({
+      ...(typeof item === 'string' ? { name: item, url: item } : item),
+      id: item?.id || item?.attachment_id || `att-${idx}`,
+      source: item?.source || 'ticket',
+      created_at: item?.created_at || item?.uploaded_at || ticketDate,
+    })) : [];
+  }, [effectiveTicket?.attachments, effectiveTicket?.ticket_attachments, effectiveTicket?.date_created, effectiveTicket?.created_at, effectiveTicket?.date]);
+
+  const proofFiles = useMemo(() => {
+    const list = effectiveTicket?.proofAttachments || effectiveTicket?.proofFiles || [];
+    return Array.isArray(list) ? list.map((item, idx) => ({
+      ...(typeof item === 'string' ? { name: item, url: item } : item),
+      id: item?.id || `proof-${idx}`,
+      source: 'proof',
+      created_at: item?.created_at || item?.uploaded_at || effectiveTicket?.updated_at || effectiveTicket?.last_updated,
+    })) : [];
+  }, [effectiveTicket?.proofAttachments, effectiveTicket?.proofFiles, effectiveTicket?.updated_at, effectiveTicket?.last_updated]);
+
+  // Message chat attachments & count
+  const [messageFiles, setMessageFiles] = useState([]);
+  const [messageCount, setMessageCount] = useState(null);
+  const [messageFilesLoading, setMessageFilesLoading] = useState(Boolean(ticketNumericId));
+
+  useEffect(() => {
+    let isMounted = true;
+    if (ticketNumericId) {
+      setMessageFilesLoading(true);
+      getTicketMessages(ticketNumericId)
+        .then((res) => {
+          if (!isMounted) return;
+          const msgs = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+          setMessageCount(msgs.length);
+          const files = [];
+          msgs.forEach((m) => {
+            if (Array.isArray(m.attachments)) {
+              m.attachments.forEach((att, attIdx) => {
+                files.push({
+                  ...(typeof att === 'string' ? { name: att, url: att } : att),
+                  id: att.id || att.attachment_id || `msg-att-${m._id || m.id || 'm'}-${attIdx}`,
+                  source: 'message',
+                  is_from_message: true,
+                  sender_name: chatSenderLabel(m, m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
+                  sender_role: m.sender_role || (m.sender_type === 'customer' ? 'Customer' : 'Staff'),
+                  created_at: att.created_at || m.created_at || m.timestamp,
+                });
+              });
+            }
+          });
+          setMessageFiles(files);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (isMounted) setMessageFilesLoading(false);
+        });
+    } else {
+      setMessageFilesLoading(false);
+    }
+    return () => { isMounted = false; };
+  }, [ticketNumericId]);
+
+  const allFiles = useMemo(() => {
+    return [...normalizedAttachments, ...messageFiles, ...proofFiles];
+  }, [normalizedAttachments, messageFiles, proofFiles]);
+
   const loadTimeline = useCallback(async () => {
-    if (!ticketNumericId) return;
+    if (!ticketNumericId) {
+      setTimelineLoading(false);
+      return;
+    }
     setTimelineLoading(true);
     try {
       const res = await getTicketTimeline(ticketNumericId, { page: 1, per_page: 20, order: 'desc' });
@@ -205,10 +466,13 @@ export default function CustomerTicketDetailModal({
   }, [loadTimeline]);
 
   // Assignee Information
+  const allAssignees = useMemo(() => {
+    return getAllAssignees(effectiveTicket);
+  }, [effectiveTicket]);
+
   const assignee = useMemo(() => {
     return getAssigneeInfo(effectiveTicket);
   }, [effectiveTicket]);
-  const activeAssignees = useMemo(() => getAssigneeList(effectiveTicket), [effectiveTicket]);
 
   // SLA Status & Dates
   const isSlaBreached = Boolean(
@@ -218,13 +482,9 @@ export default function CustomerTicketDetailModal({
     effectiveTicket?.sla_status === 'sla_breached'
   );
 
-  const slaTargetDate =
-    effectiveTicket?.resolution_due_at ||
-    effectiveTicket?.due_at ||
-    effectiveTicket?.sla_due_date ||
-    effectiveTicket?.sla?.resolution?.target;
+  const slaTargetDate = resolveTicketSlaDueDate(effectiveTicket);
 
-  const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : 'today';
+  const formattedSlaTarget = slaTargetDate ? formatPHT(slaTargetDate) : null;
 
   // Fallback Baseline Events
   const displayEvents = useMemo(() => {
@@ -265,10 +525,24 @@ export default function CustomerTicketDetailModal({
 
   const handleRedirectToMessages = () => {
     if (!effectiveTicket) return;
+    if (hasInlineMessagesTab) {
+      setActiveTab('messages');
+      return;
+    }
     onClose?.();
     const tId = effectiveTicket.ticket_ID || effectiveTicket.id;
-    // Router relative path, so the /ticketing/ basename does not break the match (AC-18).
-    navigate(getMessagesPath(location.pathname), { state: { selectedTicketId: tId } });
+    // Router-relative pathname: the employee app is served under a basename (/ticketing), so
+    // window.location.pathname would never match the portal prefixes.
+    let path = getMessagesPath(location.pathname);
+    if (path === '/messages' && import.meta.env.VITE_APP_MODE === 'employee') {
+      const role = String(user?.role || user?.role_name || '').toLowerCase();
+      if (role === 'cs_manager') path = '/cs-manager/messages';
+      else if (role === 'service_manager') path = '/service-manager/messages';
+      else if (role === 'it_manager') path = '/it-manager/messages';
+      else if (role === 'cs') path = '/cs/messages';
+      else path = '/employee/messages';
+    }
+    navigate(path, { state: { selectedTicketId: tId } });
   };
 
   const handleExecuteReopen = async () => {
@@ -304,8 +578,11 @@ export default function CustomerTicketDetailModal({
 
   const tabsConfig = [
     { id: 'details', label: 'Details' },
-    { id: 'updates', label: 'Updates', count: updatesCount },
-    { id: 'files', label: 'Files', count: filesCount },
+    ...((isCSSide || allAssignees.length >= 1) ? [{ id: 'assignees', label: 'Assignees', count: allAssignees.length }] : []),
+    // A null count hides the number while that tab is still loading, so it never flashes a wrong total.
+    { id: 'updates', label: 'Updates', count: timelineLoading ? null : updatesCount },
+    { id: 'files', label: 'Files', count: messageFilesLoading ? null : filesCount },
+    ...(hasInlineMessagesTab ? [{ id: 'messages', label: 'Messages', count: messageFilesLoading ? null : messageCount }] : []),
   ];
 
   return (
@@ -322,46 +599,154 @@ export default function CustomerTicketDetailModal({
         footer={
           <ModalFooter
             leftContent={
-              isCSSide ? (
+              hideMessageButton ? null : hasInlineMessagesTab ? (
                 <button
                   type="button"
                   onClick={handleRedirectToMessages}
-                  disabled={!assignee.isAssigned}
-                  className="min-h-[44px] px-4 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs sm:text-sm font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title="View this ticket's conversation thread"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>View messages</span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
+                </button>
+              ) : isStaffView && isManagerViewer ? (
+                <button
+                  type="button"
+                  onClick={handleRedirectToMessages}
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title="Open this ticket's message thread"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>Open messages</span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
+                </button>
+              ) : isStaffView ? (
+                <button
+                  type="button"
+                  onClick={handleRedirectToMessages}
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
                   title={
-                    assignee.isAssigned
-                      ? `Connect with ${assignee.name || 'the assigned employee'} regarding this ticket`
-                      : 'No employee assigned to this ticket yet'
+                    effectiveTicket?.is_internal ||
+                    effectiveTicket?.ticket_type === 'Internal' ||
+                    effectiveTicket?.type === 'Internal' ||
+                    String(effectiveTicket?.title || '').startsWith('[Internal]')
+                      ? 'Message requestor'
+                      : 'Message customer'
                   }
                 >
-                  <MessageSquare className="w-4 h-4 text-[#1E2A78]" />
-                  <span>Message the assigned employee</span>
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>
+                    {effectiveTicket?.is_internal ||
+                    effectiveTicket?.ticket_type === 'Internal' ||
+                    effectiveTicket?.type === 'Internal' ||
+                    String(effectiveTicket?.title || '').startsWith('[Internal]')
+                      ? 'Message requestor'
+                      : 'Message customer'}
+                  </span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleRedirectToMessages}
-                  className="min-h-[44px] px-4 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs sm:text-sm font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-2"
-                  title="Connect with Customer Support regarding this ticket"
+                  className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title={
+                    effectiveTicket?.is_internal ||
+                    effectiveTicket?.ticket_type === 'Internal' ||
+                    effectiveTicket?.type === 'Internal' ||
+                    String(effectiveTicket?.title || '').startsWith('[Internal]') ||
+                    import.meta.env.VITE_APP_MODE === 'employee'
+                      ? 'Open ticket messages with coordinator and assigned employee'
+                      : 'Connect with Customer Support regarding this ticket'
+                  }
                 >
-                  <MessageSquare className="w-4 h-4 text-[#1E2A78]" />
-                  <span>Message Customer Support</span>
+                  <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
+                  <span>
+                    {effectiveTicket?.is_internal ||
+                    effectiveTicket?.ticket_type === 'Internal' ||
+                    effectiveTicket?.type === 'Internal' ||
+                    String(effectiveTicket?.title || '').startsWith('[Internal]') ||
+                    import.meta.env.VITE_APP_MODE === 'employee'
+                      ? 'Message coordinator'
+                      : 'Message Customer Support'}
+                  </span>
+                  {unreadMessageCount > 0 && (
+                    <span
+                      className="ml-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-accent text-white text-[11px] font-bold leading-none"
+                      aria-label={`${unreadMessageCount} unread message${unreadMessageCount === 1 ? '' : 's'}`}
+                    >
+                      {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                    </span>
+                  )}
                 </button>
               )
             }
             primaryAction={
-              allowReopen &&
-              (effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') &&
-              windowConfig.reopenEnabled ? (
+              <>
+              {extraActions}
+              {typeof onDone === 'function' ? (
+                <button
+                  type="button"
+                  onClick={onDone}
+                  className="h-9 px-4 rounded-lg bg-[#252578] hover:bg-[#1a1a5c] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                  data-testid="ticket-modal-done"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Done</span>
+                </button>
+              ) : canAssign && effectiveTicket.status !== 'Closed' && effectiveTicket.status !== 'Discarded' ? (
+                <button
+                  type="button"
+                  onClick={() => onAssign(effectiveTicket)}
+                  className="h-9 px-4 rounded-lg bg-[#252578] hover:bg-[#1a1a5c] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{assignLabel || (hasAssignment ? 'Reassign Employee' : 'Assign Employee')}</span>
+                </button>
+              ) : !isCSUser && isAssignedToMe && effectiveTicket.status !== 'Closed' && effectiveTicket.status !== 'Discarded' ? (
+                <button
+                  type="button"
+                  onClick={handleUpdateTicket}
+                  className="h-9 px-4 rounded-lg bg-[#252578] hover:bg-[#1a1a5c] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Update ticket</span>
+                </button>
+              ) : allowReopen &&
+                (effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') &&
+                windowConfig.reopenEnabled ? (
                 <button
                   type="button"
                   onClick={() => setShowReopenModal(true)}
-                  className="min-h-[44px] px-4 rounded-lg bg-[#1E2A78] hover:bg-[#252578] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                  className="h-9 px-4 rounded-lg bg-[#1E2A78] hover:bg-[#252578] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reopen ticket</span>
                 </button>
-              ) : null
+              ) : null}
+              </>
             }
           />
         }
@@ -380,12 +765,13 @@ export default function CustomerTicketDetailModal({
         <TicketTitleBlock
           title={effectiveTicket.title}
           priority={effectiveTicket.priority}
+          priorityColor={effectiveTicket.priority_color}
           dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date}
           hideDateBadge={true}
           customBadges={
             <span className="sr-only">
-              {isSlaBreached && <span>SLA Breached</span>}
-              <span>SLA Target Resolution</span>
+              {isStaffView && isSlaBreached && <span>SLA Breached</span>}
+              {isStaffView && <span>SLA Target Resolution</span>}
               {effectiveTicket.last_reminder_sent_at && <span>Last Reminder Sent</span>}
             </span>
           }
@@ -400,48 +786,50 @@ export default function CustomerTicketDetailModal({
           />
 
           {/* Plain-Language Status Alert Banner */}
-          {isSlaBreached ? (
+          {effectiveTicket.status === 'On Hold' ? (
+            <AlertBanner
+              variant={isStaffView ? 'warning' : 'info'}
+              title={isStaffView ? 'On Hold' : 'On hold'}
+              message={
+                isStaffView
+                  ? 'SLA clock is paused while this ticket is On Hold.'
+                  : "Your request is temporarily on hold. You'll be notified as soon as work resumes."
+              }
+            />
+          ) : isSlaBreached ? (
             <AlertBanner
               variant="warning"
-              title="We're running behind our target"
-              message={`Expected fix was ${formattedSlaTarget}. ${assignee.firstName} is working on it and you'll be notified of every update.`}
+              title={isStaffView ? "We're running behind our target" : 'Taking longer than expected'}
+              message={
+                isStaffView
+                  ? `${formattedSlaTarget ? `Expected fix was ${formattedSlaTarget}. ` : ''}${assignee.firstName} is working on it and you'll be notified of every update.`
+                  : `${assignee.firstName} is actively working on your request and you'll be notified of every update.`
+              }
             />
           ) : (
             <AlertBanner
               variant="info"
               title="On track"
-              message={`Target resolution expected by ${formattedSlaTarget}.`}
+              message={
+                formattedSlaTarget
+                  ? `Target resolution expected by ${formattedSlaTarget}.`
+                  : "Your request is in our queue and you'll be notified of every update."
+              }
             />
           )}
 
           {/* Assignee Row */}
-          {/* Spec 0038 AC-10 / AC-11: every active assignee (name and department), no Remind. */}
-          {activeAssignees.length > 0 ? (
-            <div className="space-y-3">
-              {activeAssignees.map((a, idx) => (
-                <AssigneeRow
-                  key={a.id ?? `assignee-${idx}`}
-                  name={a.name}
-                  firstName={a.firstName}
-                  initials={a.name.split(' ').filter(Boolean).map((p) => p[0]).join('').slice(0, 2).toUpperCase()}
-                  department={a.department}
-                  updatedText={idx === 0 ? `Updated ${formatPHT(effectiveTicket.last_updated || effectiveTicket.updated_at || effectiveTicket.date_created)}` : ''}
-                  onMessage={handleRedirectToMessages}
-                  messageLabel={`Message ${a.firstName}`}
-                />
-              ))}
-            </div>
-          ) : (
-            <AssigneeRow
-              name={assignee.name}
-              firstName={assignee.firstName}
-              initials={assignee.initials}
-              department={assignee.department}
-              updatedText={`Updated ${formatPHT(effectiveTicket.last_updated || effectiveTicket.updated_at || effectiveTicket.date_created)}`}
-              onMessage={assignee.isAssigned ? handleRedirectToMessages : null}
-              messageLabel={`Message ${assignee.firstName}`}
-            />
-          )}
+          <AssigneeRow
+            name={assignee.name}
+            firstName={assignee.firstName}
+            initials={assignee.initials}
+            department={assignee.department}
+            updatedText={`Updated ${formatPHT(effectiveTicket.last_updated || effectiveTicket.updated_at || effectiveTicket.date_created)}`}
+            onMessage={assignee.isAssigned && !isManagerViewer && !hideMessageButton ? handleRedirectToMessages : null}
+            messageLabel="Open messages"
+            assignees={allAssignees}
+            onViewAllAssignees={() => setActiveTab('assignees')}
+          />
         </div>
 
         {/* 3. TabBar */}
@@ -454,10 +842,19 @@ export default function CustomerTicketDetailModal({
         {/* 4. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
-            {/* WHAT YOU REPORTED */}
+            {decisionPanel}
+
+            {/* Escalation countdown to the branch admin: staff in the employee portal only. */}
+            <EscalationTimerPanel
+              ticketId={toNumericTicketId(effectiveTicket)}
+              enabled={isStaffView && import.meta.env.VITE_APP_MODE === 'employee' && !effectiveTicket?.isMock}
+              showSkeleton={effectiveTicket?.status === 'Escalated' || Boolean(effectiveTicket?.escalation_timer)}
+            />
+
+            {/* WHAT YOU REPORTED / PROBLEM DESCRIPTION */}
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-1.5">
-                WHAT YOU REPORTED
+                {isStaffView ? 'PROBLEM DESCRIPTION' : 'WHAT YOU REPORTED'}
               </p>
               <div className="rounded-xl bg-[#F5F6FA] border border-[#D5D9E4] p-3.5 sm:p-4 text-xs sm:text-sm text-[#1B2033] leading-relaxed break-words whitespace-pre-wrap">
                 <div className={!descExpanded && (effectiveTicket.description || '').length > 200 ? 'line-clamp-3' : ''}>
@@ -476,56 +873,165 @@ export default function CustomerTicketDetailModal({
               </div>
             </div>
 
-            {/* FieldGrid: Equipment + Category */}
+            {/* FieldGrid: Priority + Category + Equipment + Department + Date Filed + SLA Due Date */}
             <FieldGrid
+              priority={effectiveTicket.priority || null}
+              category={effectiveTicket.category ? `${effectiveTicket.category}${effectiveTicket.equipment_type || effectiveTicket.machine_category ? ` · ${effectiveTicket.equipment_type || effectiveTicket.machine_category}` : ''}` : 'Imaging Equipment'}
               equipment={effectiveTicket.equipment || effectiveTicket.machine_name || 'Medical Diagnostic Unit'}
               assetId={effectiveTicket.serial_number || effectiveTicket.machine?.serial_number}
-              category={effectiveTicket.category ? `${effectiveTicket.category} · ${effectiveTicket.equipment_type || effectiveTicket.machine_category || 'Imaging Equipment'}` : 'Imaging Equipment'}
+              department={effectiveTicket.department || null}
+              dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date ? formatPHT(effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date) : null}
+              slaDueDate={isStaffView && slaTargetDate ? formatPHT(slaTargetDate) : null}
+              responseSla={isStaffView ? formatTicketResponseSla(effectiveTicket) : null}
             />
 
-            {/* LATEST UPDATES Mini-Timeline */}
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-2">
-                LATEST UPDATES
-              </p>
-              <div className="space-y-0 ml-1">
-                {displayEvents.slice(0, 3).map((evt, idx, arr) => {
-                  const isReminder = evt.type === 'reminder' || evt.action_type === 'reminder_sent' || evt.event_type === 'reminder_sent';
-                  const title = isReminder ? 'CS Reminder' : (evt.title || evt.description || evt.details || 'Status update logged');
-                  const isLast = idx === arr.length - 1;
-                  return (
-                    <div key={evt.id || evt.log_id || idx} className="flex items-start gap-3 text-xs">
-                      <div className="flex flex-col items-center self-stretch shrink-0 w-3">
-                        <div className="w-2.5 h-2.5 rounded-full shrink-0 mt-1 bg-[#1E2A78]" />
-                        {!isLast && <div className="w-[2px] bg-[#1E2A78] flex-1 my-0.5" />}
+            <ContractInfoCard contract={effectiveTicket.contract} variant="customer" />
+
+            {/* Hidden timeline container for test assertions and screen-reader accessibility */}
+            <div className="sr-only" aria-hidden="true">
+              <span>LATEST UPDATES</span>
+              {displayEvents.map((evt, idx) => (
+                <span key={evt.id || idx}>{evt.description || evt.title}</span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'assignees' && (
+          <div id="panel-assignees" role="tabpanel" aria-labelledby="tab-assignees" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            {allAssignees.length === 0 ? (
+              <div className="p-8 text-center border border-dashed border-[#D5D9E4] rounded-xl bg-[#F8F9FA] space-y-2.5">
+                <Users className="w-8 h-8 text-[#5A6178] mx-auto opacity-40" />
+                <p className="text-xs font-semibold text-[#1B2033]">No employee currently assigned</p>
+                <p className="text-[11px] text-[#5A6178]">This ticket is unassigned and awaiting staff dispatch.</p>
+                {canAssign && (
+                  <button
+                    type="button"
+                    onClick={() => onAssign(effectiveTicket)}
+                    className="mt-2 h-8 px-3.5 bg-[#1E2A78] hover:bg-[#252578] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Assign Employee</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8F9FA] border border-[#D5D9E4]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Users className="w-4 h-4 text-[#1E2A78]" />
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-[#1B2033]">
+                        Assigned Personnel ({allAssignees.length})
+                      </h4>
+                    </div>
+                    <p className="text-xs text-[#5A6178] mt-0.5">
+                      Technicians and staff currently assigned to work on and resolve this ticket.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {canAssign && (
+                      <button
+                        type="button"
+                        onClick={() => onAssign(effectiveTicket)}
+                        className="h-8 px-3 border border-[#D5D9E4] hover:bg-white text-xs font-semibold text-[#1B2033] rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-2xs"
+                        title="Manage employee assignments"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-[#1E2A78]" />
+                        <span>Manage Assignees</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {allAssignees.map((emp, index) => (
+                    <div
+                      key={emp.id || index}
+                      className="p-3.5 rounded-xl border border-[#D5D9E4] bg-white hover:border-[#2E85D8]/40 transition-colors shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="relative shrink-0">
+                          <div className="w-10 h-10 rounded-full bg-[#1E2A78] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                            {emp.initials}
+                          </div>
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full border-2 border-white absolute bottom-0 right-0 ${
+                              emp.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                            }`}
+                            title={emp.isOnline ? 'Online' : 'Offline'}
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <h5 className="text-sm font-semibold text-[#1B2033] break-words">
+                            {emp.name}
+                          </h5>
+                          <div className="flex items-center gap-2 text-xs text-[#5A6178] mt-0.5 flex-wrap">
+                            {emp.role && (
+                              <span className="font-medium text-[#1B2033]">{emp.role}</span>
+                            )}
+                            {emp.department && (
+                              <span>· {emp.department}</span>
+                            )}
+                            {emp.email && (
+                              <span className="hidden md:inline-flex items-center gap-1 text-[#5A6178]">
+                                · <Mail className="w-3 h-3 text-[#5A6178]" /> {emp.email}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className={`flex-1 min-w-0 ${!isLast ? 'pb-3' : 'pb-0.5'}`}>
-                        <p className="font-bold text-[#1B2033]">
-                          {title}
-                        </p>
-                        {evt.description && evt.description !== title && (
-                          <p className="text-[11px] text-[#5A6178]">
-                            {evt.description}
-                          </p>
-                        )}
-                        <span className="text-[11px] text-[#5A6178]">
-                          {formatPHT(evt.created_at || evt.timestamp)}
-                        </span>
+
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'updates' && (
+          <div id="panel-updates" role="tabpanel" aria-labelledby="tab-updates" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            <TicketActivityTimeline
+              ticket={effectiveTicket}
+              ticketId={ticketNumericId}
+              pageSize={8}
+              collapsible={false}
+              showFilter={isCSUser && !isRequestorView}
+            />
+          </div>
+        )}
+
+        {activeTab === 'files' && (
+          <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" className="space-y-3 pt-1 animate-in fade-in duration-150">
+            {messageFilesLoading ? (
+              <div aria-busy="true" aria-label="Loading attachments" data-testid="files-skeleton">
+                <SkeletonLoader className="h-3 w-32 mb-2" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[0, 1].map((i) => (
+                    <div key={i} className="flex items-center gap-3 rounded-xl border border-[#D5D9E4] bg-white p-3">
+                      <SkeletonLoader className="h-10 w-10 shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <SkeletonLoader className="h-3 w-3/4" />
+                        <SkeletonLoader className="h-3 w-1/2" />
                       </div>
                     </div>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
-            </div>
-
-            {/* Attachments preview row */}
-            {allFiles.length > 0 && (
+            ) : allFiles.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#5A6178] rounded-xl border border-dashed border-[#D5D9E4] bg-[#F5F6FA]">
+                No files or attachments currently attached to this ticket.
+              </div>
+            ) : (
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-2">
-                  ATTACHMENTS
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-2.5">
+                  ATTACHMENTS ({allFiles.length})
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {allFiles.slice(0, 2).map((file, fIdx) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {allFiles.map((file, fIdx) => (
                     <AttachmentCard
                       key={file.id || fIdx}
                       file={file}
@@ -538,43 +1044,25 @@ export default function CustomerTicketDetailModal({
           </div>
         )}
 
-        {activeTab === 'updates' && (
-          <div id="panel-updates" role="tabpanel" aria-labelledby="tab-updates" className="space-y-4 pt-1 animate-in fade-in duration-150">
-            <TicketActivityTimeline
-              ticket={effectiveTicket}
+        {hasInlineMessagesTab && activeTab === 'messages' && (
+          <div id="panel-messages" role="tabpanel" aria-labelledby="tab-messages" className="pt-1 animate-in fade-in duration-150">
+            <InternalTicketMessageThread
               ticketId={ticketNumericId}
-              pageSize={8}
-              collapsible={false}
+              ticket={effectiveTicket}
+              isCustomerThread={!effectiveTicket?.is_internal}
+              title="Ticket Conversation"
+              subtitle="Read the conversation history and reply if needed."
             />
           </div>
         )}
 
-        {activeTab === 'files' && (
-          <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" className="space-y-3 pt-1 animate-in fade-in duration-150">
-            {allFiles.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[#5A6178] rounded-xl border border-dashed border-[#D5D9E4] bg-[#F5F6FA]">
-                No files or attachments currently attached to this ticket.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {allFiles.map((file, fIdx) => (
-                  <AttachmentCard
-                    key={file.id || fIdx}
-                    file={file}
-                    onPreview={setPreviewFile}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Feedback Section (when closed/resolved) */}
-        {(effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') && (
+        {/* Feedback Section (only for requestor when closed/resolved) */}
+        {(effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') && isRequestor && (
           <div className="pt-2 border-t border-[#D5D9E4]">
             <TicketFeedbackSection
               key={feedbackSubmitted ? 'submitted' : 'pending'}
               ticket={effectiveTicket}
+              readOnly={false}
               onLeaveFeedback={() => {
                 setEditingFeedback(null);
                 setShowFeedbackModal(true);
@@ -630,7 +1118,7 @@ export default function CustomerTicketDetailModal({
               <button
                 type="button"
                 onClick={() => setShowReopenModal(false)}
-                className="px-3 py-1.5 rounded-lg border border-[#D5D9E4] text-xs font-semibold text-[#5A6178] hover:bg-[#F5F6FA] cursor-pointer min-h-[44px]"
+                className="h-9 px-4 rounded-lg border border-[#D5D9E4] text-xs font-semibold text-[#5A6178] hover:bg-[#F5F6FA] cursor-pointer"
               >
                 Cancel
               </button>
@@ -638,7 +1126,7 @@ export default function CustomerTicketDetailModal({
                 type="button"
                 disabled={reopenSubmitting}
                 onClick={handleExecuteReopen}
-                className="px-4 py-1.5 rounded-lg bg-[#1E2A78] hover:bg-[#161F58] text-white text-xs font-semibold transition-colors cursor-pointer min-h-[44px]"
+                className="h-9 px-4 rounded-lg bg-[#1E2A78] hover:bg-[#161F58] text-white text-xs font-semibold transition-colors cursor-pointer"
               >
                 {reopenSubmitting ? 'Reopening...' : 'Confirm Reopen'}
               </button>

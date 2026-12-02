@@ -2,7 +2,7 @@
 
 namespace App\Services;
 
-use App\Support\TicketStatusBuckets;
+use Ticketing\Reporting\TicketStatusBuckets;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -37,8 +37,8 @@ class SuperAdminDashboardService
         array $filters = [],
         string $sortBy = 'total_tickets',
         string $sortDir = 'desc',
-        int $activityLimit = 15,
-        bool $forceRefresh = false
+        bool $forceRefresh = false,
+        ?string $branchFilter = null
     ): array {
         // Validate sort parameters
         $sortBy = strtolower(trim($sortBy));
@@ -51,10 +51,11 @@ class SuperAdminDashboardService
         $sortDir = strtolower(trim($sortDir));
         $sortDir = in_array($sortDir, ['asc', 'desc'], true) ? $sortDir : 'desc';
 
-        $activityLimit = min(50, max(1, $activityLimit));
-
         // Resolve date boundaries
         [$dateFrom, $dateTo, $presetName] = $this->resolveDateRange($filters);
+
+        // Null means the whole organization; otherwise the one branches row every KPI is scoped to.
+        $branch = $this->resolveBranchFilter($branchFilter);
 
         // Redis cache key (60 second TTL)
         $cacheKey = 'system_dashboard_' . md5(json_encode([
@@ -63,7 +64,7 @@ class SuperAdminDashboardService
             'preset' => $presetName,
             'sort_by' => $sortBy,
             'sort_dir' => $sortDir,
-            'activity_limit' => $activityLimit,
+            'branch' => $branch ? (int) $branch->id : 'all',
         ]));
 
         if ($forceRefresh) {
@@ -76,7 +77,7 @@ class SuperAdminDashboardService
             $presetName,
             $sortBy,
             $sortDir,
-            $activityLimit
+            $branch
         ) {
             return $this->computeSystemDashboardData(
                 $dateFrom,
@@ -84,7 +85,7 @@ class SuperAdminDashboardService
                 $presetName,
                 $sortBy,
                 $sortDir,
-                $activityLimit
+                $branch
             );
         });
     }
@@ -98,7 +99,7 @@ class SuperAdminDashboardService
         string $presetName,
         string $sortBy,
         string $sortDir,
-        int $activityLimit
+        ?object $branch = null
     ): array {
         $now = Carbon::now();
 
@@ -106,7 +107,7 @@ class SuperAdminDashboardService
         $userCounts = $this->getUserCountsByRole();
 
         // 2. Base tickets query bounded by date range
-        $ticketsQuery = DB::table('tickets');
+        $ticketsQuery = $this->scopeToBranch(DB::table('tickets'), $branch);
         if ($dateFrom) {
             $ticketsQuery->where('created_at', '>=', $dateFrom);
         }
@@ -116,17 +117,33 @@ class SuperAdminDashboardService
 
         $totalTickets = (clone $ticketsQuery)->count();
 
-        // Active tickets (open, in progress, on hold)
-        $activeTickets = DB::table('tickets')
+        // Open backlog: tickets raised in the selected window that are still open (open, in progress,
+        // on hold). Bounded by the window like every other figure, so no card mixes in unfiltered data.
+        $activeQuery = (clone $ticketsQuery)
             ->whereNotIn('ticket_status_ID', TicketStatusBuckets::FINISHED_IDS)
-            ->whereNull('resolved_at')
-            ->count();
+            ->whereNull('resolved_at');
+        $activeTickets = (clone $activeQuery)->count();
+        $unassignedTickets = (clone $activeQuery)->whereNull('assigned_to')->count();
 
-        // Escalated tickets
-        $escalatedTickets = DB::table('tickets')
+        // Escalated tickets raised in the window that are not yet closed
+        $escalatedTickets = (clone $ticketsQuery)
             ->whereNotNull('escalation_reason')
             ->whereNotIn('ticket_status_ID', TicketStatusBuckets::CLOSED_IDS)
             ->count();
+
+        // Same-length window immediately before the selected one, for the period-over-period change.
+        // An open-ended window (all time) has nothing to compare against.
+        $previousTotalTickets = null;
+        $previousFrom = null;
+        $previousTo = null;
+        if ($dateFrom && $dateTo) {
+            $lengthSeconds = $dateFrom->diffInSeconds($dateTo);
+            $previousTo = $dateFrom->copy()->subSecond();
+            $previousFrom = $previousTo->copy()->subSeconds($lengthSeconds);
+            $previousTotalTickets = $this->scopeToBranch(DB::table('tickets'), $branch)
+                ->whereBetween('created_at', [$previousFrom, $previousTo])
+                ->count();
+        }
 
         // SLA breaches in range
         $slaBreachesCount = (clone $ticketsQuery)
@@ -143,7 +160,7 @@ class SuperAdminDashboardService
         // Invariant: tickets_created_today strictly anchored to current calendar date, ignoring date filters
         $todayStart = Carbon::today()->startOfDay();
         $todayEnd = Carbon::today()->endOfDay();
-        $ticketsCreatedToday = DB::table('tickets')
+        $ticketsCreatedToday = $this->scopeToBranch(DB::table('tickets'), $branch)
             ->whereBetween('created_at', [$todayStart, $todayEnd])
             ->count();
 
@@ -165,7 +182,8 @@ class SuperAdminDashboardService
             })
             ->count();
 
-        $slaComplianceRate = $totalTickets > 0 ? round(($compliantTickets / $totalTickets) * 100, 1) : 100.0;
+        // No tickets in range means nothing to measure: null (shown as unavailable), never a made up 100%.
+        $slaComplianceRate = $totalTickets > 0 ? round(($compliantTickets / $totalTickets) * 100, 1) : null;
 
         // Average resolution time in hours
         $resolvedRows = (clone $ticketsQuery)
@@ -180,20 +198,39 @@ class SuperAdminDashboardService
             $res = Carbon::parse($r->resolved_at);
             $totalResHours += max(0, $c->diffInMinutes($res) / 60);
         }
-        $avgResolutionHours = $resolvedCount > 0 ? round($totalResHours / $resolvedCount, 1) : 0.0;
+        $avgResolutionHours = $resolvedCount > 0 ? round($totalResHours / $resolvedCount, 1) : null;
 
-        // CSAT comes only from real feedback rows. With no source or no ratings it is null (unavailable), never a made up score.
-        $avgCsat = null;
-        if (DB::getSchemaBuilder()->hasTable('ticket_feedback')) {
-            $csatVal = DB::table('ticket_feedback')->avg('rating');
-            $avgCsat = $csatVal ? round((float) $csatVal, 1) : null;
+        // Average first response time in hours, over tickets in the window that have had a first response
+        $respondedRows = (clone $ticketsQuery)
+            ->whereNotNull('first_response_at')
+            ->select('created_at', 'first_response_at')
+            ->get();
+        $totalFirstResponseHours = 0;
+        foreach ($respondedRows as $r) {
+            $totalFirstResponseHours += max(0, Carbon::parse($r->created_at)->diffInMinutes(Carbon::parse($r->first_response_at)) / 60);
         }
+        $avgFirstResponseHours = $respondedRows->count() > 0
+            ? round($totalFirstResponseHours / $respondedRows->count(), 1)
+            : null;
+
+        // CSAT comes from analytics-service, which owns customer_feedback (the old ticket_feedback table
+        // never existed, so CSAT was always blank). Same 500 ms budgeted source as the Admin dashboard.
+        // No ratings or analytics down: null (unavailable), never a made up score.
+        $ticketIds = (clone $ticketsQuery)->pluck('ticket_ID')->all();
+        $csat = app(CsatSnapshotService::class)->forTickets(
+            $ticketIds,
+            $dateFrom ?? Carbon::create(2000, 1, 1),
+            $dateTo ?? $now->copy()->endOfDay()
+        );
+        $avgCsat = $csat['average_score'] !== null ? round((float) $csat['average_score'], 1) : null;
+        $csatResponses = (int) ($csat['total_reviews'] ?? 0);
+        // Surveys go out when a ticket is resolved, so the response rate is ratings per resolved ticket.
+        $csatResponseRate = ($csat['available'] && $resolvedCount > 0)
+            ? round(min(100, ($csatResponses / $resolvedCount) * 100), 1)
+            : null;
 
         // 4. Branch Comparisons
-        $branchComparisons = $this->getBranchComparisons($dateFrom, $dateTo, $sortBy, $sortDir);
-
-        // 5. Recent Activity Feed from ticket_audit_logs
-        $recentActivity = $this->getRecentActivity($activityLimit);
+        $branchComparisons = $this->getBranchComparisons($dateFrom, $dateTo, $sortBy, $sortDir, $csat['ticket_ratings']);
 
         return [
             'summary' => [
@@ -202,15 +239,21 @@ class SuperAdminDashboardService
                 'escalated_tickets' => (int) $escalatedTickets,
                 'sla_breaches' => (int) $slaBreachesCount,
                 'tickets_created_today' => (int) $ticketsCreatedToday,
+                'unassigned_tickets' => (int) $unassignedTickets,
+                'resolved_tickets' => (int) $resolvedCount,
+                'previous_total_tickets' => $previousTotalTickets,
                 'users_by_role' => $userCounts,
             ],
             'kpis' => [
                 'sla_compliance_rate' => $slaComplianceRate,
                 'avg_resolution_hours' => $avgResolutionHours,
+                'avg_first_response_hours' => $avgFirstResponseHours,
                 'csat_score' => $avgCsat,
+                'csat_available' => (bool) $csat['available'],
+                'csat_responses' => $csatResponses,
+                'csat_response_rate' => $csatResponseRate,
             ],
             'branch_comparisons' => $branchComparisons,
-            'recent_activity' => $recentActivity,
             'meta' => [
                 'cached' => true,
                 'generated_at' => $now->toIso8601String(),
@@ -220,7 +263,11 @@ class SuperAdminDashboardService
                     'date_to' => $dateTo ? $dateTo->toDateString() : null,
                     'sort_by' => $sortBy,
                     'sort_dir' => $sortDir,
-                    'activity_limit' => $activityLimit,
+                    'branch' => $branch ? (string) ($branch->slug ?? $branch->id) : 'all',
+                ],
+                'previous_period' => [
+                    'date_from' => $previousFrom ? $previousFrom->toDateString() : null,
+                    'date_to' => $previousTo ? $previousTo->toDateString() : null,
                 ],
             ],
         ];
@@ -279,7 +326,8 @@ class SuperAdminDashboardService
         ?Carbon $dateFrom,
         ?Carbon $dateTo,
         string $sortBy = 'total_tickets',
-        string $sortDir = 'desc'
+        string $sortDir = 'desc',
+        array $ticketRatings = []
     ): array {
         // Include inactive branches that still own tickets, otherwise their tickets vanish from the comparison.
         $branchesWithTickets = DB::table('tickets')->whereNotNull('branch_id')->select('branch_id');
@@ -344,7 +392,7 @@ class SuperAdminDashboardService
                 return true;
             })->count();
 
-            $bComplianceRate = $bTotal > 0 ? round(($bCompliant / $bTotal) * 100, 1) : 100.0;
+            $bComplianceRate = $bTotal > 0 ? round(($bCompliant / $bTotal) * 100, 1) : null;
 
             // Resolution hours
             $resTickets = $bTickets->filter(fn ($t) => !empty($t->resolved_at));
@@ -352,17 +400,20 @@ class SuperAdminDashboardService
             foreach ($resTickets as $rt) {
                 $resHoursSum += max(0, Carbon::parse($rt->created_at)->diffInMinutes(Carbon::parse($rt->resolved_at)) / 60);
             }
-            $bAvgResHours = $resTickets->count() > 0 ? round($resHoursSum / $resTickets->count(), 1) : 0.0;
+            $bAvgResHours = $resTickets->count() > 0 ? round($resHoursSum / $resTickets->count(), 1) : null;
             $bResolved = $resTickets->count();
 
-            // Branch CSAT is not stored in this service; report it as unavailable instead of inventing one.
-            $bCsat = null;
+            // Branch CSAT: average of the analytics-service ratings for this branch's tickets; null when none.
+            $bRatings = $bTickets
+                ->map(fn ($t) => $ticketRatings[(int) $t->ticket_ID] ?? null)
+                ->filter(fn ($r) => $r !== null);
+            $bCsat = $bRatings->isNotEmpty() ? round((float) $bRatings->avg(), 1) : null;
 
             $results[] = [
                 'branch_id' => $branchId,
+                'branch_slug' => $branchSlug,
                 'branch_name' => $branch->name,
                 'branch_code' => $branch->code ?? strtoupper(substr($branch->name, 0, 3)),
-                'region' => $branch->region ?? null,
                 'total_tickets' => (int) $bTotal,
                 'resolved_tickets' => (int) $bResolved,
                 'active_tickets' => (int) $bActive,
@@ -376,8 +427,13 @@ class SuperAdminDashboardService
 
         // Sort branch comparisons collection
         usort($results, function ($a, $b) use ($sortBy, $sortDir) {
-            $valA = $a[$sortBy] ?? 0;
-            $valB = $b[$sortBy] ?? 0;
+            $valA = $a[$sortBy] ?? null;
+            $valB = $b[$sortBy] ?? null;
+
+            // Branches with no data (null) always sort last, so "no tickets" never reads as 0% or 0 h.
+            if ($valA === null || $valB === null) {
+                return ($valA === null) <=> ($valB === null);
+            }
 
             if ($valA == $valB) {
                 return 0;
@@ -393,73 +449,45 @@ class SuperAdminDashboardService
     }
 
     /**
-     * Fetch recent activity feed from ticket_audit_logs.
+     * Resolve the branch filter (a branch slug, as the branches API returns it, or a numeric id).
+     * Empty or "all" means the whole organization.
      */
-    public function getRecentActivity(int $limit = 15): array
+    protected function resolveBranchFilter(?string $branchFilter): ?object
     {
-        $records = DB::table('ticket_audit_logs as tal')
-            ->leftJoin('employees as e', function ($join) {
-                $join->on('e.emp_id', '=', 'tal.action_by_ID')
-                    ->whereIn('tal.actor_type', ['employee', 'superadmin', 'admin', 'cs', 'systemadministrator', 'itadmin']);
-            })
-            ->leftJoin('clients as c', function ($join) {
-                $join->on('c.id', '=', 'tal.action_by_ID')
-                    ->where('tal.actor_type', '=', 'customer');
-            })
-            ->leftJoin('tickets as t', 't.ticket_ID', '=', 'tal.ticket_ID')
-            ->leftJoin('branches as br', 'br.id', '=', 't.branch_id')
-            ->select(
-                'tal.log_ID as log_id',
-                'tal.ticket_ID as ticket_id',
-                't.ticket_number',
-                't.title as ticket_title',
-                'br.name as branch_name',
-                'tal.action_type',
-                'tal.event_type',
-                'tal.action_by_ID as actor_id',
-                'tal.actor_type',
-                'tal.actor_role',
-                'tal.details',
-                'tal.is_system',
-                'tal.is_internal',
-                'tal.created_at',
-                DB::raw("TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) as employee_name"),
-                'c.client_name as customer_name'
-            )
-            ->orderByDesc('tal.created_at')
-            ->orderByDesc('tal.log_ID')
-            ->limit($limit)
-            ->get();
+        $value = trim((string) $branchFilter);
+        if ($value === '' || strtolower($value) === 'all') {
+            return null;
+        }
 
-        return $records->map(function ($row) {
-            $actorName = 'System';
-            if ((bool) $row->is_system || strtolower((string) $row->actor_type) === 'system') {
-                $actorName = 'System';
-            } elseif ($row->actor_type === 'customer' && !empty($row->customer_name)) {
-                $actorName = $row->customer_name;
-            } elseif (!empty($row->employee_name)) {
-                $actorName = $row->employee_name;
-            } elseif ($row->actor_id > 0) {
-                $actorName = 'User #' . $row->actor_id;
-            }
+        $branch = DB::table('branches')
+            ->where('slug', $value)
+            ->when(ctype_digit($value), fn ($q) => $q->orWhere('id', (int) $value))
+            ->first();
 
-            return [
-                'log_id' => (int) $row->log_id,
-                'ticket_id' => (int) $row->ticket_id,
-                'ticket_number' => $row->ticket_number,
-                'ticket_title' => $row->ticket_title,
-                'branch_name' => $row->branch_name,
-                'action_type' => $row->action_type,
-                'event_type' => $row->event_type ?: $row->action_type,
-                'actor_id' => (int) $row->actor_id,
-                'actor_name' => $actorName,
-                'actor_role' => $row->actor_role ?: $row->actor_type,
-                'details' => $row->details,
-                'is_system' => (bool) $row->is_system || strtolower((string) $row->actor_type) === 'system',
-                'is_internal' => (bool) $row->is_internal,
-                'created_at' => Carbon::parse($row->created_at)->toIso8601String(),
-            ];
-        })->values()->all();
+        if (!$branch) {
+            throw ValidationException::withMessages([
+                'branch' => 'Unknown branch.',
+            ]);
+        }
+
+        return $branch;
+    }
+
+    /**
+     * Limit a tickets query to one branch. Tickets store either the numeric id or the slug in branch_id.
+     */
+    protected function scopeToBranch($query, ?object $branch)
+    {
+        if (!$branch) {
+            return $query;
+        }
+
+        $branchId = (int) $branch->id;
+        $branchSlug = $branch->slug ?? (string) $branchId;
+
+        return $query->where(function ($q) use ($branchId, $branchSlug) {
+            $q->where('branch_id', $branchId)->orWhere('branch_id', $branchSlug);
+        });
     }
 
     /**
@@ -495,6 +523,9 @@ class SuperAdminDashboardService
                 return [$now->copy()->startOfMonth(), $now->copy()->endOfMonth(), 'this_month'];
             case 'last_30_days':
                 return [$now->copy()->subDays(29)->startOfDay(), $now->copy()->endOfDay(), 'last_30_days'];
+            // The dashboard offers "Last 90 Days"; without this case it silently fell back to 7 days.
+            case 'last_90_days':
+                return [$now->copy()->subDays(89)->startOfDay(), $now->copy()->endOfDay(), 'last_90_days'];
             case 'all_time':
             case 'all':
                 return [null, null, 'all_time'];

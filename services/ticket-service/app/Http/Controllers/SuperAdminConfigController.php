@@ -2,17 +2,23 @@
 
 namespace App\Http\Controllers;
 
+use App\Events\BranchPriorityChanged;
+use App\Events\BranchSlaPolicyChanged;
 use App\Events\TicketChanged;
 use App\Events\TicketLimitsUpdated;
 use App\Exceptions\PurgeAlreadyInProgressException;
 use App\Exceptions\PurgeExecutionFailedException;
 use App\Services\AuditRetentionService;
+use App\Services\BranchPriorityService;
+use App\Services\CategoryVisibilityService;
 use App\Services\TicketCacheService;
+use App\Services\TicketCategoryRules;
 use App\Services\TicketConfigurationService;
 use Cron\CronExpression;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 
 class SuperAdminConfigController extends Controller
@@ -48,18 +54,40 @@ class SuperAdminConfigController extends Controller
 
         $equipment = DB::table('machine_categories')
             ->select('category_ID as id', 'category_name as name')
-            ->orderBy('category_name')
+            ->orderBy('category_ID')
             ->get();
 
+        $hasPrioritySlaCols = Schema::hasColumn('ticket_priorities', 'response_time_limit')
+            && Schema::hasColumn('ticket_priorities', 'resolution_time_limit');
+        $priorityCols = ['priority_ID as id', 'priority_name as name', 'color_code as color'];
+        if ($hasPrioritySlaCols) {
+            $priorityCols[] = 'response_time_limit';
+            $priorityCols[] = 'resolution_time_limit';
+        }
         $priorities = DB::table('ticket_priorities')
-            ->select('priority_ID as id', 'priority_name as name', 'color_code as color')
+            ->select($priorityCols)
             ->orderBy('priority_ID')
-            ->get();
+            ->get()
+            ->map(function ($p) {
+                $defaults = $this->prioritySlaDefaults($p->name, $p->response_time_limit ?? null, $p->resolution_time_limit ?? null);
+                $p->response_time_limit = $defaults['response_time_limit'];
+                $p->resolution_time_limit = $defaults['resolution_time_limit'];
+                return $p;
+            })
+            ->values();
 
         $ticketCategories = DB::table('problem_categories')
-            ->select('problem_category_ID as id', 'category_name as name', 'description', 'is_active', 'is_system_default')
+            ->select('problem_category_ID as id', 'category_name as name', 'is_active', 'is_system_default')
             ->orderBy('problem_category_ID')
             ->get();
+        $branchIds = app(CategoryVisibilityService::class)->branchIdsFor($ticketCategories->pluck('id')->all());
+        $ticketCounts = app(TicketCategoryRules::class)->ticketCounts($ticketCategories->pluck('id')->all());
+        $ticketCategories = $ticketCategories->map(function ($row) use ($branchIds, $ticketCounts) {
+            $row->branch_ids = $branchIds[(int) $row->id] ?? [];
+            $row->ticket_count = $ticketCounts[(int) $row->id]['total'] ?? 0;
+            $row->open_ticket_count = $ticketCounts[(int) $row->id]['open'] ?? 0;
+            return $row;
+        })->values();
 
         return response()->json([
             'equipment' => $equipment,
@@ -77,23 +105,31 @@ class SuperAdminConfigController extends Controller
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string|max:500',
+            'is_active' => 'nullable|boolean',
+            'branch_ids' => 'sometimes|nullable|array',
+            'branch_ids.*' => 'string|max:64',
         ]);
 
+        $visibility = app(CategoryVisibilityService::class);
         $name = trim($validated['name']);
-        $exists = DB::table('problem_categories')->where('category_name', $name)->exists();
-        if ($exists) {
-            return response()->json(['message' => "Ticket category '{$name}' already exists."], 422);
-        }
+        $visibility->assertNameAvailable($name);
+        $branchIds = $visibility->validateBranchIds($validated['branch_ids'] ?? []);
+        $isActive = array_key_exists('is_active', $validated) && $validated['is_active'] !== null
+            ? (bool) $validated['is_active']
+            : true;
 
-        $id = DB::table('problem_categories')->insertGetId([
-            'category_name' => $name,
-            'description' => $validated['description'] ?? null,
-            'is_active' => true,
-            'is_system_default' => false,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $id = DB::transaction(function () use ($name, $isActive, $branchIds, $visibility) {
+            $id = DB::table('problem_categories')->insertGetId([
+                'category_name' => $name,
+                'is_active' => $isActive,
+                'is_system_default' => false,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $visibility->replace($id, $branchIds);
+
+            return $id;
+        });
 
         DB::table('ticket_audit_logs')->insert([
             'ticket_ID' => null,
@@ -108,6 +144,7 @@ class SuperAdminConfigController extends Controller
             'created_at' => now(),
         ]);
 
+        $this->cacheService->forgetFormOptions();
         $this->cacheService->clearTicketCaches();
 
         return response()->json([
@@ -115,9 +152,9 @@ class SuperAdminConfigController extends Controller
             'category' => [
                 'id' => $id,
                 'name' => $name,
-                'description' => $validated['description'] ?? null,
-                'is_active' => true,
+                'is_active' => $isActive,
                 'is_system_default' => false,
+                'branch_ids' => $branchIds,
             ],
         ], 201);
     }
@@ -131,8 +168,9 @@ class SuperAdminConfigController extends Controller
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string|max:500',
             'is_active' => 'nullable|boolean',
+            'branch_ids' => 'sometimes|nullable|array',
+            'branch_ids.*' => 'string|max:64',
         ]);
 
         $category = DB::table('problem_categories')->where('problem_category_ID', $id)->first();
@@ -140,22 +178,17 @@ class SuperAdminConfigController extends Controller
             return response()->json(['message' => 'Ticket category not found.'], 404);
         }
 
+        $visibility = app(CategoryVisibilityService::class);
         $name = trim($validated['name']);
-        $dup = DB::table('problem_categories')
-            ->where('category_name', $name)
-            ->where('problem_category_ID', '!=', $id)
-            ->exists();
-        if ($dup) {
-            return response()->json(['message' => "Another ticket category named '{$name}' already exists."], 422);
-        }
+        $visibility->assertNameAvailable($name, $id);
+        $branchIds = array_key_exists('branch_ids', $validated)
+            ? $visibility->validateBranchIds($validated['branch_ids'], (bool) $category->is_system_default)
+            : null;
 
         $updateData = [
             'category_name' => $name,
             'updated_at' => now(),
         ];
-        if (array_key_exists('description', $validated)) {
-            $updateData['description'] = $validated['description'];
-        }
         if (array_key_exists('is_active', $validated)) {
             if (!$validated['is_active'] && $category->is_active && !$this->otherActiveTicketCategoryExists($id)) {
                 return response()->json(['message' => 'At least one active ticket category must remain. Activate another category before deactivating this one.'], 422);
@@ -163,15 +196,15 @@ class SuperAdminConfigController extends Controller
             $updateData['is_active'] = $validated['is_active'];
         }
 
-        DB::table('problem_categories')
-            ->where('problem_category_ID', $id)
-            ->update($updateData);
-
-        if ($category->category_name !== $name) {
-            DB::table('feedback_questions')
-                ->where('category', $category->category_name)
-                ->update(['category' => $name, 'updated_at' => now()]);
-        }
+        DB::transaction(function () use ($id, $updateData, $branchIds, $visibility, $category, $name) {
+            DB::table('problem_categories')
+                ->where('problem_category_ID', $id)
+                ->update($updateData);
+            if ($branchIds !== null) {
+                $visibility->replace($id, $branchIds);
+            }
+            app(TicketCategoryRules::class)->syncRename($id, $category->category_name, $name);
+        });
 
         DB::table('ticket_audit_logs')->insert([
             'ticket_ID' => null,
@@ -186,9 +219,19 @@ class SuperAdminConfigController extends Controller
             'created_at' => now(),
         ]);
 
+        $this->cacheService->forgetFormOptions();
         $this->cacheService->clearTicketCaches();
 
-        return response()->json(['message' => 'Ticket category updated successfully.']);
+        return response()->json([
+            'message' => 'Ticket category updated successfully.',
+            'category' => [
+                'id' => $id,
+                'name' => $name,
+                'is_active' => (bool) ($updateData['is_active'] ?? $category->is_active),
+                'is_system_default' => (bool) $category->is_system_default,
+                'branch_ids' => $visibility->branchIdsFor([$id])[$id] ?? [],
+            ],
+        ]);
     }
 
     public function deleteSuperAdminTicketCategory(Request $request, int $id)
@@ -208,13 +251,7 @@ class SuperAdminConfigController extends Controller
             return response()->json(['message' => 'At least one active ticket category must remain. Add another category before deleting this one.'], 422);
         }
 
-        $inUse = DB::table('tickets')->where('problem_category_ID', $id)->exists();
-        if ($inUse) {
-            DB::table('problem_categories')->where('problem_category_ID', $id)->update(['is_active' => false, 'updated_at' => now()]);
-            return response()->json(['message' => "Category is referenced by existing tickets. It has been deactivated instead of deleted."]);
-        }
-
-        DB::table('problem_categories')->where('problem_category_ID', $id)->delete();
+        $deleted = app(TicketCategoryRules::class)->remove($category);
 
         DB::table('ticket_audit_logs')->insert([
             'ticket_ID' => null,
@@ -224,14 +261,20 @@ class SuperAdminConfigController extends Controller
             'details' => json_encode([
                 'module' => 'Ticket Categories',
                 'target' => $category->category_name,
-                'text' => "Deleted ticket category '{$category->category_name}'",
+                'text' => ($deleted ? 'Deleted' : 'Deactivated') . " ticket category '{$category->category_name}'",
             ]),
             'created_at' => now(),
         ]);
 
+        $this->cacheService->forgetFormOptions();
         $this->cacheService->clearTicketCaches();
 
-        return response()->json(['message' => 'Ticket category deleted successfully.']);
+        return response()->json([
+            'message' => $deleted
+                ? 'Ticket category deleted successfully.'
+                : 'Category is referenced by existing tickets. It has been deactivated instead of deleted.',
+            'deleted' => $deleted,
+        ]);
     }
 
     /**
@@ -262,8 +305,9 @@ class SuperAdminConfigController extends Controller
             'updated_at' => now(),
         ]);
 
-        // Keep problem_categories in sync!
-        $exists = DB::table('problem_categories')->where('category_name', $validated['name'])->exists();
+        // Keep problem_categories in sync: a global row (no visibility rows, so every branch sees it),
+        // skipped when any category already uses this name in any letter case.
+        $exists = app(CategoryVisibilityService::class)->nameTaken($validated['name']);
         if (!$exists) {
             DB::table('problem_categories')->insert([
                 'category_name' => $validated['name'],
@@ -288,6 +332,7 @@ class SuperAdminConfigController extends Controller
         ]);
 
         event(new TicketChanged(['type' => 'config']));
+        $this->cacheService->forgetFormOptions();
         $this->cacheService->clearTicketCaches();
 
         return response()->json([
@@ -340,6 +385,7 @@ class SuperAdminConfigController extends Controller
         ]);
 
         event(new TicketChanged(['type' => 'config']));
+        $this->cacheService->forgetFormOptions();
         $this->cacheService->clearTicketCaches();
 
         return response()->json(['message' => 'Equipment category updated successfully.']);
@@ -374,6 +420,7 @@ class SuperAdminConfigController extends Controller
         ]);
 
         event(new TicketChanged(['type' => 'config']));
+        $this->cacheService->forgetFormOptions();
         $this->cacheService->clearTicketCaches();
 
         return response()->json(['message' => 'Equipment category deleted successfully.']);
@@ -389,14 +436,34 @@ class SuperAdminConfigController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'color' => 'required|string|max:255',
+            'response_time_limit' => 'nullable|integer|min:1|max:525600',
+            'resolution_time_limit' => 'nullable|integer|min:1|max:525600',
         ]);
 
-        $id = DB::table('ticket_priorities')->insertGetId([
+        $defaults = $this->prioritySlaDefaults(
+            $validated['name'],
+            $validated['response_time_limit'] ?? null,
+            $validated['resolution_time_limit'] ?? null
+        );
+        if ($defaults['resolution_time_limit'] < $defaults['response_time_limit']) {
+            return response()->json([
+                'message' => 'Resolution time cannot be shorter than response time.',
+                'errors' => ['resolution_time_limit' => ['Resolution time cannot be shorter than response time.']],
+            ], 422);
+        }
+
+        $insert = [
             'priority_name' => $validated['name'],
             'color_code' => $validated['color'],
             'created_at' => now(),
             'updated_at' => now(),
-        ]);
+        ];
+        if (Schema::hasColumn('ticket_priorities', 'response_time_limit') && Schema::hasColumn('ticket_priorities', 'resolution_time_limit')) {
+            $insert['response_time_limit'] = $defaults['response_time_limit'];
+            $insert['resolution_time_limit'] = $defaults['resolution_time_limit'];
+        }
+
+        $id = DB::table('ticket_priorities')->insertGetId($insert);
 
         DB::table('ticket_audit_logs')->insert([
             'ticket_ID' => null,
@@ -406,13 +473,12 @@ class SuperAdminConfigController extends Controller
             'details' => json_encode([
                 'module' => 'Priority Configuration',
                 'target' => $validated['name'],
-                'text' => "Created priority level '{$validated['name']}' with color '{$validated['color']}'",
+                'text' => "Created priority level '{$validated['name']}' with color '{$validated['color']}' (Response: {$defaults['response_time_limit']}m, Resolution: {$defaults['resolution_time_limit']}m)",
             ]),
             'created_at' => now(),
         ]);
 
-        event(new TicketChanged(['type' => 'config']));
-        $this->cacheService->clearTicketCaches();
+        $this->publishPriorityConfigChange(BranchPriorityChanged::ACTION_CREATED, $validated['name'], null, $defaults, $user);
 
         return response()->json([
             'message' => 'Priority level created successfully.',
@@ -430,6 +496,8 @@ class SuperAdminConfigController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'color' => 'required|string|max:255',
+            'response_time_limit' => 'nullable|integer|min:1|max:525600',
+            'resolution_time_limit' => 'nullable|integer|min:1|max:525600',
         ]);
 
         $priority = DB::table('ticket_priorities')->where('priority_ID', $id)->first();
@@ -437,13 +505,65 @@ class SuperAdminConfigController extends Controller
             return response()->json(['message' => 'Priority level not found'], 404);
         }
 
-        DB::table('ticket_priorities')
-            ->where('priority_ID', $id)
-            ->update([
+        $hasSlaCols = Schema::hasColumn('ticket_priorities', 'response_time_limit')
+            && Schema::hasColumn('ticket_priorities', 'resolution_time_limit');
+        $currentDefaults = $this->prioritySlaDefaults(
+            $priority->priority_name,
+            $hasSlaCols ? ($priority->response_time_limit ?? null) : null,
+            $hasSlaCols ? ($priority->resolution_time_limit ?? null) : null
+        );
+
+        $nextResp = array_key_exists('response_time_limit', $validated) && $validated['response_time_limit'] !== null
+            ? (int) $validated['response_time_limit']
+            : $currentDefaults['response_time_limit'];
+        $nextRes = array_key_exists('resolution_time_limit', $validated) && $validated['resolution_time_limit'] !== null
+            ? (int) $validated['resolution_time_limit']
+            : $currentDefaults['resolution_time_limit'];
+
+        if ($nextRes < $nextResp) {
+            return response()->json([
+                'message' => 'Resolution time cannot be shorter than response time.',
+                'errors' => ['resolution_time_limit' => ['Resolution time cannot be shorter than response time.']],
+            ], 422);
+        }
+
+        DB::transaction(function () use ($id, $priority, $validated, $hasSlaCols, $nextResp, $nextRes) {
+            $update = [
                 'priority_name' => $validated['name'],
                 'color_code' => $validated['color'],
                 'updated_at' => now(),
-            ]);
+            ];
+            if ($hasSlaCols) {
+                $update['response_time_limit'] = $nextResp;
+                $update['resolution_time_limit'] = $nextRes;
+            }
+            DB::table('ticket_priorities')->where('priority_ID', $id)->update($update);
+
+            if (strcasecmp($priority->priority_name, $validated['name']) !== 0) {
+                if (Schema::hasTable('sla_rules')) {
+                    DB::table('sla_rules')
+                        ->whereRaw('LOWER(priority) = ?', [strtolower($priority->priority_name)])
+                        ->update(['priority' => $validated['name'], 'updated_at' => now()]);
+                }
+                if (Schema::hasTable('branch_sla_policies')) {
+                    DB::table('branch_sla_policies')
+                        ->whereRaw('LOWER(priority) = ?', [strtolower($priority->priority_name)])
+                        ->update(['priority' => $validated['name'], 'updated_at' => now()]);
+                }
+                if (Schema::hasTable('branch_priority_overrides')) {
+                    DB::table('branch_priority_overrides')
+                        ->where('base_priority_id', $id)
+                        ->whereRaw('LOWER(name) = ?', [strtolower($priority->priority_name)])
+                        ->update(['name' => $validated['name'], 'updated_at' => now()]);
+                }
+            }
+            if (Schema::hasTable('branch_priority_overrides') && $priority->color_code !== $validated['color']) {
+                DB::table('branch_priority_overrides')
+                    ->where('base_priority_id', $id)
+                    ->where('color', $priority->color_code)
+                    ->update(['color' => $validated['color'], 'updated_at' => now()]);
+            }
+        });
 
         DB::table('ticket_audit_logs')->insert([
             'ticket_ID' => null,
@@ -458,8 +578,13 @@ class SuperAdminConfigController extends Controller
             'created_at' => now(),
         ]);
 
-        event(new TicketChanged(['type' => 'config']));
-        $this->cacheService->clearTicketCaches();
+        $this->publishPriorityConfigChange(
+            BranchPriorityChanged::ACTION_UPDATED,
+            $validated['name'],
+            $currentDefaults,
+            ['response_time_limit' => $nextResp, 'resolution_time_limit' => $nextRes],
+            $user
+        );
 
         return response()->json(['message' => 'Priority level updated successfully.']);
     }
@@ -484,7 +609,19 @@ class SuperAdminConfigController extends Controller
         }
 
         try {
-            DB::table('ticket_priorities')->where('priority_ID', $id)->delete();
+            DB::transaction(function () use ($id, $priority) {
+                if (Schema::hasTable('sla_rules')) {
+                    DB::table('sla_rules')
+                        ->whereRaw('LOWER(priority) = ?', [strtolower($priority->priority_name)])
+                        ->delete();
+                }
+                if (Schema::hasTable('branch_sla_policies')) {
+                    DB::table('branch_sla_policies')
+                        ->whereRaw('LOWER(priority) = ?', [strtolower($priority->priority_name)])
+                        ->delete();
+                }
+                DB::table('ticket_priorities')->where('priority_ID', $id)->delete();
+            });
         } catch (\Throwable $e) {
             return response()->json([
                 'message' => "Failed to delete priority '{$priority->priority_name}': it is referenced by existing ticket records or configurations."
@@ -506,10 +643,318 @@ class SuperAdminConfigController extends Controller
             'created_at' => now(),
         ]);
 
-        event(new TicketChanged(['type' => 'config']));
-        $this->cacheService->clearTicketCaches();
+        $this->publishPriorityConfigChange(BranchPriorityChanged::ACTION_REMOVED, $priority->priority_name, null, null, $user);
 
         return response()->json(['message' => 'Priority level deleted successfully.']);
+    }
+
+    public function getPrioritySlas(Request $request)
+    {
+        if ($err = $this->checkSuperAdmin($request)) {
+            return $err;
+        }
+
+        return response()->json($this->buildPrioritySlasPayload());
+    }
+
+    public function updatePrioritySla(Request $request, int $id)
+    {
+        if ($err = $this->checkSuperAdmin($request)) {
+            return $err;
+        }
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'response_time_limit' => 'required|integer|min:1|max:525600',
+            'resolution_time_limit' => 'required|integer|min:1|max:525600',
+        ]);
+
+        $resp = (int) $validated['response_time_limit'];
+        $res = (int) $validated['resolution_time_limit'];
+        if ($res < $resp) {
+            return response()->json([
+                'message' => 'Resolution time cannot be shorter than response time.',
+                'errors' => ['resolution_time_limit' => ['Resolution time cannot be shorter than response time.']],
+            ], 422);
+        }
+
+        $priority = DB::table('ticket_priorities')->where('priority_ID', $id)->first();
+        if (!$priority) {
+            return response()->json(['message' => 'Priority level not found'], 404);
+        }
+
+        $before = $this->prioritySlaDefaults(
+            $priority->priority_name,
+            $priority->response_time_limit ?? null,
+            $priority->resolution_time_limit ?? null
+        );
+        $after = ['response_time_limit' => $resp, 'resolution_time_limit' => $res];
+
+        DB::table('ticket_priorities')
+            ->where('priority_ID', $id)
+            ->update([
+                'response_time_limit' => $resp,
+                'resolution_time_limit' => $res,
+                'updated_at' => now(),
+            ]);
+
+        $actorId = $user?->emp_id ?? $user?->id ?? 1;
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => null,
+            'action_type' => 'config_update',
+            'action_by_ID' => $actorId,
+            'actor_type' => 'superadmin',
+            'details' => json_encode([
+                'module' => 'Priority SLA Configuration',
+                'target' => $priority->priority_name,
+                'text' => "Updated system-wide Priority SLA for '{$priority->priority_name}' (Response: {$before['response_time_limit']}m → {$resp}m, Resolution: {$before['resolution_time_limit']}m → {$res}m)",
+                'before' => $before,
+                'after' => $after,
+            ]),
+            'created_at' => now(),
+        ]);
+
+        $this->publishPriorityConfigChange(BranchPriorityChanged::ACTION_UPDATED, $priority->priority_name, $before, $after, $user);
+
+        return response()->json([
+            'message' => "System-wide SLA for {$priority->priority_name} updated. Inherited branch SLAs and new tickets reflect this change.",
+        ] + $this->buildPrioritySlasPayload());
+    }
+
+    public function bulkUpdatePrioritySlas(Request $request)
+    {
+        if ($err = $this->checkSuperAdmin($request)) {
+            return $err;
+        }
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'priorities' => 'required|array|min:1',
+            'priorities.*.id' => 'required|integer|exists:ticket_priorities,priority_ID',
+            'priorities.*.response_time_limit' => 'required|integer|min:1|max:525600',
+            'priorities.*.resolution_time_limit' => 'required|integer|min:1|max:525600',
+        ]);
+
+        foreach ($validated['priorities'] as $idx => $item) {
+            if ((int) $item['resolution_time_limit'] < (int) $item['response_time_limit']) {
+                return response()->json([
+                    'message' => 'Resolution time cannot be shorter than response time.',
+                    'errors' => ["priorities.{$idx}.resolution_time_limit" => ['Resolution time cannot be shorter than response time.']],
+                ], 422);
+            }
+        }
+
+        $actorId = $user?->emp_id ?? $user?->id ?? 1;
+        $changes = [];
+
+        DB::transaction(function () use ($validated, $actorId, &$changes) {
+            foreach ($validated['priorities'] as $item) {
+                $id = (int) $item['id'];
+                $resp = (int) $item['response_time_limit'];
+                $res = (int) $item['resolution_time_limit'];
+
+                $row = DB::table('ticket_priorities')->where('priority_ID', $id)->lockForUpdate()->first();
+                if (!$row) {
+                    continue;
+                }
+
+                $before = $this->prioritySlaDefaults(
+                    $row->priority_name,
+                    $row->response_time_limit ?? null,
+                    $row->resolution_time_limit ?? null
+                );
+
+                if ($before['response_time_limit'] === $resp && $before['resolution_time_limit'] === $res) {
+                    continue;
+                }
+
+                DB::table('ticket_priorities')->where('priority_ID', $id)->update([
+                    'response_time_limit' => $resp,
+                    'resolution_time_limit' => $res,
+                    'updated_at' => now(),
+                ]);
+
+                $after = ['response_time_limit' => $resp, 'resolution_time_limit' => $res];
+                $changes[] = ['name' => $row->priority_name, 'before' => $before, 'after' => $after];
+
+                DB::table('ticket_audit_logs')->insert([
+                    'ticket_ID' => null,
+                    'action_type' => 'config_update',
+                    'action_by_ID' => $actorId,
+                    'actor_type' => 'superadmin',
+                    'details' => json_encode([
+                        'module' => 'Priority SLA Configuration',
+                        'target' => $row->priority_name,
+                        'text' => "Updated system-wide Priority SLA for '{$row->priority_name}' (Response: {$before['response_time_limit']}m → {$resp}m, Resolution: {$before['resolution_time_limit']}m → {$res}m)",
+                        'before' => $before,
+                        'after' => $after,
+                    ]),
+                    'created_at' => now(),
+                ]);
+            }
+        });
+
+        if (!empty($changes)) {
+            $this->publishPriorityConfigChange(BranchPriorityChanged::ACTION_UPDATED, 'system-priorities', null, ['changes' => $changes], $user);
+        }
+
+        return response()->json([
+            'message' => 'System-wide Priority SLAs saved. Inherited branch SLAs and new tickets reflect these changes.',
+        ] + $this->buildPrioritySlasPayload());
+    }
+
+    private function buildPrioritySlasPayload(): array
+    {
+        $rows = DB::table('ticket_priorities')
+            ->orderByDesc('priority_ID')
+            ->get();
+
+        $overridesByPriority = collect();
+        if (Schema::hasTable('branch_priority_overrides') && Schema::hasTable('branches')) {
+            $overridesByPriority = DB::table('branch_priority_overrides as bpo')
+                ->join('branches as b', 'b.slug', '=', 'bpo.branch_id')
+                ->where('b.is_active', true)
+                ->select('bpo.base_priority_id', 'b.slug as branch_id', 'b.name as branch_name')
+                ->orderBy('b.name')
+                ->get()
+                ->groupBy('base_priority_id');
+        }
+
+        $priorities = $rows->map(function ($row) use ($overridesByPriority) {
+            $limits = $this->prioritySlaDefaults(
+                $row->priority_name,
+                $row->response_time_limit ?? null,
+                $row->resolution_time_limit ?? null
+            );
+            $branches = ($overridesByPriority->get($row->priority_ID) ?? collect())
+                ->map(fn ($b) => ['id' => $b->branch_id, 'name' => $b->branch_name])
+                ->values()
+                ->all();
+
+            return [
+                'id' => (int) $row->priority_ID,
+                'name' => $row->priority_name,
+                'color' => $row->color_code,
+                'responseTimeLimit' => $limits['response_time_limit'],
+                'resolutionTimeLimit' => $limits['resolution_time_limit'],
+                'branchOverrideCount' => count($branches),
+                'overriddenBranches' => $branches,
+                'updatedAt' => $row->updated_at,
+            ];
+        })->values()->all();
+
+        return [
+            'priorities' => $priorities,
+            'slaChangePolicy' => [
+                'mode' => 'new_tickets_only',
+                'recalculatesExistingOpenTickets' => false,
+                'tooltip' => 'Changes to system-wide Priority SLAs immediately update inherited Branch SLAs and apply to new tickets (or when you run Recalculate Open Tickets). Branches with custom overrides keep their overrides.',
+            ],
+        ];
+    }
+
+    private function prioritySlaDefaults(string $priorityName, $response = null, $resolution = null): array
+    {
+        $fallback = BranchPriorityService::SYSTEM_DEFAULT_SLAS[strtolower(trim($priorityName))] ?? BranchPriorityService::FALLBACK_SLA;
+
+        return [
+            'response_time_limit' => ($response !== null && (int) $response > 0) ? (int) $response : $fallback['responseTimeLimit'],
+            'resolution_time_limit' => ($resolution !== null && (int) $resolution > 0) ? (int) $resolution : $fallback['resolutionTimeLimit'],
+        ];
+    }
+
+    private function publishPriorityConfigChange(string $action, string $targetName, ?array $before, ?array $after, $user): void
+    {
+        $this->cacheService->forgetFormOptions();
+        try {
+            $this->cacheService->clearTicketCaches();
+        } catch (\Throwable $e) {
+            Log::warning('Priority config cache invalidation failed: ' . $e->getMessage());
+        }
+
+        $actorId = $user?->emp_id ?? $user?->id ?? null;
+        $actorInt = $actorId !== null ? (int) $actorId : null;
+        $nowIso = now()->toIso8601String();
+
+        try {
+            event(new TicketChanged(['type' => 'config', 'section' => 'priority-sla']));
+            event(new BranchPriorityChanged($action, 'system', $before, $after, $actorInt, $nowIso));
+            event(new BranchSlaPolicyChanged(
+                $action === BranchPriorityChanged::ACTION_REMOVED ? BranchSlaPolicyChanged::ACTION_REMOVED : BranchSlaPolicyChanged::ACTION_SAVED,
+                'system',
+                'system',
+                $targetName,
+                $before,
+                $after,
+                $actorInt,
+                $nowIso
+            ));
+        } catch (\Throwable $e) {
+            Log::warning('Broadcasting priority config change failed: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Configuration change history for the Super Admin History page: actions taken by a superadmin plus
+     * every config_* audit entry, newest first. The page searches and paginates on the client, so this
+     * returns a flat list capped at the newest 1000 rows to keep the payload bounded.
+     */
+    public function getSuperAdminHistory(Request $request)
+    {
+        if ($err = $this->checkSuperAdmin($request)) {
+            return $err;
+        }
+
+        $logs = DB::table('ticket_audit_logs as tal')
+            ->leftJoin('employees as e', 'e.emp_id', '=', 'tal.action_by_ID')
+            ->select('tal.*', 'e.first_name', 'e.last_name', 'e.role')
+            ->where(function ($q) {
+                $q->where('tal.actor_type', 'superadmin')
+                    ->orWhere('tal.action_type', 'like', 'config_%');
+            })
+            ->orderByDesc('tal.created_at')
+            ->orderByDesc('tal.log_ID')
+            ->limit(1000)
+            ->get();
+
+        $formattedLogs = $logs->map(function ($log) {
+            $firstName = $log->first_name ?? 'System';
+            $lastName = $log->last_name ?? '';
+            $userFullName = trim($firstName . ' ' . $lastName) ?: 'System';
+
+            $module = 'System';
+            $target = 'System';
+            $details = $log->details;
+
+            $detailsDecoded = json_decode((string) $log->details, true);
+            if (is_array($detailsDecoded)) {
+                $module = $detailsDecoded['module'] ?? 'System';
+                $target = $detailsDecoded['target'] ?? 'System';
+                $details = $detailsDecoded['text'] ?? '';
+            }
+
+            $actionType = (string) $log->action_type;
+            if (str_contains($actionType, 'create')) {
+                $action = 'Created';
+            } elseif (str_contains($actionType, 'delete')) {
+                $action = 'Deleted';
+            } else {
+                $action = 'Updated';
+            }
+
+            return [
+                'id' => $log->log_ID,
+                'timestamp' => $log->created_at,
+                'user' => $userFullName,
+                'role' => 'Super Admin',
+                'action' => $action,
+                'module' => $module,
+                'target' => $target,
+                'details' => $details,
+            ];
+        });
+
+        return response()->json($formattedLogs);
     }
 
     public function getSuperAdminAuditLogs(Request $request)
@@ -561,7 +1006,7 @@ class SuperAdminConfigController extends Controller
             $branch = DB::table('branches')->where('id', (int) $request->query('branch_id'))->first();
             $query->whereNotNull('t.ticket_ID');
             if ($branch) {
-                app(\App\Services\TicketDashboardService::class)->applyBranchTicketFilter($query, $branch);
+                \Ticketing\Reporting\BranchScope::applyTicketFilter($query, $branch);
             } else {
                 $query->whereRaw('1 = 0');
             }
@@ -1220,6 +1665,8 @@ class SuperAdminConfigController extends Controller
                     }
                 },
             ],
+            'reassignmentLimitEnabled' => 'sometimes|boolean',
+            'maxReassignmentRequests' => 'sometimes|required|integer|min:1|max:100',
         ], [
             'reopenEnabled.boolean' => 'The reopen enabled setting must be true or false.',
             'autoCloseEnabled.boolean' => 'The auto-close enabled setting must be true or false.',
@@ -1545,10 +1992,10 @@ class SuperAdminConfigController extends Controller
             'prefix' => [
                 'required',
                 'string',
-                'max:16',
-                'regex:/^[A-Za-z0-9_-]{1,16}$/',
+                'max:10',
+                'regex:/^[A-Za-z0-9]{1,10}$/',
             ],
-            'includeDeptCode' => 'sometimes|boolean',
+            'includeBranchCode' => 'sometimes|boolean',
             'dateSegment' => 'required|string|in:none,YYYY,YYYYMM,YYYYMMDD',
             'digitLength' => [
                 'required',
@@ -1569,7 +2016,8 @@ class SuperAdminConfigController extends Controller
             ],
         ], [
             'prefix.required' => 'A ticket prefix is required.',
-            'prefix.regex' => 'Prefix can only contain alphanumeric characters, hyphens, and underscores.',
+            'prefix.regex' => 'Prefix can only contain letters and digits (1 to 10 characters).',
+            'prefix.max' => 'Prefix can only contain letters and digits (1 to 10 characters).',
             'dateSegment.required' => 'A valid date segment option must be selected.',
             'dateSegment.in' => 'Date segment must be one of: none, YYYY, YYYYMM, YYYYMMDD.',
             'digitLength.required' => 'A sequential component is strictly required to guarantee unique ticket numbers.',
@@ -1585,7 +2033,7 @@ class SuperAdminConfigController extends Controller
         $validated = $validator->validated();
         $sanitized = [
             'prefix' => strtoupper(trim($validated['prefix'])),
-            'includeDeptCode' => (bool) ($validated['includeDeptCode'] ?? false),
+            'includeBranchCode' => (bool) ($validated['includeBranchCode'] ?? false),
             'dateSegment' => $validated['dateSegment'],
             'digitLength' => (int) $validated['digitLength'],
         ];
@@ -1608,7 +2056,7 @@ class SuperAdminConfigController extends Controller
             $updated['prefix'],
             $updated['digitLength'],
             $updated['dateSegment'],
-            $updated['includeDeptCode'] ? ', department code segment on' : ''
+            !empty($updated['includeBranchCode']) ? ', branch code segment on' : ''
         );
 
         // Audit Log entry in ticket-service
@@ -1723,10 +2171,24 @@ class SuperAdminConfigController extends Controller
 
         $config = \App\Services\TicketConfigurationService::getDefaultsConfig();
 
+        $hasPrioritySlaCols = Schema::hasColumn('ticket_priorities', 'response_time_limit')
+            && Schema::hasColumn('ticket_priorities', 'resolution_time_limit');
+        $priorityCols = ['priority_ID as id', 'priority_name as name', 'color_code as color'];
+        if ($hasPrioritySlaCols) {
+            $priorityCols[] = 'response_time_limit';
+            $priorityCols[] = 'resolution_time_limit';
+        }
         $priorities = DB::table('ticket_priorities')
-            ->select('priority_ID as id', 'priority_name as name', 'color_code as color')
+            ->select($priorityCols)
             ->orderBy('priority_ID')
-            ->get();
+            ->get()
+            ->map(function ($p) {
+                $defaults = $this->prioritySlaDefaults($p->name, $p->response_time_limit ?? null, $p->resolution_time_limit ?? null);
+                $p->response_time_limit = $defaults['response_time_limit'];
+                $p->resolution_time_limit = $defaults['resolution_time_limit'];
+                return $p;
+            })
+            ->values();
 
         $slas = DB::table('slas')
             ->where('is_active', true)
@@ -1955,7 +2417,7 @@ class SuperAdminConfigController extends Controller
             'details' => json_encode([
                 'module' => 'Ticket Defaults Configuration',
                 'target' => 'Default Starting Values',
-                'text' => 'Reset ticket defaults to system baseline (Open status, Low priority, dynamic SLA policy). Applies only to newly created tickets.',
+                'text' => 'Reset ticket defaults to system baseline (Open status, Low priority, Standard SLA policy). Applies only to newly created tickets.',
                 'super_admin' => $adminName,
                 'previous_defaults' => $previousDefaults,
                 'new_defaults' => $reset,

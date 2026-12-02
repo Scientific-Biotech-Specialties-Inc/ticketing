@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Events\LogLevelUpdated;
 use App\Events\NotificationRoutingUpdated;
+use App\Events\PredictiveAnalyticsConfigUpdated;
 use App\Events\SystemStatusUpdated;
 use App\Events\TicketWindowConfigUpdated;
 use App\Models\TicketConfiguration;
@@ -24,14 +25,14 @@ class TicketConfigurationController extends Controller
     protected array $defaults = [
         'number_format' => [
             'prefix' => 'TKT',
-            'includeDeptCode' => false,
+            'includeBranchCode' => false,
             'dateSegment' => 'none',
             'digitLength' => 4,
         ],
         'defaults' => [
             'status' => 'Open',
             'priority' => 'Low',
-            'slaPolicy' => 'dynamic',
+            'slaPolicy' => 'Standard SLA',
         ],
         'limits' => [
             'isUnlimited' => true,
@@ -103,16 +104,37 @@ class TicketConfigurationController extends Controller
         // workingDays uses ISO-8601 numbering: 1 = Monday ... 7 = Sunday.
         'business_hours' => [
             'enabled' => true,
-            'timezone' => 'UTC',
+            'timezone' => 'Asia/Manila',
             'startTime' => '08:00',
             'endTime' => '17:00',
             'workingDays' => [1, 2, 3, 4, 5],
+            'holidays' => [
+                ['date' => '2026-01-01', 'name' => "New Year's Day", 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-04-09', 'name' => 'Araw ng Kagitingan (Day of Valor)', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-05-01', 'name' => 'Labor Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-06-12', 'name' => 'Independence Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-08-21', 'name' => 'Ninoy Aquino Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-08-31', 'name' => 'National Heroes Day', 'recurring' => false, 'enabled' => true],
+                ['date' => '2026-11-01', 'name' => "All Saints' Day", 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-11-30', 'name' => 'Bonifacio Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-08', 'name' => 'Feast of the Immaculate Conception', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-24', 'name' => 'Christmas Eve', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-25', 'name' => 'Christmas Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-30', 'name' => 'Rizal Day', 'recurring' => true, 'enabled' => true],
+                ['date' => '2026-12-31', 'name' => 'Last Day of the Year', 'recurring' => true, 'enabled' => true],
+            ],
         ],
         'windows' => [
             'reopenEnabled' => true,
             'reopenWindowDays' => 2,
             'autoCloseEnabled' => true,
             'autoCloseWindowDays' => 2,
+            // Locks a ticket's chat thread (read-only, Archive tab) once the ticket is Closed.
+            'archiveOnClosureEnabled' => true,
+            // Caps how many reassignment requests one employee may submit for the same ticket.
+            // Disabled means unlimited requests.
+            'reassignmentLimitEnabled' => false,
+            'maxReassignmentRequests' => 3,
         ],
         'file_limits' => [
             'maxFileSizeMB' => 15,
@@ -140,6 +162,9 @@ class TicketConfigurationController extends Controller
         ],
         'log_level' => [
             'level' => 'Info',
+        ],
+        'predictive_analytics' => [
+            'enabled' => true,
         ],
         'messaging' => [
             'default_participants' => 'customer_cs',
@@ -237,7 +262,181 @@ class TicketConfigurationController extends Controller
                 'burst_cooldown_seconds' => 300,
             ],
         ],
+        // Automatic step up of an escalation from the team lead to the branch admin when the team
+        // lead takes no action in time. Priorities are keyed by name here and stored keyed by
+        // priority id (see escalationStepUpDefaults()); clock is "wall" or "business".
+        'escalation_step_up' => [
+            'enabled' => true,
+            'reminder_percent' => 75,
+            'priorities' => [
+                'Critical' => ['minutes' => 60, 'clock' => 'wall'],
+                'High' => ['minutes' => 240, 'clock' => 'wall'],
+                'Medium' => ['minutes' => 480, 'clock' => 'business'],
+                'Low' => ['minutes' => 1440, 'clock' => 'business'],
+            ],
+            'fallback' => ['minutes' => 480, 'clock' => 'business'],
+            'branches' => [],
+        ],
     ];
+
+    /** Step up windows run from 15 minutes to one week. */
+    private const STEP_UP_MIN_MINUTES = 15;
+    private const STEP_UP_MAX_MINUTES = 10080;
+
+    /**
+     * The step up defaults with priority names turned into ids from ticket_priorities (shared
+     * database). Null when the priorities cannot be read, so nothing half resolved is persisted.
+     */
+    protected function escalationStepUpDefaults(): ?array
+    {
+        try {
+            $ids = DB::table('ticket_priorities')->pluck('priority_ID', 'priority_name')
+                ->mapWithKeys(fn ($id, $name) => [strtolower(trim((string) $name)) => (int) $id])->all();
+        } catch (\Throwable $e) {
+            Log::warning('Cannot resolve escalation step up priorities: ' . $e->getMessage());
+            return null;
+        }
+
+        $value = $this->defaults['escalation_step_up'];
+        $priorities = [];
+        foreach ($value['priorities'] as $name => $entry) {
+            $id = $ids[strtolower($name)] ?? null;
+            if ($id) {
+                $priorities[(string) $id] = $entry;
+            }
+        }
+        $value['priorities'] = (object) $priorities;
+        $value['branches'] = (object) [];
+
+        return $value;
+    }
+
+    /**
+     * The stored step up section; on first use the id keyed defaults are resolved and persisted
+     * once, so ids are never hardcoded and never recomputed.
+     */
+    protected function escalationStepUpValue(): array
+    {
+        $stored = TicketConfiguration::where('key', 'escalation_step_up')->value('value');
+        if (is_string($stored)) {
+            $stored = json_decode($stored, true);
+        }
+        if (is_array($stored) && !empty($stored)) {
+            return $stored;
+        }
+
+        $resolved = $this->escalationStepUpDefaults();
+        if ($resolved === null) {
+            return $this->defaults['escalation_step_up'];
+        }
+        TicketConfiguration::setByKey('escalation_step_up', $resolved);
+
+        return json_decode(json_encode($resolved), true);
+    }
+
+    /**
+     * Validate and normalize a step up payload. Returns [value, errors].
+     *
+     * @return array{0: array|null, 1: array<string, string[]>}
+     */
+    protected function validateEscalationStepUp(array $payload): array
+    {
+        $errors = [];
+        $add = function (string $field, string $message) use (&$errors) {
+            $errors[$field][] = $message;
+        };
+        $priorityIds = DB::table('ticket_priorities')->pluck('priority_ID')->map(fn ($id) => (int) $id)->all();
+        $branchIds = DB::table('branches')->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $entry = function ($raw, string $field) use ($add): ?array {
+            if (!is_array($raw)) {
+                $add($field, 'Each window needs minutes and a clock.');
+                return null;
+            }
+            $minutes = $raw['minutes'] ?? null;
+            $ok = true;
+            if (filter_var($minutes, FILTER_VALIDATE_INT) === false
+                || (int) $minutes < self::STEP_UP_MIN_MINUTES || (int) $minutes > self::STEP_UP_MAX_MINUTES) {
+                $add("{$field}.minutes", 'Minutes must be a whole number from ' . self::STEP_UP_MIN_MINUTES . ' to ' . self::STEP_UP_MAX_MINUTES . ' (one week).');
+                $ok = false;
+            }
+            if (!in_array($raw['clock'] ?? null, ['wall', 'business'], true)) {
+                $add("{$field}.clock", 'Clock must be wall or business.');
+                $ok = false;
+            }
+
+            return $ok ? ['minutes' => (int) $minutes, 'clock' => $raw['clock']] : null;
+        };
+        $priorities = function ($raw, string $field) use ($add, $entry, $priorityIds): array {
+            $out = [];
+            if ($raw === null) {
+                return $out;
+            }
+            if (!is_array($raw)) {
+                $add($field, 'Priorities must be a map of priority id to window.');
+                return $out;
+            }
+            foreach ($raw as $key => $window) {
+                if (!ctype_digit((string) $key) || !in_array((int) $key, $priorityIds, true)) {
+                    $add("{$field}.{$key}", "Priority {$key} does not exist.");
+                    continue;
+                }
+                $value = $entry($window, "{$field}.{$key}");
+                if ($value !== null) {
+                    $out[(string) (int) $key] = $value;
+                }
+            }
+
+            return $out;
+        };
+
+        if (!array_key_exists('enabled', $payload) || !is_bool($payload['enabled'])) {
+            $add('enabled', 'Enabled must be true or false.');
+        }
+        $percent = $payload['reminder_percent'] ?? null;
+        if (filter_var($percent, FILTER_VALIDATE_INT) === false || (int) $percent < 50 || (int) $percent > 95) {
+            $add('reminder_percent', 'Reminder percent must be a whole number from 50 to 95.');
+        }
+        $systemPriorities = $priorities($payload['priorities'] ?? [], 'priorities');
+        $fallback = $entry($payload['fallback'] ?? null, 'fallback');
+
+        $branches = [];
+        $rawBranches = $payload['branches'] ?? [];
+        if (!is_array($rawBranches)) {
+            $add('branches', 'Branches must be a map of branch id to override.');
+            $rawBranches = [];
+        }
+        foreach ($rawBranches as $branchId => $branch) {
+            $field = "branches.{$branchId}";
+            if (!ctype_digit((string) $branchId) || !in_array((int) $branchId, $branchIds, true)) {
+                $add($field, "Branch {$branchId} does not exist.");
+                continue;
+            }
+            if (!is_array($branch)) {
+                $add($field, 'Each branch override needs an enabled flag and priorities.');
+                continue;
+            }
+            if (array_key_exists('enabled', $branch) && !is_bool($branch['enabled'])) {
+                $add("{$field}.enabled", 'Enabled must be true or false.');
+            }
+            $branches[(string) (int) $branchId] = [
+                'enabled' => array_key_exists('enabled', $branch) ? (bool) $branch['enabled'] : true,
+                'priorities' => (object) $priorities($branch['priorities'] ?? [], "{$field}.priorities"),
+            ];
+        }
+
+        if (!empty($errors)) {
+            return [null, $errors];
+        }
+
+        return [[
+            'enabled' => (bool) $payload['enabled'],
+            'reminder_percent' => (int) $percent,
+            'priorities' => (object) $systemPriorities,
+            'fallback' => $fallback,
+            'branches' => (object) $branches,
+        ], []];
+    }
 
     /**
      * Verify that the request is authorized to modify system configuration.
@@ -413,6 +612,10 @@ class TicketConfigurationController extends Controller
         foreach ($this->defaults as $key => $defaultVal) {
             $result[$key] = $configs[$key] ?? $defaultVal;
         }
+        if (is_array($result['business_hours'] ?? null) && !array_key_exists('holidays', $result['business_hours'])) {
+            $result['business_hours']['holidays'] = $this->defaults['business_hours']['holidays'];
+        }
+        $result['escalation_step_up'] = $this->escalationStepUpValue();
 
         return response()->json($result);
     }
@@ -422,7 +625,11 @@ class TicketConfigurationController extends Controller
      */
     public function showWindows(): JsonResponse
     {
-        $value = TicketConfiguration::getByKey('windows', $this->defaults['windows']);
+        // Merge over defaults so rows saved before a field existed still return every key.
+        $value = array_merge(
+            $this->defaults['windows'],
+            (array) TicketConfiguration::getByKey('windows', $this->defaults['windows'])
+        );
 
         return response()->json(array_merge([
             'key' => 'windows',
@@ -567,6 +774,31 @@ class TicketConfigurationController extends Controller
     }
 
     /**
+     * Dedicated endpoint to view predictive analytics toggle state.
+     */
+    public function showPredictiveAnalytics(): JsonResponse
+    {
+        $value = TicketConfiguration::getByKey('predictive_analytics', $this->defaults['predictive_analytics']);
+        $enabled = is_array($value)
+            ? (bool) ($value['enabled'] ?? true)
+            : (bool) $value;
+
+        return response()->json([
+            'key' => 'predictive_analytics',
+            'value' => ['enabled' => $enabled],
+            'enabled' => $enabled,
+        ]);
+    }
+
+    /**
+     * Dedicated endpoint to update predictive analytics toggle state independently.
+     */
+    public function updatePredictiveAnalytics(Request $request): JsonResponse
+    {
+        return $this->update($request, 'predictive_analytics');
+    }
+
+    /**
      * Get a specific configuration section.
      */
     public function show(string $key): JsonResponse
@@ -578,16 +810,28 @@ class TicketConfigurationController extends Controller
         if ($normalizedKey === 'files') {
             $normalizedKey = 'file_limits';
         }
+        if ($normalizedKey === 'escalation_step_up') {
+            return response()->json(['key' => $normalizedKey, 'value' => $this->escalationStepUpValue()]);
+        }
         $value = TicketConfiguration::getByKey($normalizedKey, $this->defaults[$normalizedKey] ?? null);
 
         if ($value === null) {
             return response()->json(['message' => "Configuration section '{$key}' not found."], 404);
         }
 
-        return response()->json([
+        if ($normalizedKey === 'business_hours' && is_array($value) && !array_key_exists('holidays', $value)) {
+            $value['holidays'] = $this->defaults['business_hours']['holidays'];
+        }
+
+        $response = [
             'key' => $normalizedKey,
             'value' => $value,
-        ]);
+        ];
+        if ($normalizedKey === 'business_hours') {
+            $response['default_holidays'] = $this->defaults['business_hours']['holidays'];
+        }
+
+        return response()->json($response);
     }
 
     /**
@@ -639,6 +883,9 @@ class TicketConfigurationController extends Controller
                         },
                     ],
                     'autoCloseEnabled' => 'sometimes|boolean',
+                    'archiveOnClosureEnabled' => 'sometimes|boolean',
+                    'reassignmentLimitEnabled' => 'sometimes|boolean',
+                    'maxReassignmentRequests' => 'sometimes|required|integer|min:1|max:100',
                     'autoCloseWindowDays' => [
                         'sometimes',
                         'required',
@@ -662,6 +909,11 @@ class TicketConfigurationController extends Controller
                 $validator = Validator::make($payload, $rules, [
                     'reopenEnabled.boolean' => 'The reopen enabled setting must be true or false.',
                     'autoCloseEnabled.boolean' => 'The auto-close enabled setting must be true or false.',
+                    'archiveOnClosureEnabled.boolean' => 'The message archival setting must be true or false.',
+                    'reassignmentLimitEnabled.boolean' => 'The reassignment limit setting must be true or false.',
+                    'maxReassignmentRequests.integer' => 'The reassignment request limit must be a whole number.',
+                    'maxReassignmentRequests.min' => 'The reassignment request limit must be at least 1.',
+                    'maxReassignmentRequests.max' => 'The reassignment request limit cannot exceed 100.',
                 ]);
 
                 if ($validator->fails()) {
@@ -692,11 +944,26 @@ class TicketConfigurationController extends Controller
                     ? (int) $validated['autoCloseWindowDays']
                     : (int) ($current['autoCloseWindowDays'] ?? 2);
 
+                $archiveOnClosureEnabled = array_key_exists('archiveOnClosureEnabled', $validated)
+                    ? (bool) $validated['archiveOnClosureEnabled']
+                    : (bool) ($current['archiveOnClosureEnabled'] ?? true);
+
+                $reassignmentLimitEnabled = array_key_exists('reassignmentLimitEnabled', $validated)
+                    ? (bool) $validated['reassignmentLimitEnabled']
+                    : (bool) ($current['reassignmentLimitEnabled'] ?? false);
+
+                $maxReassignmentRequests = array_key_exists('maxReassignmentRequests', $validated)
+                    ? (int) $validated['maxReassignmentRequests']
+                    : (int) ($current['maxReassignmentRequests'] ?? 3);
+
                 $value = [
                     'reopenEnabled' => $reopenEnabled,
                     'reopenWindowDays' => $reopenWindowDays,
                     'autoCloseEnabled' => $autoCloseEnabled,
                     'autoCloseWindowDays' => $autoCloseWindowDays,
+                    'archiveOnClosureEnabled' => $archiveOnClosureEnabled,
+                    'reassignmentLimitEnabled' => $reassignmentLimitEnabled,
+                    'maxReassignmentRequests' => max(1, $maxReassignmentRequests),
                 ];
 
                 $record = TicketConfiguration::setByKey('windows', $value);
@@ -707,7 +974,11 @@ class TicketConfigurationController extends Controller
                 // Audit logging capturing the acting super admin
                 $reopenText = $reopenEnabled ? "Enabled ({$reopenWindowDays} days)" : "Disabled";
                 $autoCloseText = $autoCloseEnabled ? "Enabled ({$autoCloseWindowDays} days)" : "Disabled";
-                $auditText = "Updated ticket lifecycle windows: Customer Reopen is {$reopenText}, Auto-Close is {$autoCloseText}. Changes apply only to subsequent lifecycle actions.";
+                $archiveText = $archiveOnClosureEnabled ? 'Enabled' : 'Disabled';
+                $reassignText = $reassignmentLimitEnabled
+                    ? "Limited ({$value['maxReassignmentRequests']} per employee per ticket)"
+                    : 'Unlimited';
+                $auditText = "Updated ticket lifecycle windows: Customer Reopen is {$reopenText}, Auto-Close is {$autoCloseText}, Message Archival on Closure is {$archiveText}, Reassignment Requests are {$reassignText}. Changes apply only to subsequent lifecycle actions.";
 
                 $this->logAudit(
                     $request,
@@ -734,7 +1005,7 @@ class TicketConfigurationController extends Controller
             case 'number_format':
                 $validator = Validator::make($payload, [
                     'prefix' => ['required', 'string', 'max:16', 'regex:/^[A-Za-z0-9_-]{1,16}$/'],
-                    'includeDeptCode' => 'sometimes|boolean',
+                    'includeBranchCode' => 'sometimes|boolean',
                     'dateSegment' => 'required|string|in:none,YYYY,YYYYMM,YYYYMMDD',
                     'digitLength' => 'required|integer|min:3|max:8',
                 ], [
@@ -757,7 +1028,7 @@ class TicketConfigurationController extends Controller
                 $validated = $validator->validated();
                 $value = [
                     'prefix' => strtoupper(trim($validated['prefix'])),
-                    'includeDeptCode' => (bool) ($validated['includeDeptCode'] ?? false),
+                    'includeBranchCode' => (bool) ($validated['includeBranchCode'] ?? false),
                     'dateSegment' => $validated['dateSegment'],
                     'digitLength' => (int) $validated['digitLength'],
                 ];
@@ -949,6 +1220,36 @@ class TicketConfigurationController extends Controller
                     'value' => $record->value,
                 ]);
 
+            case 'escalation_step_up':
+                [$value, $errors] = $this->validateEscalationStepUp(is_array($payload) ? $payload : []);
+                if ($value === null) {
+                    return response()->json([
+                        'message' => 'Validation Error: Invalid escalation step up configuration.',
+                        'errors' => $errors,
+                    ], 422);
+                }
+
+                $before = $this->escalationStepUpValue();
+                $record = TicketConfiguration::setByKey('escalation_step_up', $value);
+                $this->clearConfigCache('escalation_step_up');
+                $this->logAudit(
+                    $request,
+                    'config_update',
+                    'SLA & Escalation',
+                    'Escalation Step Up',
+                    $value['enabled']
+                        ? 'Updated automatic step up from team lead to branch admin (reminder at ' . $value['reminder_percent'] . ' percent, ' . count((array) $value['branches']) . ' branch overrides). Applies to escalations started from now on.'
+                        : 'Switched off automatic step up from team lead to branch admin. Open countdowns stop on the next scheduler run.',
+                    $before,
+                    $record->value
+                );
+
+                return response()->json([
+                    'message' => 'Escalation step up configuration updated successfully.',
+                    'key' => 'escalation_step_up',
+                    'value' => $record->value,
+                ]);
+
             case 'business_hours':
                 $validator = Validator::make($payload, [
                     'enabled' => 'required|boolean',
@@ -957,15 +1258,30 @@ class TicketConfigurationController extends Controller
                     'endTime' => ['required', 'string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
                     'workingDays' => 'required|array|min:1',
                     'workingDays.*' => 'integer|between:1,7',
+                    'holidays' => 'sometimes|array|max:200',
+                    'holidays.*.date' => ['required', 'string', 'regex:/^\d{4}-\d{2}-\d{2}$/'],
+                    'holidays.*.name' => 'required|string|max:120',
+                    'holidays.*.recurring' => 'sometimes|boolean',
+                    'holidays.*.enabled' => 'sometimes|boolean',
                 ], [
                     'timezone.in' => 'Please choose a valid timezone.',
                     'startTime.regex' => 'Start time must use the HH:MM format.',
                     'endTime.regex' => 'End time must use the HH:MM format.',
                     'workingDays.min' => 'Select at least one working day.',
+                    'holidays.*.date.regex' => 'Each holiday date must use the YYYY-MM-DD format.',
+                    'holidays.*.name.required' => 'Each holiday must have a name.',
                 ]);
                 $validator->after(function ($v) use ($payload) {
                     if (($payload['startTime'] ?? '') >= ($payload['endTime'] ?? '')) {
                         $v->errors()->add('endTime', 'End time must be later than start time.');
+                    }
+                    foreach ((array) ($payload['holidays'] ?? []) as $index => $holiday) {
+                        $dateStr = (string) ($holiday['date'] ?? '');
+                        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $dateStr, $m)) {
+                            if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+                                $v->errors()->add("holidays.{$index}.date", "Holiday date '{$dateStr}' is not a valid calendar date.");
+                            }
+                        }
                     }
                 });
                 if ($validator->fails()) {
@@ -977,12 +1293,21 @@ class TicketConfigurationController extends Controller
                 $validated = $validator->validated();
                 $days = array_values(array_unique(array_map('intval', $validated['workingDays'])));
                 sort($days);
+
+                $existingBusinessHours = TicketConfiguration::getByKey('business_hours', $this->defaults['business_hours']);
+                $holidays = array_key_exists('holidays', $payload)
+                    ? $this->normalizeHolidays((array) ($validated['holidays'] ?? []))
+                    : (is_array($existingBusinessHours) && array_key_exists('holidays', $existingBusinessHours)
+                        ? $existingBusinessHours['holidays']
+                        : $this->defaults['business_hours']['holidays']);
+
                 $value = [
                     'enabled' => (bool) $validated['enabled'],
                     'timezone' => $validated['timezone'],
                     'startTime' => $validated['startTime'],
                     'endTime' => $validated['endTime'],
                     'workingDays' => $days,
+                    'holidays' => $holidays,
                 ];
                 break;
 
@@ -991,6 +1316,29 @@ class TicketConfigurationController extends Controller
                     'transitions' => 'sometimes|array',
                 ]);
                 $value = $request->has('transitions') ? $request->input('transitions') : $payload;
+
+                // Allowed lists may name a system state or a custom status key ("custom:<id>").
+                // Only the format is checked: custom statuses live in ticket-service, which
+                // ignores unknown or archived ids when it reads the rules.
+                if (is_array($value)) {
+                    $stateNames = array_keys($this->defaults['transitions']);
+                    $invalid = [];
+                    foreach ($value as $state => $rule) {
+                        foreach ((array) (is_array($rule) ? ($rule['allowed'] ?? []) : []) as $target) {
+                            $ok = is_string($target)
+                                && (in_array($target, $stateNames, true) || preg_match('/^custom:\d+$/', $target));
+                            if (!$ok) {
+                                $invalid[] = is_scalar($target) ? (string) $target : gettype($target);
+                            }
+                        }
+                    }
+                    if (!empty($invalid)) {
+                        return response()->json([
+                            'message' => 'Unknown status in the transition rules: ' . implode(', ', array_unique($invalid)) . '.',
+                            'errors' => ['transitions' => ['Allowed statuses must be a system status or a custom:<id> key.']],
+                        ], 422);
+                    }
+                }
                 break;
 
             case 'company_info':
@@ -1197,6 +1545,72 @@ class TicketConfigurationController extends Controller
                     'level' => $newLevel,
                 ]);
 
+            case 'predictive_analytics':
+                $enabledInput = is_array($payload) && array_key_exists('enabled', $payload)
+                    ? $payload['enabled']
+                    : $request->input('enabled');
+
+                $validator = Validator::make(['enabled' => $enabledInput], [
+                    'enabled' => 'required|boolean',
+                ], [
+                    'enabled.required' => 'The enabled flag is required.',
+                    'enabled.boolean' => 'The enabled flag must be true or false.',
+                ]);
+
+                if ($validator->fails()) {
+                    return response()->json([
+                        'message' => 'Validation Error: Invalid predictive analytics configuration.',
+                        'errors' => $validator->errors(),
+                    ], 422);
+                }
+
+                $newEnabled = (bool) $validator->validated()['enabled'];
+                $before = TicketConfiguration::getByKey('predictive_analytics', $this->defaults['predictive_analytics']);
+                $oldEnabled = is_array($before) ? (bool) ($before['enabled'] ?? true) : (bool) $before;
+
+                $value = ['enabled' => $newEnabled];
+                $record = TicketConfiguration::setByKey('predictive_analytics', $value);
+
+                try {
+                    Cache::forever('system:config:predictive_analytics', $newEnabled ? '1' : '0');
+                    Redis::set('system:config:predictive_analytics', json_encode($value));
+                } catch (\Throwable $e) {
+                    Log::warning('Failed setting Redis predictive_analytics flag: ' . $e->getMessage());
+                }
+                $this->clearConfigCache('predictive_analytics');
+
+                $actingUserId = $request->user()?->emp_id ?? $request->user()?->id ?? null;
+                try {
+                    event(new PredictiveAnalyticsConfigUpdated($value, $actingUserId));
+                } catch (\Throwable $e) {
+                    Log::warning('Broadcasting PredictiveAnalyticsConfigUpdated failed: ' . $e->getMessage());
+                }
+
+                $oldLabel = $oldEnabled ? 'Enabled' : 'Disabled';
+                $newLabel = $newEnabled ? 'Enabled' : 'Disabled';
+                $auditText = $newEnabled
+                    ? "Enabled Predictive Analytics ({$oldLabel} -> {$newLabel}). Predictive dashboards, forecast reports, and scheduled forecast runs are active."
+                    : "Disabled Predictive Analytics ({$oldLabel} -> {$newLabel}). Predictive dashboards, forecast reports, and scheduled forecast runs are paused.";
+
+                $this->logAudit(
+                    $request,
+                    'config_update',
+                    'Data & Integrations',
+                    'Predictive Analytics',
+                    $auditText,
+                    ['enabled' => $oldEnabled],
+                    ['enabled' => $newEnabled]
+                );
+
+                return response()->json([
+                    'message' => $newEnabled
+                        ? 'Predictive analytics enabled successfully.'
+                        : 'Predictive analytics disabled successfully.',
+                    'key' => 'predictive_analytics',
+                    'value' => $record->value,
+                    'enabled' => $newEnabled,
+                ]);
+
             case 'messaging':
                 $validator = Validator::make($payload, [
                     'default_participants' => 'sometimes|string',
@@ -1284,13 +1698,15 @@ class TicketConfigurationController extends Controller
             $this->clearConfigCache('business_hours');
             $dayNames = [1 => 'Mon', 2 => 'Tue', 3 => 'Wed', 4 => 'Thu', 5 => 'Fri', 6 => 'Sat', 7 => 'Sun'];
             $daysText = implode(', ', array_map(fn ($d) => $dayNames[$d] ?? $d, $value['workingDays']));
+            $activeHolidays = count(array_filter((array) ($value['holidays'] ?? []), fn ($h) => (bool) ($h['enabled'] ?? true)));
+            $holidayNote = $activeHolidays > 0 ? " Excluding {$activeHolidays} configured holiday(s)." : '';
             $this->logAudit(
                 $request,
                 'config_update',
                 'SLA Configuration',
                 'Business Hours',
                 $value['enabled']
-                    ? "SLA business hours set to {$value['startTime']} to {$value['endTime']} ({$value['timezone']}) on {$daysText}. Applies to SLA deadlines calculated from now on."
+                    ? "SLA business hours set to {$value['startTime']} to {$value['endTime']} ({$value['timezone']}) on {$daysText}.{$holidayNote} Applies to SLA deadlines calculated from now on."
                     : 'SLA business hours disabled: SLA limits now count around the clock. Applies to SLA deadlines calculated from now on.'
             );
         } elseif ($normalizedKey === 'number_format') {
@@ -1366,9 +1782,12 @@ class TicketConfigurationController extends Controller
 
         $before = TicketConfiguration::getByKey($normalizedKey, $this->defaults[$normalizedKey]);
         $defaultValue = $this->defaults[$normalizedKey];
+        if ($normalizedKey === 'escalation_step_up') {
+            $defaultValue = $this->escalationStepUpDefaults() ?? $defaultValue;
+        }
         $record = TicketConfiguration::setByKey($normalizedKey, $defaultValue);
 
-        if (in_array($normalizedKey, ['transitions', 'business_hours'], true)) {
+        if (in_array($normalizedKey, ['transitions', 'business_hours', 'escalation_step_up'], true)) {
             $this->clearConfigCache($normalizedKey);
         }
 
@@ -1410,6 +1829,15 @@ class TicketConfigurationController extends Controller
             $this->clearConfigCache('log_level');
         }
 
+        if ($normalizedKey === 'predictive_analytics') {
+            try {
+                Cache::forever('system:config:predictive_analytics', '1');
+                Redis::set('system:config:predictive_analytics', json_encode($defaultValue));
+                event(new PredictiveAnalyticsConfigUpdated($defaultValue, null));
+            } catch (\Throwable $e) {}
+            $this->clearConfigCache('predictive_analytics');
+        }
+
         if ($normalizedKey === 'company_info') {
             $this->clearConfigCache('company_info');
         }
@@ -1449,5 +1877,41 @@ class TicketConfigurationController extends Controller
             'key' => $normalizedKey,
             'value' => $record->value,
         ]);
+    }
+
+    /**
+     * Normalize, deduplicate, and chronologically sort holiday entries.
+     */
+    protected function normalizeHolidays(array $holidays): array
+    {
+        $byKey = [];
+        foreach ($holidays as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $date = trim((string) ($entry['date'] ?? ''));
+            $name = trim((string) ($entry['name'] ?? ''));
+            if ($date === '' || $name === '') {
+                continue;
+            }
+            $recurring = array_key_exists('recurring', $entry) ? (bool) $entry['recurring'] : false;
+            $enabled = array_key_exists('enabled', $entry) ? (bool) $entry['enabled'] : true;
+            $dedupeKey = $recurring ? 'm-' . substr($date, 5, 5) : 'd-' . $date;
+            $byKey[$dedupeKey] = [
+                'date' => $date,
+                'name' => $name,
+                'recurring' => $recurring,
+                'enabled' => $enabled,
+            ];
+        }
+
+        $result = array_values($byKey);
+        usort($result, function ($a, $b) {
+            $keyA = ($a['recurring'] ? '0-' . substr($a['date'], 5, 5) : '1-' . $a['date']);
+            $keyB = ($b['recurring'] ? '0-' . substr($b['date'], 5, 5) : '1-' . $b['date']);
+            return strcmp($keyA, $keyB);
+        });
+
+        return $result;
     }
 }

@@ -31,6 +31,7 @@ function TestAuthConsumer() {
     <div>
       <span data-testid="is-loading">{isLoading ? 'true' : 'false'}</span>
       <span data-testid="is-auth">{isAuthenticated ? 'true' : 'false'}</span>
+      <span data-testid="user-name">{user?.name || 'none'}</span>
       <span data-testid="user-email">{user?.email || 'none'}</span>
       <span data-testid="user-role">{user ? resolveUserRole(user) : 'none'}</span>
       <button
@@ -268,5 +269,32 @@ describe('AuthContext and session management (AC-1, AC-15, AC-20)', () => {
     expect(screen.getByTestId('user-email').textContent).toBe('none');
     // Ensure axios was NOT called to silently refresh token
     expect(axiosInstance.post).not.toHaveBeenCalledWith('/auth/refresh', expect.anything(), expect.anything());
+  });
+
+  it('populates user.name from client_name when /me returns a customer model without name', async () => {
+    tokenStore.getToken.mockReturnValue('customer-token');
+    axiosInstance.get.mockResolvedValueOnce({
+      data: {
+        user: {
+          id: 9,
+          client_name: "St. Luke's Medical Center",
+          email: 'contact@stlukes.test',
+        },
+        token: 'customer-token',
+        is_first_login: false,
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <TestAuthConsumer />
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('is-loading').textContent).toBe('false');
+    });
+
+    expect(screen.getByTestId('user-name').textContent).toBe("St. Luke's Medical Center");
   });
 });

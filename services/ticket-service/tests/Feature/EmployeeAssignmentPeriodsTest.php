@@ -60,7 +60,7 @@ class EmployeeAssignmentPeriodsTest extends TestCase
 
         foreach ([self::BRANCH => 'spec39-main', self::OTHER_BRANCH => 'spec39-other'] as $id => $slug) {
             DB::table('branches')->updateOrInsert(['id' => $id], [
-                'slug' => $slug, 'name' => "Spec39 {$id}", 'code' => "T{$id}", 'region' => 'Test',
+                'slug' => $slug, 'name' => "Spec39 {$id}", 'code' => "T{$id}", 
                 'is_active' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }
@@ -98,7 +98,7 @@ class EmployeeAssignmentPeriodsTest extends TestCase
 
     private function cleanUp(): void
     {
-        DB::table('tickets')->whereIn('branch_id', [self::BRANCH, self::OTHER_BRANCH])->delete();
+        DB::table('tickets')->whereIn('branch_id', [(string) self::BRANCH, (string) self::OTHER_BRANCH])->delete();
         DB::table('employees')->where('email', 'like', '%@spec0039.test')->delete();
         DB::table('sla_rules')->where('priority', self::RULE_PRIORITY)->delete();
     }

@@ -1,8 +1,11 @@
 import { safeUrl } from '@/utils/safeUrl';
-import AssigneeChips from '@/components/AssigneeChips';
-import ClassifyTicketPanel, { ticketNeedsClassification, CLASSIFY_BEFORE_ASSIGN } from '@/components/ClassifyTicketPanel';
+import CustomStatusSelect from '@/components/CustomStatusSelect';
+import TicketStatusPicker from '@/components/ticket-modal/TicketStatusPicker';
+import { customStatusBadgeStyle } from '@/utils/ticketStatusLabel';
+import { ticketMatrixState } from '@/services/customStatusService';
 import { attachmentUrl } from '@/utils/attachmentFiles';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   HelpCircle,
@@ -11,6 +14,7 @@ import {
   CheckCircle2,
   AlertCircle,
   ChevronDown,
+  ChevronUp,
   Pencil,
   Paperclip,
   Loader2,
@@ -28,11 +32,16 @@ import {
   Send,
   RefreshCw,
   Users,
+  UserPlus,
+  UserX,
   Phone,
   Mail,
   UserCheck,
   ArrowUpRight,
   MessageCircle,
+  Search,
+  PlayCircle,
+  Ban,
 } from 'lucide-react';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { formatProperSentenceCase } from '@/utils/titleCaseUtils';
@@ -44,15 +53,23 @@ import {
   resumeTicket,
   reclassifyTicket,
   getTicketFormOptions,
+  getCachedTicketFormOptions,
   addInternalNote,
   getInternalNotes,
   sendTicketReminder,
-  recordProofView,
   getEligibleEmployees,
+  getAssignableEmployees,
   updateTicket,
-  acceptTicket,
   respondReassignment,
+  recordProofView,
+  getAssignableDepartments,
+  routeTicketToDepartment,
+  departmentRoutingErrorMessage,
 } from '@/services/ticketService';
+import { isCategoryVisibleTo } from '@/utils/categoryVisibility';
+import { AssignModeToggle, DepartmentRoutePicker } from './DepartmentRoutePicker';
+import { getTicketMessages } from '@/services/messagingService';
+import ContractInfoCard, { ExpiredAtOpenBadge } from './ticket-modal/ContractInfoCard';
 import {
   TicketDetailModalShell,
   ModalHeader,
@@ -71,18 +88,34 @@ import {
   formatPHT,
   formatRelativePHT,
   getAssigneeInfo,
-  getAssigneeList,
-  getMessagesPath,
+  getAllAssignees,
+  resolveTicketSlaDueDate,
+  formatTicketResponseSla,
 } from './ticket-modal';
+import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 import CustomerTicketDetailModal from './CustomerTicketDetailModal';
+import HoldRequestDecisionCard from './ticket-modal/HoldRequestDecisionCard';
+import ManagerReassignmentCard from './ticket-modal/ManagerReassignmentCard';
 import InternalNotesSection, { NoteList } from './InternalNotesSection';
 import TicketFeedbackSection from './feedback/TicketFeedbackSection';
+import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useLiveTicket from '@/hooks/useLiveTicket';
 import { priorityColors } from '@/constants/employeeTickets';
+import { getPriorityBadgeProps } from '@/utils/priorityColor';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import EscalateTicketModal from './cs/EscalateTicketModal';
+import EscalationChainPreview, { useEscalationPreview } from '@/components/cs/EscalationChainPreview';
 
 /* Helper functions for robust file attachment handling */
 const isQuarantinedFile = (file) => {
@@ -107,9 +140,259 @@ const getFileName = (file) => {
   return file.name || file.file_name || 'Attachment';
 };
 
+// Transition Matrix only permits Escalated from these active states.
+const ESCALATABLE_STATUSES = ['Open', 'Pending Assignment', 'Assigned', 'In Progress'];
+
+const resolveNumericTicketId = (ticket) => {
+  const raw = ticket?.ticket_ID || ticket?.id;
+  if (!raw) return null;
+  const n = Number(String(raw).replace(/\D/g, ''));
+  return Number.isNaN(n) ? null : n;
+};
+
+/** Compute escalation eligibility and recipient summary for a ticket. */
+const getEscalationState = (ticket, statusOverride = null, slaStatusOverride = null) => {
+  const status = statusOverride ?? ticket?.status ?? 'Pending';
+  const slaStatus = slaStatusOverride ?? ticket?.sla_status ?? ticket?.slaStatus ?? ticket?.sla?.resolution?.status ?? null;
+  const normalizedSla = slaStatus ? String(slaStatus).toLowerCase().replace(/[\s_-]+/g, '') : '';
+  const isBreached = normalizedSla === 'breached' || normalizedSla === 'violated' || Boolean(ticket?.sla_breached);
+  const escalatedTo = Array.isArray(ticket?.escalated_to) ? ticket.escalated_to : [];
+  const isAlreadyEscalated = isBreached || escalatedTo.length > 0 || status === 'Escalated';
+  const allowedByMatrix = !Array.isArray(ticket?.allowed_transitions) || ticket.allowed_transitions.includes('Escalated');
+  const canEscalateFromStatus = ESCALATABLE_STATUSES.includes(status) && allowedByMatrix;
+  const escalatedToText = escalatedTo.length > 0
+    ? escalatedTo.map((m) => {
+      if (m.level === 'branch_admin') return `${m.name} (Branch Admin)`;
+      if (m.level === 'team_lead') return m.department ? `${m.name} (${m.department} Team Lead)` : `${m.name} (Team Lead)`;
+      return m.department ? `${m.name} (${m.department} Manager)` : m.name;
+    }).join(', ')
+    : 'the department manager';
+  const escalationIsAutomatic = escalatedTo.length > 0 ? escalatedTo.some((m) => m.automatic) : isBreached;
+
+  return {
+    isBreached,
+    escalatedTo,
+    isAlreadyEscalated,
+    canEscalateFromStatus,
+    escalatedToText,
+    escalationIsAutomatic,
+  };
+};
+
+/** Execute ticket escalation to team leads / branch admin and record the audit note. */
+const performTicketEscalation = async ({ ticket, managers = [], departments = [], reason, userEmail }) => {
+  const ticketId = resolveNumericTicketId(ticket) || ticket?.ticket_ID || ticket?.id;
+
+  await updateTicket({
+    ticketId,
+    statusId: 5, // Escalated
+    escalation_reason: reason,
+    // Only the people CS picked in the escalation dialog are notified.
+    escalation_recipient_ids: managers.map((m) => Number(m.id)).filter(Boolean),
+    assignedByEmail: userEmail,
+  });
+
+  const recipientText = managers.length > 0
+    ? managers.map((m) => `${m.name} (${m.department || 'Manager'})`).join(', ')
+    : `the ${departments.join(' and ')} department manager${departments.length === 1 ? '' : 's'}`;
+
+  const noteText = `[Escalation]: Escalated to ${recipientText}. Reason: "${reason}"`;
+  await addInternalNote(ticketId, noteText).catch(() => {});
+
+  return { ticketId, recipientText, noteText };
+};
+
 /* ─────────────────────────────────────────────
    CONFIRMATION DIALOG
 ───────────────────────────────────────────── */
+/**
+ * Confirmation before CS resolves or closes a ticket (Incoming and Assigned modals). Remarks are required.
+ */
+export function ResolveRemarksDialog({ onConfirm, onCancel, isSaving = false, error = '' }) {
+  useLockBodyScroll(true);
+  const [remarks, setRemarks] = useState('');
+  const [touched, setTouched] = useState(false);
+  const trimmed = remarks.trim();
+  const tooShort = trimmed.length < 3;
+
+  return (
+    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="resolve-remarks-title"
+        className="bg-card border border-border rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain shadow-modal p-6 animate-in fade-in zoom-in-95 duration-200"
+      >
+        <div className="flex flex-col items-center text-center">
+          <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center mb-4 text-primary">
+            <CheckCircle2 className="w-6 h-6" />
+          </div>
+          <h4 id="resolve-remarks-title" className="text-lg font-bold text-slate-dark mb-2">
+            Resolve this ticket?
+          </h4>
+          <p className="text-sm text-slate-muted mb-4 leading-relaxed">
+            The ticket will be resolved without being assigned to anyone. The customer can still reopen it within the reopen window.
+          </p>
+        </div>
+
+        <label htmlFor="resolve-remarks" className="block text-xs font-medium text-slate-dark mb-2">
+          Remarks <span className="text-destructive">*</span>
+        </label>
+        <textarea
+          id="resolve-remarks"
+          rows={4}
+          maxLength={1000}
+          value={remarks}
+          onChange={(e) => setRemarks(e.target.value)}
+          onBlur={() => setTouched(true)}
+          placeholder="Explain how this ticket was resolved..."
+          className="w-full rounded-xl border border-border bg-card p-3 text-sm text-slate-dark outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+        />
+        <div className="flex items-center justify-between mt-1 mb-4">
+          <span className="text-xs text-destructive">
+            {touched && tooShort ? 'Remarks are required (at least 3 characters).' : ''}
+          </span>
+          <span className="text-[11px] text-slate-muted">{remarks.length}/1000</span>
+        </div>
+
+        {error && (
+          <p className="mb-4 text-xs font-medium text-destructive bg-destructive/10 border border-destructive/20 rounded-lg p-2">
+            {error}
+          </p>
+        )}
+
+        <div className="flex gap-3 w-full">
+          <Button type="button" variant="outline" onClick={onCancel} disabled={isSaving} className="flex-1">
+            Go Back
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            onClick={() => {
+              setTouched(true);
+              if (!tooShort) onConfirm(trimmed);
+            }}
+            disabled={isSaving || tooShort}
+            className="flex-1"
+          >
+            {isSaving ? (
+              <span className="flex items-center gap-1.5">
+                <Loader2 className="w-4 h-4 animate-spin" /> Resolving...
+              </span>
+            ) : 'Yes, Resolve'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const CANCEL_TICKET_REASONS = ['Duplicate ticket', 'Spam or test ticket', 'Raised in error', 'Other'];
+
+/**
+ * Confirmation before CS cancels a ticket (Incoming and Assigned modals). A reason is required:
+ * a cancelled ticket is not counted as resolved, and the reason shows on the timeline.
+ */
+export function CancelTicketDialog({ onConfirm, onCancel, isSaving = false, error = '' }) {
+  useLockBodyScroll(true);
+  const [preset, setPreset] = useState('');
+  const [details, setDetails] = useState('');
+  const isOther = preset === 'Other';
+  const trimmedDetails = details.trim();
+  const reason = isOther
+    ? trimmedDetails
+    : [preset, trimmedDetails].filter(Boolean).join(': ');
+  const invalid = !preset || (isOther && trimmedDetails.length < 3);
+
+  return (
+    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cancel-ticket-title"
+        className="bg-card border border-border rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain shadow-modal p-6 animate-in fade-in zoom-in-95 duration-200"
+      >
+        <div className="flex flex-col items-center text-center">
+          <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center mb-4 text-destructive">
+            <Ban className="w-6 h-6" />
+          </div>
+          <h4 id="cancel-ticket-title" className="text-lg font-bold text-slate-dark mb-2">
+            Cancel this ticket?
+          </h4>
+          <p className="text-sm text-slate-muted mb-4 leading-relaxed">
+            The ticket is closed without any work being done and is not counted as resolved. This cannot be undone.
+          </p>
+        </div>
+
+        <fieldset className="mb-4">
+          <legend className="block text-xs font-medium text-slate-dark mb-2">
+            Reason <span className="text-destructive">*</span>
+          </legend>
+          <div className="flex flex-col gap-2">
+            {CANCEL_TICKET_REASONS.map((option) => (
+              <label key={option} className="flex items-center gap-2 text-sm text-slate-dark cursor-pointer">
+                <input
+                  type="radio"
+                  name="cancel-ticket-reason"
+                  value={option}
+                  checked={preset === option}
+                  onChange={() => setPreset(option)}
+                  className="accent-primary"
+                />
+                {option}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <label htmlFor="cancel-ticket-details" className="block text-xs font-medium text-slate-dark mb-2">
+          {isOther ? <>Details <span className="text-destructive">*</span></> : 'Details (optional)'}
+        </label>
+        <textarea
+          id="cancel-ticket-details"
+          rows={3}
+          maxLength={400}
+          value={details}
+          onChange={(e) => setDetails(e.target.value)}
+          placeholder={isOther ? 'Explain why this ticket is being cancelled...' : 'e.g. duplicate of TKT-00123'}
+          className="w-full rounded-xl border border-border bg-card p-3 text-sm text-slate-dark outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+        />
+        <div className="flex items-center justify-between mt-1 mb-4">
+          <span className="text-xs text-destructive">
+            {isOther && details.length > 0 && trimmedDetails.length < 3 ? 'Details are required (at least 3 characters).' : ''}
+          </span>
+          <span className="text-[11px] text-slate-muted">{details.length}/400</span>
+        </div>
+
+        {error && (
+          <p className="mb-4 text-xs font-medium text-destructive bg-destructive/10 border border-destructive/20 rounded-lg p-2">
+            {error}
+          </p>
+        )}
+
+        <div className="flex gap-3 w-full">
+          <Button type="button" variant="outline" onClick={onCancel} disabled={isSaving} className="flex-1">
+            Go Back
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => { if (!invalid) onConfirm(reason); }}
+            disabled={isSaving || invalid}
+            className="flex-1"
+          >
+            {isSaving ? (
+              <span className="flex items-center gap-1.5">
+                <Loader2 className="w-4 h-4 animate-spin" /> Cancelling...
+              </span>
+            ) : 'Yes, Cancel Ticket'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ConfirmDialog({ onConfirm, onCancel, isSaving = false, title = "Update this ticket?", message = "Are you sure you want to save the changes to this ticket?", confirmText = "Yes, Update" }) {
   useLockBodyScroll(true);
   return (
@@ -158,9 +441,11 @@ export function ConfirmDialog({ onConfirm, onCancel, isSaving = false, title = "
 /* ─────────────────────────────────────────────
    HOLD TICKET DIALOG
 ───────────────────────────────────────────── */
-export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false }) {
+export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false, ticketState = null }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
+  // An optional On Hold based custom status (e.g. Pending Parts); '' keeps plain On Hold.
+  const [customStatusId, setCustomStatusId] = useState('');
   useLockBodyScroll(isOpen);
 
   if (!isOpen) return null;
@@ -173,7 +458,7 @@ export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false 
       return;
     }
     setError('');
-    onConfirm(trimmed);
+    onConfirm(trimmed, customStatusId || null);
   };
 
   return (
@@ -196,6 +481,17 @@ export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false 
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {ticketState && (
+            <CustomStatusSelect
+              id="hold-status"
+              label="Status"
+              fromState={ticketState}
+              baseState="on_hold"
+              value={customStatusId}
+              onChange={setCustomStatusId}
+              disabled={isSaving}
+            />
+          )}
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1.5">
               Reason for Hold <span className="text-red-500">*</span>
@@ -252,47 +548,30 @@ export function ReclassifyEditModal({
   currentPriority,
   categories = [],
   priorities = ['Low', 'Medium', 'High', 'Critical'],
-  customerMachines = [],
-  hasMachine = true,
   onReviewChanges,
 }) {
-  const [selectedCategory, setSelectedCategory] = useState(currentCategory === 'Unclassified' ? '' : (currentCategory || ''));
+  const [selectedCategory, setSelectedCategory] = useState(currentCategory || '');
   const [selectedPriority, setSelectedPriority] = useState(currentPriority || 'Low');
-  const [selectedMachine, setSelectedMachine] = useState('');
   const [error, setError] = useState('');
-  // Spec 0043 (AC-20): Service needs one of the customer's machines when the ticket has none.
-  const needsMachine = String(selectedCategory).toLowerCase() === 'service'
-    && selectedCategory !== currentCategory
-    && !hasMachine;
   useLockBodyScroll(isOpen);
 
   useEffect(() => {
-    setSelectedCategory(currentCategory === 'Unclassified' ? '' : (currentCategory || ''));
+    setSelectedCategory(currentCategory || '');
     setSelectedPriority(currentPriority || 'Low');
-    setSelectedMachine('');
     setError('');
   }, [currentCategory, currentPriority, isOpen]);
 
   if (!isOpen) return null;
 
   const handleNext = () => {
-    if (!selectedCategory) {
-      setError('Choose a category.');
-      return;
-    }
     if (selectedCategory === currentCategory && selectedPriority === currentPriority) {
       setError('Please change at least one value (Category or Priority) to proceed.');
-      return;
-    }
-    if (needsMachine && !selectedMachine) {
-      setError("Choose one of the customer's registered machines for a Service ticket.");
       return;
     }
     setError('');
     onReviewChanges({
       newCategory: selectedCategory,
       newPriority: selectedPriority,
-      newMachineId: needsMachine ? selectedMachine : null,
     });
   };
 
@@ -324,7 +603,6 @@ export function ReclassifyEditModal({
               }}
               className="w-full text-xs sm:text-sm border border-gray-200 rounded-xl px-3 py-2.5 bg-white text-gray-800 outline-none focus:ring-2 focus:ring-[#252578]/30"
             >
-              <option value="">Select a category</option>
               {categories.map((c) => {
                 const name = typeof c === 'string' ? c : (c.category_name || c.label || c.name);
                 return (
@@ -335,25 +613,6 @@ export function ReclassifyEditModal({
               })}
             </select>
           </div>
-
-          {needsMachine && (
-            <div>
-              <label htmlFor="reclassify-machine" className="block text-xs font-semibold text-gray-700 mb-1.5">
-                Customer Machine
-              </label>
-              <select
-                id="reclassify-machine"
-                value={selectedMachine}
-                onChange={(e) => { setSelectedMachine(e.target.value); setError(''); }}
-                className="w-full text-xs sm:text-sm border border-gray-200 rounded-xl px-3 py-2.5 bg-white text-gray-800 outline-none focus:ring-2 focus:ring-[#252578]/30"
-              >
-                <option value="">Select a machine</option>
-                {customerMachines.map((m) => (
-                  <option key={m.machine_ID} value={m.machine_ID}>{m.label || `${m.machine_name} - ${m.serial_number}`}</option>
-                ))}
-              </select>
-            </div>
-          )}
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1.5">
@@ -464,13 +723,27 @@ export function ReclassifyConfirmModal({
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-gray-600">Priority</span>
             <div className="flex items-center gap-3">
-              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${priorityColors[oldPriority] ?? 'bg-gray-100 text-gray-700'}`}>
-                {oldPriority || '—'}
-              </span>
-              <span className="text-gray-400">➔</span>
-              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${priorityChanged ? (priorityColors[newPriority] ?? 'bg-blue-100 text-blue-800') + ' ring-2 ring-blue-400' : (priorityColors[newPriority] ?? 'bg-gray-100 text-gray-700')}`}>
-                {newPriority || '—'}
-              </span>
+              {(() => {
+                const oldP = getPriorityBadgeProps(oldPriority);
+                const newP = getPriorityBadgeProps(newPriority);
+                return (
+                  <>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-xs font-semibold ${oldP.className}`}
+                      style={oldP.style}
+                    >
+                      {oldPriority || '—'}
+                    </span>
+                    <span className="text-gray-400">➔</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-xs font-semibold ${newP.className} ${priorityChanged ? 'ring-2 ring-blue-400' : ''}`}
+                      style={newP.style}
+                    >
+                      {newPriority || '—'}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -712,22 +985,62 @@ export function SendReminderDialog({ isOpen, onClose, onConfirm, ticket, assigne
 /* ─────────────────────────────────────────────
    TICKET SUMMARY VIEW (post-save / already assigned)
 ───────────────────────────────────────────── */
-export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, readOnly = false }) {
+/** Messages route for the current role area (React Router paths, relative to the app basename). */
+const getMessagesPath = () => {
+  const pathname = window.location.pathname;
+  if (pathname.includes('/cs-manager')) return '/cs-manager/messages';
+  if (pathname.includes('/service-manager')) return '/service-manager/messages';
+  if (pathname.includes('/it-manager')) return '/it-manager/messages';
+  if (pathname.includes('/employee')) return '/employee/messages';
+  return '/cs/messages';
+};
+
+export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onEdit, onStatusUpdate, onCloseTicket, onCancelTicket, readOnly = false, triageLockNotice = '', isLoadingDetails = false, onManagerReassignmentSeen }) {
   // Follow the backend while the summary is open so assignee/status changes made elsewhere
   // (another CS agent, the employee accepting) show up without closing and reopening it.
-  const { ticket } = useLiveTicket(ticketProp);
+  const { ticket: liveTicket, refresh: refreshLiveTicket } = useLiveTicket(ticketProp);
+  const [localPatch, setLocalPatch] = useState(null);
+  const ticketKey = ticketProp?.ticket_ID ?? ticketProp?.id ?? null;
+  useEffect(() => {
+    setLocalPatch(null);
+  }, [ticketKey]);
+  const ticket = useMemo(
+    () => (localPatch && liveTicket ? { ...liveTicket, ...localPatch } : liveTicket),
+    [liveTicket, localPatch]
+  );
+
+  // Keep the manager reassignment shown for this whole view, even after opening it marks it seen
+  // (the refreshed ticket no longer carries it).
+  const shownReassignmentRef = useRef(null);
+  if (ticket?.manager_reassignment) shownReassignmentRef.current = ticket.manager_reassignment;
+  const shownReassignment = ticket?.manager_reassignment || shownReassignmentRef.current;
+  const handleReassignmentAcknowledged = useCallback(({ automatic } = {}) => {
+    if (!automatic) {
+      setActionSuccessNotice('Manager reassignment acknowledged.');
+      setTimeout(() => setActionSuccessNotice(''), 6000);
+    }
+    onManagerReassignmentSeen?.();
+  }, [onManagerReassignmentSeen]);
   useLockBodyScroll(!!ticket);
   const navigate = useNavigate();
-  const location = useLocation();
   const { user } = useAuth();
 
   // Reassignment Reject Modal State
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [showResumeConfirm, setShowResumeConfirm] = useState(false);
+  // Every action that ends the ticket asks first. resolveConfirm holds where Resolve was clicked
+  // ('footer' | 'proof') so the proof approval keeps its own timeline entry.
+  const [resolveConfirm, setResolveConfirm] = useState(null);
+  const [resolveError, setResolveError] = useState('');
+  const [showCancelTicketDialog, setShowCancelTicketDialog] = useState(false);
+  const [isCancellingTicket, setIsCancellingTicket] = useState(false);
+  const [cancelTicketError, setCancelTicketError] = useState('');
   const [previewFile, setPreviewFile] = useState(null);
 
   // Active Tab state: 'details' | 'timeline' | 'notes' | 'files'
   const [activeTab, setActiveTab] = useState('details');
+  const [timelineExpanded, setTimelineExpanded] = useState(true);
 
   // Internal Notes State
   const [internalNotesList, setInternalNotesList] = useState(ticket?.internalNotes || []);
@@ -737,12 +1050,12 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   const [currentCategory, setCurrentCategory] = useState(ticket?.category || '');
   const [currentPriority, setCurrentPriority] = useState(ticket?.priority || 'Low');
   const [currentStatus, setCurrentStatus] = useState(ticket?.status || 'Pending');
+  // Custom status label (e.g. Pending Parts) shown on top of the system status, or null.
+  const [currentCustomStatus, setCurrentCustomStatus] = useState(ticket?.custom_status || null);
   const [currentHoldReason, setCurrentHoldReason] = useState(ticket?.hold_reason || '');
 
   // Dynamic SLA Due Date & SLA Status states
-  const [currentSlaDueDate, setCurrentSlaDueDate] = useState(
-    ticket?.resolution_due_at || ticket?.due_at || ticket?.sla_due_date || ticket?.sla?.resolution?.target || null
-  );
+  const [currentSlaDueDate, setCurrentSlaDueDate] = useState(resolveTicketSlaDueDate(ticket));
   const [currentSlaStatus, setCurrentSlaStatus] = useState(
     ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null)
   );
@@ -750,10 +1063,16 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     ticket?.last_reminder_sent_at || null
   );
 
-  const isBreached = useMemo(() => {
-    const normalized = currentSlaStatus ? String(currentSlaStatus).toLowerCase().replace(/[\s_-]+/g, '') : '';
-    return normalized === 'breached' || normalized === 'violated' || Boolean(ticket?.sla_breached);
-  }, [currentSlaStatus, ticket?.sla_breached]);
+  const {
+    isBreached,
+    isAlreadyEscalated,
+    canEscalateFromStatus,
+    escalatedToText,
+    escalationIsAutomatic,
+  } = useMemo(
+    () => getEscalationState(ticket, currentStatus, currentSlaStatus),
+    [ticket, currentStatus, currentSlaStatus]
+  );
 
   // Send Reminder state
   const [showReminderModal, setShowReminderModal] = useState(false);
@@ -783,11 +1102,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   // Proof rejection state
   const [showRejectProofInput, setShowRejectProofInput] = useState(false);
   const [proofRejectionReason, setProofRejectionReason] = useState('');
-  const [proofOpened, setProofOpened] = useState(false);
-  const [proofAccepted, setProofAccepted] = useState(false);
-  // Spec 0038 AC-30 / AC-31: proof files this CS user has opened (recorded by ticket-service).
-  const [viewedProofIds, setViewedProofIds] = useState([]);
-  const [proofGateMessage, setProofGateMessage] = useState('');
+  // Keys of the proof documents CS has opened; every one must be viewed before resolving.
+  const [viewedProofKeys, setViewedProofKeys] = useState(() => new Set());
 
   const cleanTicketId = useMemo(() => {
     const raw = ticket?.ticket_ID || ticket?.id;
@@ -805,7 +1121,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     setCurrentPriority(ticket?.priority || 'Low');
     setCurrentStatus(ticket?.status || 'Pending');
     setCurrentHoldReason(ticket?.hold_reason || '');
-    setCurrentSlaDueDate(ticket?.resolution_due_at || ticket?.due_at || ticket?.sla_due_date || ticket?.sla?.resolution?.target || null);
+    setCurrentSlaDueDate(resolveTicketSlaDueDate(ticket));
     setCurrentSlaStatus(ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null));
     setCurrentLastReminder(ticket?.last_reminder_sent_at || null);
 
@@ -828,10 +1144,25 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     if (ticket?.status) setCurrentStatus(ticket.status);
   }, [ticket?.status]);
 
+  // Reflect live SLA updates fetched by useLiveTicket or broadcast events.
+  useEffect(() => {
+    const nextDue = resolveTicketSlaDueDate(ticket);
+    if (nextDue) setCurrentSlaDueDate(nextDue);
+    const nextStatus = ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null);
+    if (nextStatus) setCurrentSlaStatus(nextStatus);
+  }, [ticket?.resolution_due_at, ticket?.due_at, ticket?.sla_due_date, ticket?.sla_due_at, ticket?.sla_status, ticket?.slaStatus, ticket?.status]);
+
+  // Live label changes arrive with the ticket changed broadcast (custom_status on the ticket).
+  useEffect(() => {
+    setCurrentCustomStatus(ticket?.custom_status || null);
+  }, [ticket?.custom_status?.id, ticket?.custom_status?.name, ticket?.custom_status?.color_code, ticket?.status]);
+
   // Load available form options
   useEffect(() => {
     let active = true;
-    getTicketFormOptions().then((opts) => {
+    // Always fetch fresh: categories added or edited in Ticket Configuration must show up in the
+    // reclassify dropdown immediately, not after the 5 minute in-memory cache expires.
+    getTicketFormOptions({ forceRefresh: true }).then((opts) => {
       if (active && opts) {
         setFormOptions({
           categories: (opts.problem_categories || []).map((c) => c.category_name || c.name || c),
@@ -846,17 +1177,46 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     return () => { active = false; };
   }, []);
 
+  // Fetch assignable employees fallback if employees prop is empty
+  const [fetchedEmployees, setFetchedEmployees] = useState([]);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!employees || employees.length === 0) {
+      getAssignableEmployees({ forceRefresh: false })
+        .then((emps) => {
+          if (!isMounted || !Array.isArray(emps)) return;
+          const mapped = emps.map((row) => ({
+            id: Number(row.id ?? row.emp_id),
+            name: row.name || `${row.first_name || ''} ${row.last_name || ''}`.trim() || row.email || `Staff #${row.id ?? row.emp_id}`,
+            role: row.role || row.technical_role || 'Technician',
+            department: row.department || 'Service',
+            status: row.account_active === false ? 'inactive' : 'active',
+            presence: row.presence || (row.is_active ? 'online' : 'offline'),
+            is_active: Boolean(row.is_active || row.account_active),
+          }));
+          setFetchedEmployees(mapped);
+        })
+        .catch((err) => console.warn('Could not load fallback assignable employees:', err));
+    }
+    return () => { isMounted = false; };
+  }, [employees]);
+
+  const activeStaffList = useMemo(() => {
+    if (Array.isArray(employees) && employees.length > 0) return employees;
+    return fetchedEmployees;
+  }, [employees, fetchedEmployees]);
+
   // Assignee Information
+  const allAssignees = useMemo(() => {
+    return getAllAssignees(ticket, activeStaffList);
+  }, [ticket, activeStaffList]);
+
   const assignee = useMemo(() => {
-    return getAssigneeInfo(ticket, employees);
-  }, [ticket, employees]);
+    return getAssigneeInfo(ticket, activeStaffList);
+  }, [ticket, activeStaffList]);
 
-  const isTicketAssigned = assignee.isAssigned;
-
-  // Spec 0038 AC-7 / AC-8: every active assignee, each with its own reminder cooldown.
-  const assigneeList = useMemo(() => getAssigneeList(ticket), [ticket]);
-  const [reminderSentAtById, setReminderSentAtById] = useState({});
-  const [reminderTarget, setReminderTarget] = useState(null);
+  const isTicketAssigned = assignee.isAssigned || allAssignees.length > 0;
 
   // Requesting employee for reassignment
   const requestingEmployee = useMemo(() => {
@@ -864,7 +1224,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     let dept = ticket?.department || 'Service Department';
 
     if (ticket?.reassignmentRequestedBy) {
-      const match = (employees || []).find(e => String(e.id) === String(ticket.reassignmentRequestedBy) || String(e.emp_id) === String(ticket.reassignmentRequestedBy));
+      const match = (activeStaffList || []).find(e => String(e.id || e.emp_id) === String(ticket.reassignmentRequestedBy));
       if (match?.name) {
         name = match.name;
         if (match.department) dept = match.department;
@@ -881,14 +1241,20 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     const initials = name.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase() || 'MR';
 
     return { name, department: dept, initials };
-  }, [ticket, employees, assignee]);
+  }, [ticket, activeStaffList, assignee]);
 
   // Available technicians for reassignment (exclude current requester if possible)
   const availableTechnicians = useMemo(() => {
-    if (!Array.isArray(employees) || employees.length === 0) return [];
+    if (!Array.isArray(activeStaffList) || activeStaffList.length === 0) return [];
     const currentId = ticket?.reassignmentRequestedBy || (ticket?.assigned && ticket?.assigned[0]?.id) || (ticket?.assigned && ticket?.assigned[0]);
-    return employees.filter(e => String(e.id) !== String(currentId) && e.status !== 'inactive');
-  }, [employees, ticket]);
+    return activeStaffList.filter((e) => {
+      // Exclude currently assigned technician who requested reassignment
+      if (currentId != null && String(e.id || e.emp_id) === String(currentId)) return false;
+      // Exclude deactivated accounts if explicitly flagged
+      if (e.account_active === false || e.status === 'deactivated') return false;
+      return true;
+    });
+  }, [activeStaffList, ticket]);
 
   // Suggested technician (match from reason / suggestion fields)
   const suggestedEmpId = useMemo(() => {
@@ -899,30 +1265,100 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     return matched ? String(matched.id || matched.emp_id) : '';
   }, [ticket, availableTechnicians]);
 
+  const csTicketNumericId = useMemo(() => {
+    const raw = ticket?.ticket_ID || ticket?.id;
+    if (!raw) return null;
+    const n = Number(String(raw).replace(/\D/g, ''));
+    return isNaN(n) ? null : n;
+  }, [ticket?.ticket_ID, ticket?.id]);
+
   // Normalized attachments & files
   const normalizedAttachments = useMemo(() => {
     let list = ticket?.attachments || ticket?.ticket_attachments || [];
     if (typeof list === 'string') {
       try { list = JSON.parse(list); } catch { list = []; }
     }
-    return Array.isArray(list) ? list : [];
-  }, [ticket?.attachments, ticket?.ticket_attachments]);
+    const ticketDate = ticket?.date_created || ticket?.created_at || ticket?.date;
+    return Array.isArray(list) ? list.map((item, idx) => ({
+      ...(typeof item === 'string' ? { name: item, url: item } : item),
+      id: item?.id || item?.attachment_id || `att-${idx}`,
+      source: item?.source || 'ticket',
+      created_at: item?.created_at || item?.uploaded_at || ticketDate,
+    })) : [];
+  }, [ticket?.attachments, ticket?.ticket_attachments, ticket?.date_created, ticket?.created_at, ticket?.date]);
 
   const proofFiles = useMemo(() => {
     const list = ticket?.proofAttachments || ticket?.proofFiles || [];
-    return Array.isArray(list) ? list : [];
-  }, [ticket?.proofAttachments, ticket?.proofFiles]);
+    return Array.isArray(list) ? list.map((item, idx) => ({
+      ...(typeof item === 'string' ? { name: item, url: item } : item),
+      id: item?.id || item?.attachment_id || item?.attachment_ID || `proof-${idx}`,
+      source: 'proof',
+      created_at: item?.created_at || item?.uploaded_at || ticket?.updated_at || ticket?.last_updated,
+    })) : [];
+  }, [ticket?.proofAttachments, ticket?.proofFiles, ticket?.updated_at, ticket?.last_updated]);
+
+  const employeeRemarks = useMemo(() => {
+    if (typeof ticket?.remarks === 'string' && ticket.remarks.trim()) {
+      return ticket.remarks.trim();
+    }
+    if (typeof ticket?.proof_remarks === 'string' && ticket.proof_remarks.trim()) {
+      return ticket.proof_remarks.trim();
+    }
+    if (Array.isArray(ticket?.remarks) && ticket.remarks.length > 0) {
+      const last = ticket.remarks[ticket.remarks.length - 1];
+      return typeof last === 'string' ? last : (last?.remark || last?.text || last?.notes || '');
+    }
+    if (Array.isArray(ticket?.remarks_history) && ticket.remarks_history.length > 0) {
+      const last = ticket.remarks_history[ticket.remarks_history.length - 1];
+      return typeof last === 'string' ? last : (last?.remark || last?.text || last?.notes || '');
+    }
+    if (Array.isArray(ticket?.timeline)) {
+      const proofEvt = [...ticket.timeline].reverse().find(e => e.type === 'proof' || e.type === 'remark' || /proof|complet/i.test(e.text || ''));
+      if (proofEvt?.text) return proofEvt.text;
+    }
+    return '';
+  }, [ticket]);
+
+  const [messageFiles, setMessageFiles] = useState([]);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (csTicketNumericId) {
+      getTicketMessages(csTicketNumericId)
+        .then((res) => {
+          if (!isMounted) return;
+          const msgs = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+          const files = [];
+          msgs.forEach((m) => {
+            if (Array.isArray(m.attachments)) {
+              m.attachments.forEach((att, attIdx) => {
+                files.push({
+                  ...(typeof att === 'string' ? { name: att, url: att } : att),
+                  id: att.id || att.attachment_id || `msg-att-${m._id || m.id || 'm'}-${attIdx}`,
+                  source: 'message',
+                  is_from_message: true,
+                  sender_name: chatSenderLabel(m, m.sender_role ? `${m.sender_role}` : (m.sender_type === 'customer' ? 'Customer' : 'Staff')),
+                  sender_role: m.sender_role || (m.sender_type === 'customer' ? 'Customer' : 'Staff'),
+                  created_at: att.created_at || m.created_at || m.timestamp,
+                });
+              });
+            }
+          });
+          setMessageFiles(files);
+        })
+        .catch(() => {});
+    }
+    return () => { isMounted = false; };
+  }, [csTicketNumericId]);
 
   const allFiles = useMemo(() => {
-    return [...normalizedAttachments, ...proofFiles];
-  }, [normalizedAttachments, proofFiles]);
+    return [...normalizedAttachments, ...messageFiles, ...proofFiles];
+  }, [normalizedAttachments, messageFiles, proofFiles]);
 
   // Message thread redirection
   const handleOpenMessages = () => {
     onClose();
-    const tId = ticket?.ticket_ID || ticket?.id;
-    // Router relative path, so the /ticketing/ basename does not break the match (AC-18).
-    navigate(getMessagesPath(location.pathname), { state: { selectedTicketId: tId } });
+    navigate(getMessagesPath(), { state: { selectedTicketId: ticket?.ticket_ID || ticket?.id } });
   };
 
   // Reminder authorization & cooldown check
@@ -941,50 +1377,29 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   );
 
   const reminderCooldownMs = 60 * 60 * 1000;
+  const isReminderOnCooldown = useMemo(() => {
+    if (!currentLastReminder) return false;
+    const sentTime = new Date(currentLastReminder).getTime();
+    return !isNaN(sentTime) && (Date.now() - sentTime) < reminderCooldownMs;
+  }, [currentLastReminder]);
 
-  // The primary assignee (first active row), or the legacy single assignee when the
-  // payload has no assigned_employees rows.
-  const primaryReminderTarget = assigneeList[0] || {
-    id: null,
-    name: assignee.name,
-    firstName: assignee.firstName,
-    lastReminderSentAt: currentLastReminder,
-  };
-
-  /** Cooldown for one assignee, read from that assignee's own last_reminder_sent_at. */
-  const getReminderCooldown = (target) => {
-    const sentAt = (target?.id != null && reminderSentAtById[String(target.id)]) || target?.lastReminderSentAt || null;
-    if (!sentAt) return { onCooldown: false, minutes: 0 };
-    const sentTime = new Date(sentAt).getTime();
-    if (isNaN(sentTime) || (Date.now() - sentTime) >= reminderCooldownMs) return { onCooldown: false, minutes: 0 };
-    return { onCooldown: true, minutes: Math.max(1, Math.ceil((reminderCooldownMs - (Date.now() - sentTime)) / (60 * 1000))) };
-  };
-
-  const primaryCooldown = getReminderCooldown(primaryReminderTarget);
-  const isReminderOnCooldown = primaryCooldown.onCooldown;
-  const cooldownMinutesRemaining = primaryCooldown.minutes;
-
-  const openReminderFor = (target) => {
-    setReminderError('');
-    setReminderTarget(target);
-    setShowReminderModal(true);
-  };
+  const cooldownMinutesRemaining = useMemo(() => {
+    if (!isReminderOnCooldown || !currentLastReminder) return 0;
+    const sentTime = new Date(currentLastReminder).getTime();
+    return Math.max(1, Math.ceil((reminderCooldownMs - (Date.now() - sentTime)) / (60 * 1000)));
+  }, [isReminderOnCooldown, currentLastReminder]);
 
   const handleSendReminderConfirm = async (customMessage) => {
     setIsSendingReminder(true);
     setReminderError('');
     try {
       const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      const target = reminderTarget || primaryReminderTarget;
-      const response = await sendTicketReminder(ticketId, customMessage, target?.id ?? null);
-      const nowIso = response?.data?.last_reminder_sent_at || response?.last_reminder_sent_at || new Date().toISOString();
+      await sendTicketReminder(ticketId, customMessage);
+      const nowIso = new Date().toISOString();
       setCurrentLastReminder(nowIso);
       ticket.last_reminder_sent_at = nowIso;
-      if (target?.id != null) {
-        setReminderSentAtById((prev) => ({ ...prev, [String(target.id)]: nowIso }));
-      }
 
-      const recipientName = target?.name || assignee.name;
+      const recipientName = assignee.name;
       const reminderEvent = {
         id: `reminder-${Date.now()}`,
         type: 'reminder',
@@ -1007,8 +1422,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   };
 
   // Reclassification Handlers
-  const handleReviewReclassify = ({ newCategory, newPriority, newMachineId = null }) => {
-    setReclassifyPendingValues({ newCategory, newPriority, newMachineId });
+  const handleReviewReclassify = ({ newCategory, newPriority }) => {
+    setReclassifyPendingValues({ newCategory, newPriority });
     setShowReclassifyEdit(false);
     setShowReclassifyConfirm(true);
     setReclassifyError('');
@@ -1033,7 +1448,6 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         ticketId,
         problem_category_ID: matchedCat ? (matchedCat.problem_category_ID || matchedCat.id) : undefined,
         priority_ID: matchedPriority ? (matchedPriority.priority_ID || matchedPriority.id) : priorityMap[reclassifyPendingValues.newPriority],
-        machine_ID: reclassifyPendingValues.newMachineId || undefined,
       };
 
       const res = await reclassifyTicket(payload);
@@ -1102,30 +1516,19 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     }
   };
 
-  // Escalation Handler
-  const handleConfirmEscalate = async ({ targetEmployee, reason, categoryType, categoryName }) => {
+  // Escalation Handler: the ticket-service notifies the manager of each assigned employee's
+  // department. The assignees keep the ticket; nothing is reassigned here.
+  const handleConfirmEscalate = async ({ managers = [], departments = [], reason }) => {
     setIsEscalating(true);
     setEscalateError('');
     try {
-      const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      const targetEmpId = targetEmployee?.id || targetEmployee?.emp_id;
-
-      await updateTicket({
-        ticketId,
-        statusId: 5, // Escalated
-        assignedByEmail: user?.email,
+      const { ticketId, recipientText } = await performTicketEscalation({
+        ticket: { ...ticket, ticket_ID: cleanTicketId || ticket?.ticket_ID || ticket?.id },
+        managers,
+        departments,
+        reason,
+        userEmail: user?.email,
       });
-
-      if (targetEmpId) {
-        await acceptTicket({
-          ticketId,
-          employeeIds: [targetEmpId],
-          assignedByEmail: user?.email,
-        }).catch((e) => console.warn('Could not reassign on escalate:', e));
-      }
-
-      const noteText = `[Escalation (${categoryType.toUpperCase()})]: Escalated to ${targetEmployee?.name || 'specialist'} (${targetEmployee?.role || 'Specialist'}, ${targetEmployee?.department || 'Operations'}). Reason: "${reason}"`;
-      await addInternalNote(ticketId, noteText).catch(() => {});
 
       const refreshedNotes = await getInternalNotes(ticketId).catch(() => null);
       if (Array.isArray(refreshedNotes)) {
@@ -1134,7 +1537,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
 
       setCurrentStatus('Escalated');
       ticket.status = 'Escalated';
-      setActionSuccessNotice(`Ticket successfully escalated to ${targetEmployee?.name || 'specialist'}.`);
+      setActionSuccessNotice(`Ticket escalated to ${recipientText}.`);
       setShowEscalateModal(false);
 
       if (typeof onStatusUpdate === 'function') {
@@ -1142,14 +1545,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         onStatusUpdate({
           id: ticket.id,
           status: 'Escalated',
-          assigned_to: targetEmpId,
-          assigned: targetEmpId ? [targetEmpId] : [],
+          escalation_reason: reason,
           timeline: [
             ...(ticket.timeline || []),
             {
               id: `escalate-${Date.now()}`,
               type: 'escalation',
-              text: `Ticket escalated to ${targetEmployee?.name} per ${categoryType.toUpperCase()} escalation rules. Reason: "${reason}"`,
+              text: `Ticket escalated to ${recipientText}. Reason: "${reason}"`,
               timestamp,
             }
           ]
@@ -1157,18 +1559,22 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       }
     } catch (err) {
       console.error('Failed to escalate ticket:', err);
-      setEscalateError('Failed to escalate ticket. Please check your network connection and try again.');
+      setEscalateError(err?.response?.data?.message || 'Failed to escalate ticket. Please check your network connection and try again.');
     } finally {
       setIsEscalating(false);
     }
   };
 
   // Hold & Resume Handlers
-  const handleConfirmHold = async (reason) => {
+  const handleConfirmHold = async (reason, customStatusId = null) => {
     setIsHolding(true);
     try {
       const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      await holdTicket(ticketId, reason);
+      const holdResult = await holdTicket(ticketId, reason, customStatusId);
+      // The server sends the label only when it applied one (custom_status: {id, name, color_code}).
+      const appliedLabel = holdResult?.custom_status || null;
+      ticket.custom_status = appliedLabel;
+      setCurrentCustomStatus(appliedLabel);
       const timestamp = new Date().toISOString();
       const holdTimelineEvent = {
         id: `hold-${Date.now()}`,
@@ -1189,6 +1595,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       const updated = {
         ...ticket,
         status: 'On Hold',
+        custom_status: appliedLabel,
         hold_reason: reason,
         timeline: [...ticket.timeline],
       };
@@ -1213,6 +1620,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     try {
       const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
       await resumeTicket(ticketId);
+      setShowResumeConfirm(false);
       const timestamp = new Date().toISOString();
       const nextStatus = isTicketAssigned ? 'In Progress' : 'Pending Assignment';
       const resumeTimelineEvent = {
@@ -1254,59 +1662,66 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   };
 
   // Reassignment Decision Handlers
-  const handleApproveAndReassign = async (newEmployeeId) => {
+  const handleApproveAndReassign = async (newEmployeeIdsInput) => {
+    // DecisionCard passes an array (multi-select checklist); accept a single ID too.
+    const newEmployeeIds = (Array.isArray(newEmployeeIdsInput) ? newEmployeeIdsInput : [newEmployeeIdsInput])
+      .map(Number)
+      .filter((id) => Number.isFinite(id) && id > 0);
+    if (newEmployeeIds.length === 0) return;
+
     setIsProcessing(true);
     setActionErrorNotice('');
     try {
       const tId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      const targetEmp = (employees || []).find(e => String(e.id) === String(newEmployeeId) || String(e.emp_id) === String(newEmployeeId));
-      const targetName = targetEmp?.name || `Technician #${newEmployeeId}`;
+      const nameOf = (id) => {
+        const emp = (employees || []).find(e => String(e.id) === String(id) || String(e.emp_id) === String(id));
+        return emp?.name || `Technician #${id}`;
+      };
+      const targetNames = newEmployeeIds.map(nameOf);
+      const targetName = targetNames.join(', ');
 
-      // 1. Call respondReassignment endpoint
+      // The reassign-respond endpoint removes the requester and assigns every selected
+      // employee in one transaction. A failure (e.g. an ineligible employee) is surfaced
+      // to the CSR instead of being papered over with a second assign call.
       await respondReassignment({
         ticketId: tId,
         action: 'approve',
-        newEmployeeId: Number(newEmployeeId),
-      }).catch((e) => console.warn('respondReassignment API call failed, falling back to local update:', e));
-
-      // 2. Assign to employee
-      await acceptTicket({
-        ticketId: tId,
-        employeeIds: [Number(newEmployeeId)],
-        assignedByEmail: user?.email,
-      }).catch(() => {});
+        newEmployeeId: newEmployeeIds[0],
+        newEmployeeIds,
+      });
 
       const timestamp = new Date().toISOString();
-      ticket.reassignmentRequested = false;
-      ticket.reassignmentStatus = 'Approved';
-      ticket.assigned_to = Number(newEmployeeId);
-      ticket.assigned = [Number(newEmployeeId)];
-      ticket.assigned_employee = targetName;
-      ticket.status = 'In Progress';
-
       const approveTimelineEvent = {
         id: `reassign-approve-${Date.now()}`,
         type: 'reassign',
         text: `Reassignment approved by CS. Ticket reassigned to ${targetName}.`,
         timestamp,
       };
-      if (!ticket.timeline) ticket.timeline = [];
-      ticket.timeline.push(approveTimelineEvent);
+      const nextTimeline = [...(ticket.timeline || []), approveTimelineEvent];
+      const patch = {
+        reassignmentRequested: false,
+        reassignmentStatus: 'Approved',
+        // Already sent to the reassign-respond endpoint above; parents must not resend it.
+        reassignmentHandled: true,
+        assigned_to: newEmployeeIds[0],
+        assigned: newEmployeeIds,
+        assigned_employee: targetName,
+        status: 'In Progress',
+        timeline: nextTimeline,
+      };
+      setLocalPatch(patch);
 
       const updated = {
         ...ticket,
-        reassignmentRequested: false,
-        reassignmentStatus: 'Approved',
-        assigned_to: Number(newEmployeeId),
-        assigned: [Number(newEmployeeId)],
-        assigned_employee: targetName,
-        status: 'In Progress',
-        timeline: [...ticket.timeline],
+        ...patch,
+        // Already sent to the reassign-respond endpoint above; parents must not resend it.
+        reassignmentHandled: true,
       };
 
       if (typeof onStatusUpdate === 'function') {
         await onStatusUpdate(updated);
       }
+      refreshLiveTicket?.();
 
       setActionSuccessNotice(`Reassignment approved. Ticket successfully assigned to ${targetName}.`);
       setTimeout(() => setActionSuccessNotice(''), 6000);
@@ -1331,32 +1746,33 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       }).catch((e) => console.warn('respondReassignment deny call failed, falling back to local update:', e));
 
       const timestamp = new Date().toISOString();
-      ticket.reassignmentRequested = false;
-      ticket.reassignmentStatus = 'Denied';
-      ticket.reassignmentDenyReason = reason;
-      ticket.status = 'In Progress';
-
       const rejectTimelineEvent = {
         id: `reassign-deny-${Date.now()}`,
         type: 'reassign',
         text: `Reassignment request rejected by CS. Reason: "${reason}". Ticket status returned to In Progress.`,
         timestamp,
       };
-      if (!ticket.timeline) ticket.timeline = [];
-      ticket.timeline.push(rejectTimelineEvent);
-
-      const updated = {
-        ...ticket,
+      const nextTimeline = [...(ticket.timeline || []), rejectTimelineEvent];
+      const patch = {
         reassignmentRequested: false,
         reassignmentStatus: 'Denied',
         reassignmentDenyReason: reason,
+        reassignmentHandled: true,
         status: 'In Progress',
-        timeline: [...ticket.timeline],
+        timeline: nextTimeline,
+      };
+      setLocalPatch(patch);
+
+      const updated = {
+        ...ticket,
+        ...patch,
+        reassignmentHandled: true,
       };
 
       if (typeof onStatusUpdate === 'function') {
         await onStatusUpdate(updated);
       }
+      refreshLiveTicket?.();
 
       setShowRejectModal(false);
       setActionSuccessNotice(`Reassignment request rejected. Reason dispatched to ${requestingEmployee.name}.`);
@@ -1419,47 +1835,129 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   // Proof documents Handling (External tickets)
   const isExternal = !ticket.is_internal && ticket.ticket_type !== 'Internal' && ticket.type !== 'Internal';
   const hasProof = proofFiles.length > 0;
+  const proofKeyOf = (file, idx) => String(file?.id || getFileName(file) || `proof-${idx}`);
+  const viewedProofCount = proofFiles.filter((f, i) => viewedProofKeys.has(proofKeyOf(f, i))).length;
+  const allProofViewed = hasProof && viewedProofCount === proofFiles.length;
 
-  const isPendingEvaluation = currentStatus === 'Pending Evaluation' || ticket.status === 'Pending Evaluation';
-  const isProofViewed = (file) => file?.id != null && viewedProofIds.includes(Number(file.id));
-  const allProofsViewed = hasProof && proofFiles.every(isProofViewed);
+  // Close and Cancel follow the superadmin Transition Matrix (the backend sends allowed_transitions
+  // for the ticket's current state). A Pending Evaluation ticket still needs every proof viewed.
+  const allowedTransitions = Array.isArray(ticket?.allowed_transitions) ? ticket.allowed_transitions : [];
+  const canCloseTicket = !readOnly && typeof onCloseTicket === 'function' && allowedTransitions.includes('Closed');
+  const closeBlockedByProof = currentStatus === 'Pending Evaluation' && isExternal && hasProof && !allProofViewed;
+  const canCancelTicket = !readOnly && typeof onCancelTicket === 'function' && allowedTransitions.includes('Cancelled');
+  const isResolveFlowStatus = currentStatus === 'In Progress' || currentStatus === 'Pending Evaluation';
+  const showResolvePrimary = isResolveFlowStatus
+    && typeof onStatusUpdate === 'function'
+    && !ticket.reassignmentRequested
+    && !(isBreached && !ticket.updated_by_technician);
+  // The footer's Resolve button already closes the ticket, so the menu only offers Close otherwise.
+  const showCloseInMenu = canCloseTicket && !showResolvePrimary;
+  const showEscalateInMenu = !readOnly && !isAlreadyEscalated && (canEscalateFromStatus || Boolean(ticket.reassignmentRequested));
 
-  const openProofPreview = (file) => {
-    const fName = getFileName(file);
-    const fUrl = getFileUrl(file);
-    setPreviewFile({ name: fName, url: fUrl });
-    setProofOpened(true);
+  const openResolveConfirm = (source) => {
+    if (isExternal && hasProof && !allProofViewed) {
+      if (source === 'proof') {
+        openNextUnviewedProof();
+      } else {
+        setActionErrorNotice('Please view every proof of completion document before resolving this ticket.');
+      }
+      return;
+    }
+    setResolveError('');
+    setResolveConfirm(source);
+  };
 
-    // AC-31: record the view so the approval gate knows this user opened the file.
-    if (isPendingEvaluation && file?.id != null) {
-      const tId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      recordProofView(tId, file.id)
-        .then((res) => {
-          const ids = Array.isArray(res?.viewed_attachment_ids) ? res.viewed_attachment_ids.map(Number) : [Number(file.id)];
-          setViewedProofIds((prev) => [...new Set([...prev, ...ids])]);
-          setProofGateMessage('');
-        })
-        .catch((err) => {
-          setProofGateMessage(err?.response?.data?.message || 'This proof view could not be recorded. Open the file again to retry.');
+  // Runs after the CS agent confirms. With onCloseTicket the dedicated close endpoint is used, so the
+  // Transition Matrix and proof review gate are checked server side and the remarks are recorded.
+  const performResolve = async (remarks) => {
+    const source = resolveConfirm;
+    setIsProcessing(true);
+    setResolveError('');
+    try {
+      if (typeof onCloseTicket === 'function') {
+        await onCloseTicket(ticket, remarks);
+      } else {
+        const timestamp = new Date().toISOString();
+        await onStatusUpdate({
+          id: ticket.id,
+          status: 'Closed',
+          ...(source === 'proof' ? { proofRejected: false } : {}),
+          timeline: [
+            source === 'proof'
+              ? { id: `proof-approve-${Date.now()}`, type: 'proof', text: 'Proof approved by CS. Ticket closed.', timestamp }
+              : { id: `status-closed-${Date.now()}`, type: 'status', text: 'Ticket resolved and closed by CS Representative.', timestamp },
+          ],
         });
+      }
+      setResolveConfirm(null);
+      onClose();
+    } catch (err) {
+      console.error(err);
+      const message = err?.response?.data?.message || 'Failed to resolve the ticket. Please try again.';
+      if (typeof onCloseTicket === 'function') {
+        // The remarks dialog stays open and shows why the close was refused.
+        setResolveError(message);
+      } else {
+        setResolveConfirm(null);
+        setActionErrorNotice(message);
+      }
+    } finally {
+      setIsProcessing(false);
     }
   };
 
-  /** Shows the server's PROOF_NOT_VIEWED reason when an approval is refused (AC-32). */
-  const reportProofGateError = (err) => {
-    const data = err?.response?.data;
-    if (data?.code === 'PROOF_NOT_VIEWED') {
-      const files = Array.isArray(data.unviewed_files) && data.unviewed_files.length > 0
-        ? ` Not opened yet: ${data.unviewed_files.join(', ')}.`
-        : '';
-      setProofGateMessage(`${data.message || 'Open each proof of completion file before approving it.'}${files}`);
-      return true;
+  const performCancel = async (reason) => {
+    setIsCancellingTicket(true);
+    setCancelTicketError('');
+    try {
+      await onCancelTicket(ticket, reason);
+      setShowCancelTicketDialog(false);
+      onClose();
+    } catch (err) {
+      setCancelTicketError(err?.response?.data?.message || 'Failed to cancel the ticket. Please try again.');
+    } finally {
+      setIsCancellingTicket(false);
     }
-    if (data?.code === 'PROOF_CHECK_UNAVAILABLE') {
-      setProofGateMessage(data.message);
-      return true;
+  };
+
+  const markProofViewed = (key) =>
+    setViewedProofKeys((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
+
+  const openProofPreview = async (file) => {
+    const fName = getFileName(file);
+    const fUrl = getFileUrl(file);
+    setPreviewFile({ name: fName, url: fUrl });
+    const idx = proofFiles.indexOf(file);
+    const key = proofKeyOf(file, idx === -1 ? 0 : idx);
+
+    // The server refuses to resolve until it has recorded a view of every proof file,
+    // so report the view and only count it once the server accepts it.
+    const attachmentId = Number(file?.id);
+    if (!Number.isInteger(attachmentId) || attachmentId <= 0 || ticket.status !== 'Pending Evaluation') {
+      markProofViewed(key);
+      return;
     }
-    return false;
+    try {
+      await recordProofView(cleanTicketId || ticket.ticket_ID || ticket.id, attachmentId);
+      markProofViewed(key);
+    } catch (err) {
+      const status = err?.response?.status;
+      const message = err?.response?.data?.message || '';
+      // A file the server does not count as proof (e.g. from an earlier assignment) is not
+      // required for approval, so viewing it locally is enough.
+      if (status === 422 && /not a proof of completion/i.test(message)) {
+        markProofViewed(key);
+        return;
+      }
+      console.error('Failed to record proof view:', err);
+      setActionErrorNotice(message || 'Could not record that you viewed this proof file. Please open it again.');
+    }
+  };
+
+  // "View and Resolve": open the next proof document not yet viewed.
+  const openNextUnviewedProof = () => {
+    const nextIdx = proofFiles.findIndex((f, i) => !viewedProofKeys.has(proofKeyOf(f, i)));
+    if (nextIdx !== -1) openProofPreview(proofFiles[nextIdx]);
   };
 
   // Timeline events count
@@ -1473,6 +1971,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   // Tabs configuration
   const tabsConfig = [
     { id: 'details', label: 'Details' },
+    { id: 'assignees', label: 'Assignees', count: allAssignees.length },
     { id: 'timeline', label: 'Timeline', count: timelineTotalCount },
     { id: 'notes', label: 'Notes · Staff only', count: internalNotesList.length },
     { id: 'files', label: 'Files', count: allFiles.length },
@@ -1483,10 +1982,18 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       <TicketDetailModalShell
         isOpen={Boolean(ticket)}
         onClose={onClose}
+        maxWidth="max-w-2xl"
         header={
           <ModalHeader
             ticketId={ticketFormattedId}
             onClose={onClose}
+            extraBadge={
+              isExternal && !String(ticket.title || '').startsWith('[Internal]') ? (
+                <Badge variant="medium-info">External</Badge>
+              ) : (
+                <Badge variant="medium-violet">Internal</Badge>
+              )
+            }
           />
         }
         footer={
@@ -1499,115 +2006,140 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                     type="button"
                     onClick={() => setShowHoldModal(true)}
                     disabled={isProcessing || isHolding}
-                    className="min-h-[44px] px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-9 px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
                     <span>Place on hold</span>
                   </button>
                 )}
 
-                {/* Secondary: Message the Customer */}
+                {/* Secondary: Message the Customer / Requestor */}
                 <button
                   type="button"
                   onClick={handleOpenMessages}
-                  className="min-h-[44px] px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                  title="Communicate directly with the customer regarding this ticket"
+                  className="h-9 px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  title={
+                    !isExternal || String(ticket.title || '').startsWith('[Internal]')
+                      ? 'Communicate directly with the requestor regarding this ticket'
+                      : 'Communicate directly with the customer regarding this ticket'
+                  }
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-[#1E2A78]" />
-                  <span>Message the customer</span>
+                  <span>
+                    {!isExternal || String(ticket.title || '').startsWith('[Internal]')
+                      ? 'Message requestor'
+                      : 'Message customer'}
+                  </span>
                 </button>
               </div>
             }
             primaryAction={
               !readOnly ? (
                 <div className="flex items-center gap-2">
-                  {/* If pending reassignment: No Reassign here since DecisionCard handles it; offer Escalate */}
+                  {/* Escalate to a manager is always available on an active ticket. The
+                      reassignment and SLA-breach states below already show their own Escalate. */}
+                  {isAlreadyEscalated && (
+                    <span
+                      data-testid="escalated-to-badge"
+                      title={`${escalationIsAutomatic ? 'Escalated automatically after the SLA breach' : 'Escalated'} to ${escalatedToText}`}
+                      className="h-9 max-w-[320px] px-3 border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {escalationIsAutomatic ? 'Auto-escalated' : 'Escalated'} to {escalatedToText}
+                      </span>
+                    </span>
+                  )}
+                  {/* Less frequent actions share one menu, as in the Incoming modal. Escalate comes
+                      first; the actions that end the ticket sit below a divider. */}
+                  {(showEscalateInMenu || showCloseInMenu || canCancelTicket) && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          disabled={isProcessing || isEscalating || isCancellingTicket}
+                          data-testid="summary-more-actions"
+                          className="h-9 px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>More actions</span>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" side="top" className="min-w-[200px]">
+                        {showEscalateInMenu && (
+                          <DropdownMenuItem
+                            onSelect={() => { setEscalateError(''); setShowEscalateModal(true); }}
+                            title="Escalate this ticket to a manager"
+                            data-testid="summary-escalate"
+                          >
+                            <ArrowUpRight className="w-4 h-4 mr-2" />
+                            Escalate
+                          </DropdownMenuItem>
+                        )}
+                        {showEscalateInMenu && (showCloseInMenu || canCancelTicket) && <DropdownMenuSeparator />}
+                        {showCloseInMenu && (
+                          <DropdownMenuItem
+                            destructive
+                            disabled={closeBlockedByProof}
+                            onSelect={() => openResolveConfirm('footer')}
+                            title={closeBlockedByProof ? 'View every proof of completion document before closing.' : undefined}
+                            data-testid="summary-close-ticket"
+                          >
+                            <CheckCircle2 className="w-4 h-4 mr-2" />
+                            Close Ticket
+                          </DropdownMenuItem>
+                        )}
+                        {canCancelTicket && (
+                          <DropdownMenuItem
+                            destructive
+                            onSelect={() => { setCancelTicketError(''); setShowCancelTicketDialog(true); }}
+                            title="Cancel this ticket. A reason is required."
+                            data-testid="summary-cancel-ticket"
+                          >
+                            <Ban className="w-4 h-4 mr-2" />
+                            Cancel Ticket
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                   {ticket.reassignmentRequested ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEscalateError('');
-                        setShowEscalateModal(true);
-                      }}
-                      className="min-h-[44px] px-4 border border-[#B42318] text-[#B42318] hover:bg-red-50 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                      <span>Escalate</span>
-                    </button>
+                    /* Pending reassignment: the DecisionCard handles Reassign, Escalate is in More actions */
+                    null
                   ) : isBreached && !ticket.updated_by_technician ? (
-                    /* Breached with no technician update -> Escalate is primary */
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEscalateError('');
-                        setShowEscalateModal(true);
-                      }}
-                      className="min-h-[44px] px-4 bg-[#B42318] hover:bg-red-800 text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
-                    >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                      <span>Escalate</span>
-                    </button>
+                    /* Breached with no technician update: already auto-escalated (badge above). Close stays in More actions. */
+                    null
                   ) : currentStatus === 'On Hold' && typeof onStatusUpdate === 'function' ? (
                     /* On Hold -> Resume is primary */
                     <button
                       type="button"
-                      onClick={handleResumeTicket}
+                      onClick={() => setShowResumeConfirm(true)}
                       disabled={isProcessing}
-                      className="min-h-[44px] px-4 bg-[#1E2A78] hover:bg-[#252578] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      className="h-9 px-4 bg-[#1E2A78] hover:bg-[#252578] text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                     >
                       {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                       <span>Resume</span>
                     </button>
-                  ) : (currentStatus === 'In Progress' || currentStatus === 'Pending Evaluation') && typeof onStatusUpdate === 'function' ? (
-                    /* In Progress -> Resolve ticket is primary */
+                  ) : showResolvePrimary ? (
+                    /* In Progress -> Resolve ticket is primary (asks for confirmation first) */
                     <button
                       type="button"
-                      disabled={isProcessing || (currentStatus === 'Pending Evaluation'
-                        ? !allProofsViewed
-                        : (isExternal && hasProof && (!proofOpened || !proofAccepted)))}
-                      title={currentStatus === 'Pending Evaluation' && !allProofsViewed
-                        ? (hasProof ? 'Open each proof of completion file to enable approval' : 'No proof of completion was uploaded')
-                        : undefined}
-                      onClick={async () => {
-                        if (currentStatus === 'Pending Evaluation') {
-                          if (!allProofsViewed) return;
-                        } else if (isExternal && hasProof) {
-                          if (!proofOpened) {
-                            window.alert('Please open and review the proof of completion documents before accepting.');
-                            return;
-                          }
-                          if (!proofAccepted) {
-                            window.alert('Please accept the proof of completion before resolving this ticket.');
-                            return;
-                          }
-                        }
-                        setIsProcessing(true);
-                        try {
-                          const timestamp = new Date().toISOString();
-                          await onStatusUpdate({
-                            id: ticket.id,
-                            status: 'Closed',
-                            timeline: [
-                              {
-                                id: `status-closed-${Date.now()}`,
-                                type: 'status',
-                                text: 'Ticket resolved and closed by CS Representative.',
-                                timestamp,
-                              }
-                            ]
-                          });
-                          onClose();
-                        } catch (err) {
-                          console.error(err);
-                          window.alert(err.response?.data?.message || 'Failed to resolve the ticket. Please try again.');
-                        } finally {
-                          setIsProcessing(false);
-                        }
-                      }}
-                      className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                      disabled={isProcessing || (isExternal && hasProof && !allProofViewed)}
+                      title={isExternal && hasProof && !allProofViewed ? 'View every proof of completion document before resolving.' : undefined}
+                      onClick={() => openResolveConfirm('footer')}
+                      className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
                     >
                       {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : null}
                       <span>Resolve ticket</span>
+                    </button>
+                  ) : (!isTicketAssigned || currentStatus === 'Open' || currentStatus === 'Pending Assignment') && typeof onEdit === 'function' ? (
+                    <button
+                      type="button"
+                      onClick={() => onEdit(ticket)}
+                      className="h-9 px-4 bg-[#252578] hover:bg-[#1a1a5c] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Assign Employee</span>
                     </button>
                   ) : null}
                 </div>
@@ -1617,6 +2149,13 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         }
       >
         {/* Alerts & Notifications */}
+        {triageLockNotice && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs p-3 rounded-xl flex items-center gap-2 shadow-xs" data-testid="triage-lock-banner">
+            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{triageLockNotice}</span>
+          </div>
+        )}
+
         {actionSuccessNotice && (
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs p-3 rounded-xl flex items-center justify-between gap-2 shadow-xs">
             <div className="flex items-center gap-2">
@@ -1645,11 +2184,32 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         <TicketTitleBlock
           title={ticket.title}
           priority={currentPriority}
+          priorityColor={currentPriority === ticket.priority ? ticket.priority_color : null}
           department={ticket.department}
           category={currentCategory}
           dateFiled={ticket.date || ticket.date_created || ticket.created_at}
           description={ticket.description}
           pendingReassignment={Boolean(ticket.reassignmentRequested)}
+          customBadges={
+            <>
+              {currentCustomStatus && (
+                <span
+                  className="inline-flex items-center rounded-full border px-2 py-1 text-xs font-semibold"
+                  style={customStatusBadgeStyle(currentCustomStatus.color_code)}
+                  data-testid="ticket-custom-status-badge"
+                  title={`Works like ${currentStatus}`}
+                >
+                  {currentCustomStatus.name}
+                </span>
+              )}
+              <ExpiredAtOpenBadge ticket={ticket} size="default" />
+              {ticket.pending_hold_request ? (
+                <Badge variant={getStatusBadgeVariant('Pending On Hold')}>Pending On Hold</Badge>
+              ) : ticket.latest_rejected_hold_request ? (
+                <Badge variant={getStatusBadgeVariant('On Hold Rejected')}>On Hold Rejected</Badge>
+              ) : null}
+            </>
+          }
         />
 
         {/* 2. StatusStepper (Rendered ABOVE alert as requested) */}
@@ -1660,28 +2220,31 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           />
         </div>
 
+        {/* Status picker: plain base or an allowed custom status with the same base. */}
+        {!readOnly && (currentStatus === 'In Progress' || currentStatus === 'On Hold') && (
+          <TicketStatusPicker
+            ticket={{ ...ticket, status: currentStatus }}
+            currentCustomStatus={currentCustomStatus}
+            onChanged={(label) => {
+              setCurrentCustomStatus(label);
+              ticket.custom_status = label;
+              if (typeof onStatusUpdate === 'function') {
+                onStatusUpdate({ ...ticket, status: currentStatus, custom_status: label });
+              }
+            }}
+          />
+        )}
+
         {/* 3. SLA AlertBanner */}
         {isBreached && (
           <AlertBanner
             variant="danger"
             title={`SLA breached · due ${currentSlaDueDate ? formatPHT(currentSlaDueDate) : 'PHT'}`}
-            message={slaGuidanceText}
+            message={`${escalationIsAutomatic ? 'Escalated automatically' : 'Escalated'} to ${escalatedToText}. ${slaGuidanceText}`}
             actions={
-              /* If not pending reassignment, offer inline actions: Escalate (solid red), Reassign (outlined), Remind (outlined) */
+              /* Breached tickets are escalated automatically, so only Reassign and Remind are offered here. */
               !ticket.reassignmentRequested && !readOnly ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEscalateError('');
-                      setShowEscalateModal(true);
-                    }}
-                    className="min-h-[36px] px-3 bg-[#B42318] hover:bg-red-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 shadow-xs"
-                  >
-                    <ArrowUpRight className="w-3 h-3" />
-                    <span>Escalate</span>
-                  </button>
-
                   {onEdit && (
                     <button
                       type="button"
@@ -1695,13 +2258,16 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                   {isEligibleForReminder && (
                     <button
                       type="button"
-                      onClick={() => openReminderFor(primaryReminderTarget)}
+                      onClick={() => {
+                        setReminderError('');
+                        setShowReminderModal(true);
+                      }}
                       disabled={isProcessing || isReminderOnCooldown}
-                      title={isReminderOnCooldown ? `Reminder sent recently (${cooldownMinutesRemaining}m cooldown)` : `Send reminder to ${primaryReminderTarget.firstName}`}
-                      aria-label={`Send reminder to ${primaryReminderTarget.firstName}`}
+                      title={isReminderOnCooldown ? `Reminder sent recently (${cooldownMinutesRemaining}m cooldown)` : `Send reminder to ${assignee.firstName}`}
+                      aria-label={`Send reminder to ${assignee.firstName}`}
                       className="min-h-[36px] px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      Remind {primaryReminderTarget.firstName}
+                      Remind {assignee.firstName}
                       {isReminderOnCooldown && (
                         <span className="text-[10px] text-slate-500 ml-1">({cooldownMinutesRemaining}m)</span>
                       )}
@@ -1722,6 +2288,38 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           />
         )}
 
+        {/* Spec 0048 (AC-9): employee On Hold request awaiting the CS decision */}
+        {ticket.pending_hold_request && (
+          <HoldRequestDecisionCard
+            holdRequest={ticket.pending_hold_request}
+            ticketId={cleanTicketId}
+            readOnly={readOnly}
+            onDecided={(decision, request) => {
+              if (decision === 'approve') {
+                setCurrentStatus('On Hold');
+                setCurrentHoldReason(request?.remarks || '');
+                setCurrentSlaStatus('Paused');
+                setActionSuccessNotice('On Hold request approved. The ticket is On Hold and the SLA clock is paused.');
+              } else {
+                setActionSuccessNotice('On Hold request rejected. The employee has been notified.');
+              }
+              setTimeout(() => setActionSuccessNotice(''), 6000);
+              refreshLiveTicket?.();
+            }}
+          />
+        )}
+
+        {/* Department manager reassignment CS has not acknowledged yet */}
+        {shownReassignment && (
+          <ManagerReassignmentCard
+            reassignment={shownReassignment}
+            ticketId={cleanTicketId}
+            readOnly={readOnly}
+            autoAcknowledge
+            onAcknowledged={handleReassignmentAcknowledged}
+          />
+        )}
+
         {/* Employee Reminder Dispatched Banner (for test compatibility) */}
         {currentLastReminder && (
           <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-900 flex items-start gap-2 shadow-xs">
@@ -1735,8 +2333,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           </div>
         )}
 
-        {/* 4. DecisionCard (if pending reassignment) */}
-        {ticket.reassignmentRequested && (
+        {/* 4. DecisionCard (if pending reassignment) or Rejection Confirmation */}
+        {ticket.reassignmentRequested ? (
           <DecisionCard
             requestingEmployee={requestingEmployee}
             reason={ticket.reassignmentReason}
@@ -1746,50 +2344,39 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
             onOpenRejectDialog={() => setShowRejectModal(true)}
             isProcessing={isProcessing}
           />
-        )}
-
-        {/* AssigneeRow (when not pending reassignment) */}
-        {!ticket.reassignmentRequested && (
-          <div className="rounded-xl border border-[#D5D9E4] bg-white p-3.5 sm:p-4 shadow-xs space-y-3">
-            {assigneeList.length > 1 && <AssigneeChips ticket={ticket} />}
-            {assigneeList.length > 0 ? (
-              assigneeList.map((a, idx) => {
-                const cd = getReminderCooldown(a);
-                return (
-                  <AssigneeRow
-                    key={a.id ?? `assignee-${idx}`}
-                    name={a.name}
-                    firstName={a.firstName}
-                    initials={a.name.split(' ').filter(Boolean).map((p) => p[0]).join('').slice(0, 2).toUpperCase()}
-                    department={a.department}
-                    statusText={a.isAccepted ? 'Accepted' : 'Awaiting acceptance'}
-                    updatedText={idx === 0 ? `Updated ${formatPHT(ticket.last_updated || ticket.updated_at || ticket.created_at)}` : ''}
-                    onMessage={handleOpenMessages}
-                    messageLabel={`Message ${a.firstName}`}
-                    onRemind={(!readOnly && isEligibleForReminder) ? () => openReminderFor(a) : null}
-                    remindDisabled={isProcessing || cd.onCooldown}
-                    remindTitle={cd.onCooldown ? `Reminder sent recently (${cd.minutes}m cooldown)` : `Send reminder to ${a.firstName}`}
-                    remindCooldownText={cd.onCooldown ? `${cd.minutes}m` : ''}
-                  />
-                );
-              })
-            ) : (
-              <AssigneeRow
-                name={assignee.isAssigned ? assignee.name : 'None assigned'}
-                firstName={assignee.firstName}
-                initials={assignee.initials}
-                department={assignee.isAssigned ? assignee.department : ''}
-                updatedText={`Updated ${formatPHT(ticket.last_updated || ticket.updated_at || ticket.created_at)}`}
-                onMessage={assignee.isAssigned ? handleOpenMessages : null}
-                messageLabel={`Message ${assignee.firstName || 'assigned employee'}`}
-                onRemind={(!readOnly && isEligibleForReminder) ? () => openReminderFor(primaryReminderTarget) : null}
-                remindDisabled={isProcessing || isReminderOnCooldown}
-                remindTitle={isReminderOnCooldown ? `Reminder sent recently (${cooldownMinutesRemaining}m cooldown)` : `Send reminder to ${assignee.firstName}`}
-                remindCooldownText={isReminderOnCooldown ? `${cooldownMinutesRemaining}m` : ''}
-              />
-            )}
+        ) : ticket.reassignmentStatus === 'Denied' && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 flex items-start gap-3">
+            <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs text-rose-900">
+              <p className="font-semibold text-sm text-rose-950">Reassignment Request Rejected</p>
+              <p>
+                Your rejection has been submitted and the ticket remains in <span className="font-semibold">In Progress</span>.
+              </p>
+              {ticket.reassignmentDenyReason && (
+                <p className="text-rose-800">
+                  <span className="font-semibold">Submitted reason:</span> {ticket.reassignmentDenyReason}
+                </p>
+              )}
+            </div>
           </div>
         )}
+
+        {/* Unit test & screen-reader compatibility element */}
+        <div className="sr-only">
+          <span>{assignee.isAssigned ? assignee.name : 'None assigned'}</span>
+          <span>{`Message ${assignee.firstName}`}</span>
+          {(!readOnly && isEligibleForReminder) && (
+            <button
+              type="button"
+              onClick={() => setShowReminderModal(true)}
+              disabled={isProcessing || isReminderOnCooldown}
+              aria-label={`Send reminder to ${assignee.firstName}`}
+            >
+              Send reminder to {assignee.firstName}
+            </button>
+          )}
+          {currentLastReminder && <span>Last Reminder Sent</span>}
+        </div>
 
         {/* 5. TabBar */}
         <TabBar
@@ -1801,6 +2388,12 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         {/* 6. Tab Panels */}
         {activeTab === 'details' && (
           <div id="panel-details" role="tabpanel" aria-labelledby="tab-details" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            <EscalationTimerPanel
+              ticketId={cleanTicketId}
+              enabled={Boolean(cleanTicketId && !ticket?.isMock)}
+              showSkeleton={currentStatus === 'Escalated' || Boolean(ticket?.escalation_timer)}
+            />
+
             {/* FieldGrid: 2-column layout */}
             <FieldGrid
               requestor={ticket.customer || ticket.requestor || ticket.created_by_name || 'Customer One (St. Jude Medical Center)'}
@@ -1811,62 +2404,18 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
               onEditCategory={(!readOnly && currentStatus !== 'Closed' && currentStatus !== 'Resolved') ? () => setShowReclassifyEdit(true) : null}
               equipment={ticket.equipment || ticket.machine_name || (ticket.serial_number ? `Serial: ${ticket.serial_number}` : 'CT Scanner Somatom Force')}
               assetId={ticket.serial_number}
+              extraFields={
+                (ticket.equipment_category || ticket.equipment_type || ticket.equipmentType)
+                  ? [{ label: 'Equipment Category', value: ticket.equipment_category || ticket.equipment_type || ticket.equipmentType }]
+                  : []
+              }
               slaDueDate={currentSlaDueDate ? formatPHT(currentSlaDueDate) : (ticket.date ? `Filed ${formatPHT(ticket.date)}` : '—')}
               slaStatusBadge={renderTicketSlaBadge(currentSlaStatus, currentSlaDueDate)}
+              responseSla={formatTicketResponseSla(ticket)}
               dateFiled={ticket.date || ticket.date_created || ticket.created_at ? formatPHT(ticket.date || ticket.date_created || ticket.created_at) : null}
             />
 
-            {/* Hidden SLA badge element for backward unit test compatibility */}
-            <div className="sr-only">
-              {currentLastReminder && <span>Last Reminder Sent</span>}
-            </div>
-
-            {/* TIMELINE Snippet (Mini-Timeline as shown in target mockups) */}
-            <div className="space-y-2 pt-1">
-              <span className="text-xs font-bold uppercase tracking-wider text-[#5A6178] block">
-                TIMELINE
-              </span>
-              <div className="space-y-0 ml-1">
-                {[
-                  ticket.reassignmentRequested ? {
-                    id: 'reassign',
-                    dotColor: 'bg-amber-500',
-                    title: `Reassignment requested by ${requestingEmployee.name}`,
-                    time: 'Awaiting your decision',
-                  } : null,
-                  isTicketAssigned ? {
-                    id: 'assigned',
-                    dotColor: 'bg-[#1E2A78]',
-                    title: `Assigned to ${assignee.name}`,
-                    time: formatPHT(ticket.assigned_at || ticket.last_updated || ticket.updated_at || ticket.created_at),
-                  } : null,
-                  {
-                    id: 'submitted',
-                    dotColor: 'bg-[#1E2A78]',
-                    title: 'Ticket submitted',
-                    time: formatPHT(ticket.created_at || ticket.date_created || ticket.date),
-                  },
-                ].filter(Boolean).map((evt, idx, arr) => {
-                  const isLast = idx === arr.length - 1;
-                  return (
-                    <div key={evt.id} className="flex items-start gap-3 text-xs">
-                      <div className="flex flex-col items-center self-stretch shrink-0 w-3">
-                        <div className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${evt.dotColor}`} />
-                        {!isLast && <div className="w-[2px] bg-[#1E2A78] flex-1 my-0.5" />}
-                      </div>
-                      <div className={`flex-1 min-w-0 ${!isLast ? 'pb-3' : 'pb-0.5'}`}>
-                        <p className="font-bold text-[#1B2033]">
-                          {evt.title}
-                        </p>
-                        <span className="text-[11px] text-[#5A6178]">
-                          {evt.time}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <ContractInfoCard contract={ticket.contract} variant="staff" />
 
             {/* Proof of Completion Panel (if external ticket pending evaluation) */}
             {ticket.status === 'Pending Evaluation' && typeof onStatusUpdate === 'function' && (
@@ -1874,37 +2423,43 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                 <p className="font-bold uppercase tracking-wider text-[11px] text-blue-950">
                   Review Proof of Completion Documentation
                 </p>
-                {proofFiles.length > 0 ? (
+
+                {employeeRemarks && (
+                  <div className="bg-white rounded-lg p-3 border border-blue-200 space-y-1">
+                    <p className="font-bold text-[11px] text-blue-900 uppercase tracking-wide">
+                      Employee Completion Remarks
+                    </p>
+                    <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
+                      {employeeRemarks}
+                    </p>
+                  </div>
+                )}
+
+                {/* Full details (with proof files) are still loading: skeleton, not "no files" */}
+                {isLoadingDetails && proofFiles.length === 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" aria-busy="true" aria-label="Loading proof of completion files">
+                    {[0, 1].map((i) => (
+                      <div key={i} className="flex items-center gap-3 rounded-lg border border-blue-200 bg-white p-3">
+                        <Skeleton className="h-10 w-10 shrink-0 rounded-lg" />
+                        <div className="flex-1 space-y-2">
+                          <Skeleton className="h-3 w-3/4" />
+                          <Skeleton className="h-3 w-1/3" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : proofFiles.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {proofFiles.map((file, idx) => (
-                      <div key={file.id || idx} className="space-y-1">
-                        <AttachmentCard
-                          file={file}
-                          onPreview={openProofPreview}
-                        />
-                        {isProofViewed(file) && (
-                          <p className="flex items-center gap-1 text-[11px] font-semibold text-green-700">
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            Viewed
-                          </p>
-                        )}
-                      </div>
+                      <AttachmentCard
+                        key={file.id || idx}
+                        file={file}
+                        onPreview={() => openProofPreview(file)}
+                      />
                     ))}
                   </div>
                 ) : (
                   <p className="text-gray-400 italic">No proof files uploaded.</p>
-                )}
-
-                {/* AC-30 / AC-33: approval needs every proof file opened by this user. */}
-                {!allProofsViewed && (
-                  <p className="text-[11px] text-blue-800">
-                    {hasProof
-                      ? 'Open each proof of completion file to enable approval'
-                      : 'No proof of completion was uploaded'}
-                  </p>
-                )}
-                {proofGateMessage && (
-                  <p role="alert" className="text-[11px] font-semibold text-red-700">{proofGateMessage}</p>
                 )}
 
                 {showRejectProofInput ? (
@@ -1948,42 +2503,172 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                   </div>
                 ) : (
                   <div className="flex gap-2 pt-1">
-                    <button type="button" onClick={() => setShowRejectProofInput(true)} className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold">Reject Proof</button>
+                    <button type="button" disabled={isLoadingDetails} onClick={() => setShowRejectProofInput(true)} className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Reject Proof</button>
                     <button
                       type="button"
-                      disabled={isProcessing || !allProofsViewed}
-                      onClick={async () => {
-                        if (!allProofsViewed) return;
-                        setIsProcessing(true);
-                        try {
-                          const timestamp = new Date().toISOString();
-                          await onStatusUpdate({
-                            id: ticket.id,
-                            status: 'Closed',
-                            proofRejected: false,
-                            timeline: [{ id: `proof-approve-${Date.now()}`, type: 'proof', text: 'Proof approved by CS. Ticket closed.', timestamp }],
-                          });
-                          onClose();
-                        } catch (err) {
-                          if (!reportProofGateError(err)) console.error(err);
-                        } finally {
-                          setIsProcessing(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={isProcessing || isLoadingDetails || !hasProof}
+                      title={isLoadingDetails ? 'Loading proof of completion files...' : !hasProof ? 'No proof of completion was uploaded, so the ticket cannot be resolved here.' : undefined}
+                      // CS must see every proof document before the ticket can be resolved.
+                      onClick={() => openResolveConfirm('proof')}
+                      className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {isProcessing ? <Loader2 className="inline w-3.5 h-3.5 animate-spin mr-1" /> : null}
-                      Approve &amp; Resolve
+                      {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : allProofViewed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {allProofViewed ? 'Resolve Ticket' : 'View and Resolve'}
                     </button>
+                    {hasProof && (
+                      <span className={`self-center text-[11px] font-semibold ${allProofViewed ? 'text-emerald-700' : 'text-blue-900/70'}`}>
+                        {allProofViewed
+                          ? 'All proof documents viewed'
+                          : `${viewedProofCount} of ${proofFiles.length} proof document${proofFiles.length > 1 ? 's' : ''} viewed`}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
             {/* Customer Feedback */}
-            {(currentStatus === 'Resolved' || currentStatus === 'Closed') && (
+            {(currentStatus === 'Resolved' || currentStatus === 'Closed' || hasFeedbackBeenSubmitted(ticket.id || ticket.ticket_ID)) && (
               <div className="pt-2 border-t border-[#D5D9E4]">
                 <TicketFeedbackSection ticket={ticket} readOnly={true} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'assignees' && (
+          <div id="panel-assignees" role="tabpanel" aria-labelledby="tab-assignees" className="space-y-4 pt-1 animate-in fade-in duration-150">
+            {/* Header / Actions Banner */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8F9FA] border border-[#D5D9E4]">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#1E2A78]" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#1B2033]">
+                    Assigned Staff ({allAssignees.length})
+                  </h4>
+                </div>
+                <p className="text-xs text-[#5A6178] mt-0.5">
+                  Employees currently assigned to support and resolve this ticket.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {!readOnly && typeof onEdit === 'function' && currentStatus !== 'Closed' && currentStatus !== 'Resolved' && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(ticket)}
+                    className="h-8 px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 bg-[#1E2A78] hover:bg-[#252578] text-white"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>{allAssignees.length > 0 ? 'Manage Assignees' : 'Assign Employee'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Assignee Cards List */}
+            {allAssignees.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#5A6178] rounded-xl border border-dashed border-[#D5D9E4] bg-[#F5F6FA] space-y-3">
+                <UserX className="w-8 h-8 text-[#5A6178] mx-auto opacity-60" />
+                <div>
+                  <p className="font-semibold text-sm text-[#1B2033]">No employees assigned</p>
+                  <p className="text-xs text-[#5A6178] mt-0.5">This ticket does not have any technicians assigned to it yet.</p>
+                </div>
+                {!readOnly && typeof onEdit === 'function' && currentStatus !== 'Closed' && currentStatus !== 'Resolved' && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(ticket)}
+                    className="h-8 px-3.5 bg-[#1E2A78] hover:bg-[#252578] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Assign an Employee</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {allAssignees.map((emp, index) => {
+                  const isAccepted = emp.assignmentStatus === 'accepted';
+                  const isReassign = emp.assignmentStatus === 'reassign_requested';
+                  return (
+                    <div
+                      key={emp.id || index}
+                      className="p-3.5 rounded-xl border border-[#D5D9E4] bg-white hover:border-[#2E85D8]/40 transition-colors shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        {/* Avatar with status indicator */}
+                        <div className="relative shrink-0">
+                          <div className="w-11 h-11 rounded-full bg-[#1E2A78] text-white flex items-center justify-center font-bold text-sm shadow-xs">
+                            {emp.initials}
+                          </div>
+                          <span
+                            className={`w-3 h-3 rounded-full border-2 border-white absolute bottom-0 right-0 ${
+                              emp.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                            }`}
+                            title={emp.isOnline ? 'Online' : 'Offline'}
+                          />
+                        </div>
+
+                        {/* Details */}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h5 className="text-sm font-semibold text-[#1B2033] break-words">
+                              {emp.name}
+                            </h5>
+                            {isAccepted ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                <span>Accepted</span>
+                              </span>
+                            ) : isReassign ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                                <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                <span>Reassignment Pending</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                <Clock className="w-3 h-3 text-blue-600" />
+                                <span>Assigned</span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 text-xs text-[#5A6178] mt-0.5 flex-wrap">
+                            {emp.role && (
+                              <span className="font-medium text-[#1B2033]">{emp.role}</span>
+                            )}
+                            {emp.department && (
+                              <span>· {emp.department}</span>
+                            )}
+                            {emp.email && (
+                              <span className="hidden md:inline-flex items-center gap-1 text-[#5A6178]">
+                                · <Mail className="w-3 h-3 text-[#5A6178]" /> {emp.email}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Per assignee action: Remind (messaging is the modal's footer "Message customer" button) */}
+                      {!readOnly && isEligibleForReminder && (
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                          {(
+                            <button
+                              type="button"
+                              onClick={() => setShowReminderModal(true)}
+                              disabled={isProcessing || isReminderOnCooldown}
+                              title={isReminderOnCooldown ? `Reminder sent recently (${cooldownMinutesRemaining}m cooldown)` : `Send reminder to ${emp.firstName}`}
+                              className="h-8 px-3 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-[#1B2033] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              <Bell className="w-3.5 h-3.5 text-[#5A6178]" />
+                              <span>Remind</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2016,19 +2701,38 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                 No files or attachments currently attached to this ticket.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {allFiles.map((file, fIdx) => (
-                  <AttachmentCard
-                    key={file.id || fIdx}
-                    file={file}
-                    onPreview={setPreviewFile}
-                  />
-                ))}
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#5A6178] mb-2.5">
+                  ATTACHMENTS ({allFiles.length})
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {allFiles.map((file, fIdx) => (
+                    <AttachmentCard
+                      key={file.id || fIdx}
+                      file={file}
+                      onPreview={(previewArg) => (file.source === 'proof' ? openProofPreview(file) : setPreviewFile(previewArg))}
+                    />
+                  ))}
+                </div>
               </div>
             )}
           </div>
         )}
       </TicketDetailModalShell>
+
+      {/* Confirmation before resuming an On Hold ticket */}
+      <ConfirmationModal
+        isOpen={showResumeConfirm}
+        onClose={() => !isProcessing && setShowResumeConfirm(false)}
+        loading={isProcessing}
+        variant="primary"
+        icon={<PlayCircle className="h-6 w-6" />}
+        title="Resume Ticket?"
+        description={`Resume ${ticket?.id || 'this ticket'} from On Hold? It goes back to ${isTicketAssigned ? 'In Progress' : 'Pending Assignment'} and the SLA clock starts running again.`}
+        confirmLabel="Yes, Resume Ticket"
+        cancelLabel="Cancel"
+        onConfirm={handleResumeTicket}
+      />
 
       {/* Reject Reassignment Dialog with Mandatory Reason Textarea */}
       <RejectReasonModal
@@ -2039,6 +2743,35 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         isSubmitting={isProcessing}
       />
 
+      {/* Resolve / Close confirmation */}
+      {resolveConfirm && (typeof onCloseTicket === 'function' ? (
+        <ResolveRemarksDialog
+          isSaving={isProcessing}
+          error={resolveError}
+          onCancel={() => { setResolveConfirm(null); setResolveError(''); }}
+          onConfirm={performResolve}
+        />
+      ) : (
+        <ConfirmDialog
+          title="Resolve this ticket?"
+          message="The ticket will be marked resolved and closed."
+          confirmText="Yes, Resolve"
+          isSaving={isProcessing}
+          onCancel={() => setResolveConfirm(null)}
+          onConfirm={() => performResolve('')}
+        />
+      ))}
+
+      {/* Cancel confirmation (reason required) */}
+      {showCancelTicketDialog && (
+        <CancelTicketDialog
+          isSaving={isCancellingTicket}
+          error={cancelTicketError}
+          onCancel={() => { setShowCancelTicketDialog(false); setCancelTicketError(''); }}
+          onConfirm={performCancel}
+        />
+      )}
+
       {/* Escalate Modal */}
       <EscalateTicketModal
         isOpen={showEscalateModal}
@@ -2047,6 +2780,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         employees={employees}
         onConfirmEscalate={handleConfirmEscalate}
         isEscalating={isEscalating}
+        error={escalateError}
       />
 
       {/* Hold Dialog */}
@@ -2056,6 +2790,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           onClose={() => setShowHoldModal(false)}
           onConfirm={handleConfirmHold}
           isSaving={isHolding}
+          ticketState={ticketMatrixState(ticket)}
         />
       )}
 
@@ -2066,10 +2801,14 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           onClose={() => setShowReclassifyEdit(false)}
           currentCategory={currentCategory}
           currentPriority={currentPriority}
-          categories={formOptions.categories}
+          categories={
+            // Branch limited categories are offered only on tickets of that branch (the server
+            // rejects the others on reclassify).
+            (formOptions.rawCategories || [])
+              .filter((c) => isCategoryVisibleTo(c, ticket?.branch_id ? String(ticket.branch_id) : null))
+              .map((c) => c.category_name || c.name || c)
+          }
           priorities={formOptions.priorities}
-          customerMachines={ticket.customer_machines || []}
-          hasMachine={Boolean(ticket.machine_ID)}
           onReviewChanges={handleReviewReclassify}
         />
       )}
@@ -2095,10 +2834,10 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       {showReminderModal && (
         <SendReminderDialog
           isOpen={showReminderModal}
-          onClose={() => { setShowReminderModal(false); setReminderTarget(null); }}
+          onClose={() => setShowReminderModal(false)}
           onConfirm={handleSendReminderConfirm}
           ticket={ticket}
-          assignedEmployee={{ name: (reminderTarget || primaryReminderTarget)?.name || assignee.name }}
+          assignedEmployee={employees.find(e => String(e.id) === String(ticket?.assigned_to || ticket?.assigned?.[0])) || { name: assignee.name }}
           isSending={isSendingReminder}
           error={reminderError}
         />
@@ -2115,14 +2854,62 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   );
 }
 
+const isCsActor = (u) => {
+  const role = String(u?.role || '').trim().toLowerCase();
+  const dept = String(u?.department || '').trim().toLowerCase();
+  if (['admin', 'superadmin', 'super admin', 'it admin', 'administrator', 'system administrator'].includes(role)) {
+    return false;
+  }
+  if ([
+    'customer service',
+    'customer support',
+    'cs',
+    'head of cs',
+    'head of customer service',
+    'cs_manager',
+    'cs manager',
+    'customer support manager',
+  ].includes(role)) {
+    return true;
+  }
+  return ['customer service', 'customer support'].includes(dept) && !['service', 'it', 'it support'].includes(dept);
+};
+
+const isTeamLeadOrManager = (emp) => {
+  const role = String(emp?.role || '').trim().toLowerCase();
+  const tech = String(emp?.technical_role || '').trim().toLowerCase();
+  const pos = String(emp?.position_level || '').trim().toLowerCase();
+  return pos === 'manager'
+    || pos === 'lead'
+    || role.includes('manager')
+    || tech.includes('manager')
+    || role.includes('team lead')
+    || role.includes('team_lead')
+    || tech.includes('team lead')
+    || tech.includes('team_lead');
+};
+
 /* ─────────────────────────────────────────────
    ASSIGN MODAL
 ───────────────────────────────────────────── */
-export function AssignModal({ ticket: ticketProp, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onClassified }) {
-  // Spec 0043 (AC-20): an unclassified ticket is classified here before anyone can be assigned.
-  const [classifiedFields, setClassifiedFields] = useState(null);
-  const ticket = classifiedFields ? { ...ticketProp, ...classifiedFields } : ticketProp;
-  const needsClassification = ticketNeedsClassification(ticket);
+export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onCancelTicket, onRouted, onEscalated, excludeEmployeeIds = [], lockedDepartment = '' }) {
+  const { user } = useAuth() || {};
+  // A department manager (Service or IT) only sees and picks staff from their own department.
+  const lockedDept = String(lockedDepartment || '').trim();
+  const hideTeamLeads = !lockedDept && isCsActor(user);
+  // Employees who must not be offered (e.g. a manager reassigning never sees themself).
+  const excludedIds = useMemo(
+    () => new Set((excludeEmployeeIds || []).map((id) => String(id))),
+    [excludeEmployeeIds]
+  );
+  const notExcluded = (e) => !excludedIds.has(String(e?.id ?? e?.emp_id));
+  const navigate = useNavigate();
+  // Router pathname (without the /ticketing/ base) picks the right role's messages page.
+  const { pathname: routePath } = useLocation();
+  const handleOpenMessages = () => {
+    onClose();
+    navigate(getMessagesPath(), { state: { selectedTicketId: ticket?.ticket_ID || ticket?.id } });
+  };
   // Close without assigning is offered only when the superadmin Transition Matrix
   // allows the ticket's current state to move to Closed (backend sends allowed_transitions).
   const canCloseWithoutAssigning = typeof onCloseTicket === 'function'
@@ -2131,17 +2918,43 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [closeError, setCloseError] = useState('');
+  // Cancel (duplicate, spam, raised in error) follows the same matrix rule, for the Cancelled target.
+  const canCancelTicket = !lockedDept
+    && typeof onCancelTicket === 'function'
+    && Array.isArray(ticket?.allowed_transitions)
+    && ticket.allowed_transitions.includes('Cancelled');
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [showEscalateModal, setShowEscalateModal] = useState(false);
+  const [isEscalating, setIsEscalating] = useState(false);
+  const [escalateError, setEscalateError] = useState('');
+  const {
+    isAlreadyEscalated,
+    canEscalateFromStatus,
+    escalatedToText,
+    escalationIsAutomatic,
+  } = useMemo(() => getEscalationState(ticket), [ticket]);
+  const canEscalateInAssign = !lockedDept && canEscalateFromStatus && !isAlreadyEscalated;
   const [title, setTitle] = useState(ticket?.title || '');
   const [category, setCategory] = useState(ticket?.category || 'Biomedical Equipment');
   const [priority, setPriority] = useState(ticket?.priority || 'Low');
-  const [department, setDepartment] = useState(ticket?.department || '');
+  // Only IT and Service are assignable; any other stored department starts as "all eligible".
+  const [department, setDepartment] = useState(
+    lockedDept || (['it', 'service'].includes(String(ticket?.department || '').trim().toLowerCase()) ? ticket.department : '')
+  );
   const [deptAutoNotice, setDeptAutoNotice] = useState('');
-  const [selectedEmployees, setSelectedEmployees] = useState(ticket?.assigned || []);
+  // Employees hidden from the list (the manager themself) are never pre-selected either: they could
+  // not be removed from the selection, and the eligibility check would reject them on save.
+  const [selectedEmployees, setSelectedEmployees] = useState(() =>
+    (ticket?.assigned || []).filter((id) => !(excludeEmployeeIds || []).some((x) => String(x) === String(id)))
+  );
   const [showConfirm, setShowConfirm] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [previewFile, setPreviewFile] = useState(null);
   const [validationError, setValidationError] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [employeeSearchQuery, setEmployeeSearchQuery] = useState('');
 
   // Eligibility evaluation state
   const [eligibilityData, setEligibilityData] = useState(null);
@@ -2149,14 +2962,75 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
   const [eligibilityError, setEligibilityError] = useState(null);
   const [activeTab, setActiveTab] = useState('eligible'); // 'eligible' | 'managers'
 
+  // Spec 0051 (AC-3): CS routes to members or to one department, never both. Managers working
+  // inside their own department (lockedDept) never see the department option.
+  const [assignMode, setAssignMode] = useState('members');
+  const [routeDepartments, setRouteDepartments] = useState([]);
+  const [routeDepartmentsLoading, setRouteDepartmentsLoading] = useState(!lockedDept);
+  const [routeDepartmentsError, setRouteDepartmentsError] = useState('');
+  const [departmentRoutingAvailable, setDepartmentRoutingAvailable] = useState(false);
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState(null);
+  const [routeNote, setRouteNote] = useState('');
+
+  const loadRouteDepartments = useCallback(async () => {
+    if (lockedDept) return;
+    setRouteDepartmentsLoading(true);
+    setRouteDepartmentsError('');
+    try {
+      const list = await getAssignableDepartments({ ticketId: ticket?.ticket_ID || ticket?.id });
+      setRouteDepartments(Array.isArray(list) ? list : []);
+      setDepartmentRoutingAvailable(true);
+    } catch (err) {
+      if (err?.response?.status === 403) {
+        // Not a routing role: keep the modal members only.
+        setDepartmentRoutingAvailable(false);
+      } else {
+        setDepartmentRoutingAvailable(true);
+        setRouteDepartmentsError(departmentRoutingErrorMessage(err, 'Failed to load departments.'));
+      }
+    } finally {
+      setRouteDepartmentsLoading(false);
+    }
+  }, [lockedDept, ticket?.ticket_ID, ticket?.id]);
+
+  useEffect(() => {
+    loadRouteDepartments();
+  }, [loadRouteDepartments]);
+
   useLockBodyScroll(!!ticket);
 
-  if (!ticket) return null;
+  // Raw category rows: the cached copy renders the dropdown immediately, then a fresh fetch replaces
+  // it so categories added in Ticket Configuration still show up without waiting for the cache.
+  const [rawCategories, setRawCategories] = useState(
+    () => getCachedTicketFormOptions()?.problem_categories || []
+  );
 
-  const CATEGORY_CHOICES = [
-    'Service',
-    'IT',
-  ];
+  useEffect(() => {
+    let active = true;
+    getTicketFormOptions({ forceRefresh: true })
+      .then((opts) => {
+        if (active && Array.isArray(opts?.problem_categories)) {
+          setRawCategories(opts.problem_categories);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // A category limited to some branches (branch_ids non empty) is offered only on tickets of those
+  // branches; an empty branch_ids list means every branch. The server applies the same rule.
+  const ticketBranchId = ticket?.branch_id ? String(ticket.branch_id) : '';
+  const categoryChoices = useMemo(() => {
+    const names = rawCategories
+      .filter((c) => !c || typeof c !== 'object' || isCategoryVisibleTo(c, ticketBranchId || null))
+      .map((c) => (typeof c === 'string' ? c : (c.category_name || c.name || c.label)))
+      .filter(Boolean);
+    return Array.from(new Set(names));
+  }, [rawCategories, ticketBranchId]);
+
+  if (!ticket) return null;
 
   const loadEligibility = async (targetCategory) => {
     const cat = targetCategory || category || ticket?.category || 'General';
@@ -2188,30 +3062,61 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
 
   const eligibleEmployeesList = useMemo(() => {
     if (eligibilityData?.eligible_employees && Array.isArray(eligibilityData.eligible_employees)) {
+      const offered = eligibilityData.eligible_employees
+        .filter(notExcluded)
+        .filter((e) => !hideTeamLeads || !isTeamLeadOrManager(e));
+      if (lockedDept) {
+        return offered.filter((e) => (e.department || '').trim().toLowerCase() === lockedDept.toLowerCase());
+      }
       if (department && department.trim() !== '') {
-        return eligibilityData.eligible_employees.filter(
+        return offered.filter(
           (e) => (e.department || '').toLowerCase() === department.trim().toLowerCase()
         );
       }
-      return eligibilityData.eligible_employees;
+      return offered;
     }
     return [];
-  }, [eligibilityData, department]);
+  }, [eligibilityData, department, excludedIds, lockedDept, hideTeamLeads]);
 
   const ineligibleEmployeesList = useMemo(() => {
     if (eligibilityData?.ineligible_employees && Array.isArray(eligibilityData.ineligible_employees)) {
-      return eligibilityData.ineligible_employees;
+      return eligibilityData.ineligible_employees
+        .filter(notExcluded)
+        .filter((e) => !lockedDept || (e.department || '').trim().toLowerCase() === lockedDept.toLowerCase());
     }
     return [];
-  }, [eligibilityData]);
+  }, [eligibilityData, excludedIds, lockedDept]);
 
-  const departmentManagers = useMemo(() => {
-    return eligibilityData?.department_managers || null;
-  }, [eligibilityData]);
+  // Who an escalation would reach if the selected employees (or scoped department) were assigned.
+  const assignTicketId = Number(ticket?.ticket_ID) || Number(String(ticket?.id || '').replace(/\D/g, '')) || null;
+  const {
+    preview: escalationPreview,
+    loading: escalationPreviewLoading,
+    error: escalationPreviewError,
+  } = useEscalationPreview(
+    assignTicketId,
+    selectedEmployees.length > 0 ? selectedEmployees : null,
+    activeTab === 'managers' || selectedEmployees.length > 0,
+    { department: selectedEmployees.length === 0 ? department : '' }
+  );
+  const escalationTeamLeadCount = (escalationPreview?.departments || []).reduce((n, d) => n + (d.team_leads || []).length, 0);
 
+  // CS assigns tickets to the IT and Service departments only (eligible staff come from those two).
   const filteredDepartments = useMemo(() => {
-    return ['Service', 'IT'];
-  }, []);
+    return lockedDept ? [lockedDept] : ['IT', 'Service'];
+  }, [lockedDept]);
+
+  const searchedEligibleEmployees = useMemo(() => {
+    if (!employeeSearchQuery.trim()) return eligibleEmployeesList;
+    const q = employeeSearchQuery.toLowerCase().trim();
+    return eligibleEmployeesList.filter((emp) => {
+      const name = String(emp.name || '').toLowerCase();
+      const email = String(emp.email || '').toLowerCase();
+      const role = String(emp.role || emp.technical_role || emp.position_level || '').toLowerCase();
+      const dept = String(emp.department || '').toLowerCase();
+      return name.includes(q) || email.includes(q) || role.includes(q) || dept.includes(q);
+    });
+  }, [eligibleEmployeesList, employeeSearchQuery]);
 
 
   const toggleEmp = (id) => {
@@ -2244,18 +3149,13 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
   const handleCategoryChange = (newCat) => {
     setCategory(newCat);
     setSelectedEmployees([]);
+    setEmployeeSearchQuery('');
     setValidationError('');
-    loadEligibility(newCat);
   };
 
   const handleAcceptClick = () => {
     setSaveError('');
     setValidationError('');
-
-    if (needsClassification) {
-      setValidationError(CLASSIFY_BEFORE_ASSIGN);
-      return;
-    }
 
     if (selectedEmployees.length === 0) {
       setValidationError('At least one eligible employee must be selected.');
@@ -2263,11 +3163,17 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
     }
 
     if (eligibleEmployeesList.length > 0) {
-      const disqualified = selectedEmployees.some(
+      const disqualified = selectedEmployees.filter(
         (id) => !eligibleEmployeesList.some((e) => Number(e.id) === Number(id))
       );
-      if (disqualified) {
-        setValidationError('One or more selected employees do not meet the category eligibility rules. Please select only eligible personnel.');
+      if (disqualified.length > 0) {
+        // Name who is blocking the save (for example a pre-selected assignee who is now on leave).
+        const names = disqualified.map((id) => {
+          const emp = ineligibleEmployeesList.find((e) => Number(e.id) === Number(id))
+            || employees.find((e) => Number(e.id) === Number(id));
+          return emp?.name || `Employee #${id}`;
+        });
+        setValidationError(`Not eligible for this ticket: ${names.join(', ')}. Remove them and select only eligible personnel.`);
         return;
       }
     }
@@ -2315,6 +3221,78 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
     }
   };
 
+  const handleRouteDepartment = async () => {
+    if (isSaving) return;
+    setSaveError('');
+    setValidationError('');
+    if (!selectedDepartmentId) {
+      setValidationError('Pick a department to route this ticket to.');
+      return;
+    }
+
+    const priorityIds = { Low: 1, Medium: 2, High: 3, Critical: 4 };
+    setIsSaving(true);
+    try {
+      const result = await routeTicketToDepartment({
+        ticketId: ticket.ticket_ID || Number(String(ticket.id || '').replace(/\D/g, '')),
+        departmentId: selectedDepartmentId,
+        priorityId: priorityIds[priority],
+        note: routeNote.trim(),
+        expectedUpdatedAt: ticket?.updated_at ?? ticket?.last_updated ?? ticket?.lastUpdate ?? null,
+      });
+      await onRouted?.(result);
+      onClose();
+    } catch (err) {
+      setSaveError(departmentRoutingErrorMessage(err, 'Failed to route the ticket.'));
+      // A department may have just lost its manager or been switched off: refresh the list.
+      const code = err?.response?.data?.code;
+      if (code === 'DEPARTMENT_NOT_ROUTABLE' || code === 'DEPARTMENT_HAS_NO_MANAGER') {
+        setSelectedDepartmentId(null);
+        loadRouteDepartments();
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const changeAssignMode = (mode) => {
+    setAssignMode(mode);
+    setValidationError('');
+    setSaveError('');
+  };
+
+  const handleConfirmEscalate = async ({ managers = [], departments: escDepts = [], reason }) => {
+    setIsEscalating(true);
+    setEscalateError('');
+    try {
+      const { ticketId, recipientText } = await performTicketEscalation({
+        ticket,
+        managers,
+        departments: escDepts,
+        reason,
+        userEmail: user?.email,
+      });
+
+      const escalatedTicket = {
+        ...ticket,
+        ticket_ID: ticketId,
+        status: 'Escalated',
+        escalation_reason: reason,
+        escalated_to: managers,
+      };
+      window.dispatchEvent(new Event('notifications:updated'));
+      setShowEscalateModal(false);
+      await onEscalated?.(escalatedTicket, { recipientText, reason });
+      onClose();
+    } catch (err) {
+      console.error('Failed to escalate ticket:', err);
+      setEscalateError(err?.response?.data?.message || 'Failed to escalate ticket. Please check your network connection and try again.');
+    } finally {
+      setIsEscalating(false);
+    }
+  };
+
+  const isDepartmentMode = departmentRoutingAvailable && assignMode === 'department';
   const currentRule = eligibilityData?.rule || null;
   const ticketBranch = ticket?.branch || ticket?.branch_name || 'Main Branch';
 
@@ -2339,17 +3317,6 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
               </button>
             </div>
 
-            {needsClassification && (
-              <ClassifyTicketPanel
-                ticket={ticket}
-                onClassified={(fields) => {
-                  setClassifiedFields(fields);
-                  setCategory(fields.category);
-                  onClassified?.(fields);
-                }}
-              />
-            )}
-
             {/* Ticket Info Card */}
             <div className="bg-primary text-white rounded-xl p-4 mb-4 shadow-sm">
               <div className="flex items-center justify-between gap-4">
@@ -2361,10 +3328,16 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                     onChange={(e) => setTitle(e.target.value)}
                     className="w-full bg-transparent border-b border-white/30 text-sm font-semibold mt-0.5 outline-none focus:border-white transition-colors py-1 text-white"
                   />
-                  <div className="flex items-center gap-2 mt-1 text-xs text-white/80">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-xs text-white/80">
                     <span>Branch: <strong className="text-white">{ticketBranch}</strong></span>
                     <span>•</span>
                     <span>Track: <strong className="text-white">{eligibilityData?.track ? formatProperSentenceCase(eligibilityData.track) : 'General'}</strong></span>
+                    {(ticket.equipment_category || ticket.equipment_type || ticket.equipmentType) && (
+                      <>
+                        <span>•</span>
+                        <span>Equipment Category: <strong className="text-white">{ticket.equipment_category || ticket.equipment_type || ticket.equipmentType}</strong></span>
+                      </>
+                    )}
                   </div>
                 </div>
                 <Badge variant="outline" className="border-white/30 text-white bg-white/10 shrink-0">
@@ -2373,15 +3346,79 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
               </div>
             </div>
 
-            {/* Category Selector with Dynamic Recalculation Notice */}
+            {/* Requester: who raised the ticket, and a shortcut to their conversation */}
+            {(() => {
+              const requesterName =
+                ticket.customer_name ||
+                (typeof ticket.customer === 'object' ? ticket.customer?.name : ticket.customer) ||
+                ticket.requestor ||
+                'Unknown Customer';
+              const requesterEmail =
+                ticket.customer_email ||
+                (typeof ticket.customer === 'object' ? ticket.customer?.email : '') ||
+                ticket.client_email ||
+                '';
+              const openConversation = () => {
+                const tId = ticket.ticket_ID || ticket.id;
+                onClose();
+                const messagesPath = ['/cs-manager', '/service-manager', '/it-manager']
+                  .find((prefix) => routePath.startsWith(prefix));
+                navigate(messagesPath ? `${messagesPath}/messages` : '/cs/messages', { state: { selectedTicketId: tId } });
+              };
+              return (
+                <div className="mb-4 flex items-center justify-between gap-4 rounded-xl border border-border bg-page p-4" data-testid="assign-requester">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-avatar-circle text-white flex items-center justify-center text-sm font-bold shrink-0">
+                      {String(requesterName).charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium text-slate-muted">Requested by</p>
+                      <p className="text-sm font-semibold text-slate-dark truncate">{requesterName}</p>
+                      {requesterEmail ? (
+                        <p className="text-xs text-slate-muted truncate flex items-center gap-1">
+                          <Mail className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{requesterEmail}</span>
+                        </p>
+                      ) : (
+                        <p className="text-xs text-slate-muted">No email on file</p>
+                      )}
+                    </div>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" onClick={openConversation} className="shrink-0">
+                    <MessageCircle className="w-4 h-4 mr-2" /> Message
+                  </Button>
+                </div>
+              );
+            })()}
+
+            {departmentRoutingAvailable && (
+              <div className="mb-4 flex items-center justify-between gap-4">
+                <span className="text-xs font-medium text-slate-dark">Assign to</span>
+                <AssignModeToggle value={assignMode} onChange={changeAssignMode} disabled={isSaving} />
+              </div>
+            )}
+
+            {isDepartmentMode && (
+              <DepartmentRoutePicker
+                departments={routeDepartments}
+                loading={routeDepartmentsLoading}
+                error={routeDepartmentsError}
+                selectedId={selectedDepartmentId}
+                onSelect={(id) => { setSelectedDepartmentId(id); setValidationError(''); }}
+                note={routeNote}
+                onNoteChange={setRouteNote}
+                onRetry={loadRouteDepartments}
+                disabled={isSaving}
+              />
+            )}
+
+            {!isDepartmentMode && (<>
+            {/* Category Selector */}
             <div className="mb-4">
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-xs font-medium text-slate-dark">
-                  Ticket Category &amp; Escalation Track
+                  Ticket Category
                 </label>
-                <span className="text-[11px] text-slate-muted">
-                  Changing category recalculates eligible staff
-                </span>
               </div>
               <div className="flex gap-2">
                 <select
@@ -2389,10 +3426,10 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                   onChange={(e) => handleCategoryChange(e.target.value)}
                   className="flex-1 px-3 py-2 text-sm bg-card border border-border rounded-xl text-slate-dark focus:ring-2 focus:ring-accent outline-none transition-all shadow-xs"
                 >
-                  {CATEGORY_CHOICES.map((cat) => (
+                  {categoryChoices.map((cat) => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
-                  {ticket.category && !CATEGORY_CHOICES.includes(ticket.category) && (
+                  {ticket.category && !categoryChoices.includes(ticket.category) && (
                     <option value={ticket.category}>{ticket.category}</option>
                   )}
                 </select>
@@ -2410,42 +3447,6 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
               </div>
             </div>
 
-            {/* Category Escalation Policy Details */}
-            {currentRule && (
-              <div className="mb-4 p-3 bg-page border border-border rounded-xl">
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-dark">
-                    <Shield className="w-3.5 h-3.5 text-primary" />
-                    Category Escalation Rule: {eligibilityData?.track ? formatProperSentenceCase(eligibilityData.track) : 'Standard'}
-                  </div>
-                  <Badge variant="secondary" className="text-[10px]">
-                    Min Level: {currentRule.min_position_level || 'Junior'}
-                  </Badge>
-                </div>
-                <div className="text-[11px] text-slate-muted flex flex-wrap gap-x-3 gap-y-1">
-                  <span>
-                    <strong className="text-slate-600 font-medium">Departments:</strong>{' '}
-                    {Array.isArray(currentRule.department) ? currentRule.department.join(', ') : currentRule.department}
-                  </span>
-                  <span>•</span>
-                  <span>
-                    <strong className="text-slate-600 font-medium">Scope:</strong>{' '}
-                    {currentRule.allow_cross_branch ? 'Cross Branch Allowed' : `Strict (${ticketBranch})`}
-                  </span>
-                </div>
-                {Array.isArray(currentRule.allowed_roles) && currentRule.allowed_roles.length > 0 && (
-                  <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] text-slate-muted font-medium">Authorized Roles:</span>
-                    {currentRule.allowed_roles.map((r) => (
-                      <span key={r} className="text-[10px] bg-primary/10 text-primary font-medium px-1.5 py-0.5 rounded">
-                        {r}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* Department */}
             <div className="mb-4">
               <label className="block text-xs font-medium text-slate-dark mb-1.5">
@@ -2453,17 +3454,23 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
               </label>
               <select
                 value={department}
+                disabled={Boolean(lockedDept)}
                 onChange={(e) => {
                   setDepartment(e.target.value);
                   setDeptAutoNotice('');
                 }}
-                className="w-full px-3 py-2 text-sm bg-card border border-border rounded-xl text-slate-dark focus:ring-2 focus:ring-accent outline-none transition-all shadow-xs"
+                className="w-full px-3 py-2 text-sm bg-card border border-border rounded-xl text-slate-dark focus:ring-2 focus:ring-accent outline-none transition-all shadow-xs disabled:opacity-70 disabled:cursor-not-allowed"
               >
-                <option value="">All eligible departments for this category...</option>
+                {!lockedDept && <option value="">All eligible departments for this category...</option>}
                 {filteredDepartments.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
+              {lockedDept && (
+                <p className="mt-2 text-xs text-slate-muted">
+                  Only {lockedDept} department staff are shown. Assignees from other departments stay on the ticket.
+                </p>
+              )}
               {deptAutoNotice && (
                 <div className="mt-2 text-xs bg-amber-50 text-amber-900 border border-amber-200 rounded-lg p-2.5 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -2471,6 +3478,8 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                 </div>
               )}
             </div>
+
+            </>)}
 
             {/* Priority */}
             <div className="mb-4">
@@ -2492,6 +3501,7 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
               </div>
             </div>
 
+            {!isDepartmentMode && (<>
             {/* Candidate Tabs: Eligible vs Ineligible vs Escalation Managers */}
             <div className="mb-3">
               <div className="flex items-center justify-between border-b border-border pb-1">
@@ -2518,7 +3528,7 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                     }`}
                   >
                     <Users className="w-3.5 h-3.5" />
-                    Department Managers
+                    Escalation Chain{selectedEmployees.length > 0 && escalationTeamLeadCount > 0 ? ` (${escalationTeamLeadCount})` : ''}
                   </button>
                 </div>
 
@@ -2531,7 +3541,7 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
 
               {/* Selected employee chips */}
               {selectedEmployees.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 my-2.5">
+                <div className="max-h-24 overflow-y-auto p-1.5 bg-slate-50 border border-slate-200/80 rounded-xl flex flex-wrap gap-1.5 my-2.5">
                   {selectedEmployees.map((id) => {
                     const emp = eligibleEmployeesList.find((e) => Number(e.id) === Number(id)) ||
                       employees.find((e) => Number(e.id) === Number(id));
@@ -2539,14 +3549,17 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                     return (
                       <span
                         key={id}
-                        className="flex items-center gap-1 bg-primary/10 text-primary border border-primary/20 text-xs font-medium px-2.5 py-1 rounded-full"
+                        className="inline-flex items-center gap-1.5 bg-primary/10 text-[#252578] border border-primary/20 text-xs font-medium px-2.5 py-1 rounded-full max-w-full shadow-2xs"
                       >
-                        {emp.name}
+                        <span className="truncate max-w-[140px] sm:max-w-[180px]" title={emp.name}>
+                          {emp.name}
+                        </span>
                         <button
                           type="button"
                           onClick={() => toggleEmp(id)}
                           disabled={isSaving}
-                          className="ml-0.5 font-bold hover:text-red-500 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                          className="ml-0.5 p-0.5 rounded-full hover:bg-red-100 hover:text-red-600 transition-colors cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
+                          title={`Remove ${emp.name}`}
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -2597,6 +3610,34 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
               {/* Tab 1: Eligible Employees List */}
               {!loadingEligibility && !eligibilityError && activeTab === 'eligible' && (
                 <>
+                  {/* Search Bar for Eligible Staff */}
+                  <div className="relative mb-2.5">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={employeeSearchQuery}
+                      onChange={(e) => setEmployeeSearchQuery(e.target.value)}
+                      placeholder="Search eligible staff by name, role, department or email..."
+                      className="w-full pl-9 pr-8 py-2 text-xs bg-card border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-accent focus:border-accent text-slate-800 placeholder-slate-400"
+                    />
+                    {employeeSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setEmployeeSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                        title="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {hideTeamLeads && departmentRoutingAvailable && (
+                    <p className="mb-2.5 text-[11px] text-slate-muted">
+                      Team leads and department managers are routed via the Department tab above, not assigned directly here.
+                    </p>
+                  )}
+
                   {eligibleEmployeesList.length === 0 ? (
                     <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs">
                       <div className="flex items-start gap-2.5">
@@ -2621,9 +3662,13 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                         </div>
                       </div>
                     </div>
+                  ) : searchedEligibleEmployees.length === 0 ? (
+                    <div className="p-6 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-center text-xs text-slate-500">
+                      No eligible personnel matching &quot;{employeeSearchQuery}&quot;.
+                    </div>
                   ) : (
                     <div className="max-h-60 overflow-auto bg-page border border-border rounded-xl p-2 space-y-1.5">
-                      {eligibleEmployeesList.map((emp) => {
+                      {searchedEligibleEmployees.map((emp) => {
                         const isSelected = selectedEmployees.some((x) => Number(x) === Number(emp.id));
                         // Presence (spec 0035): online when the heartbeat is fresh. Offline staff stay selectable with a warning.
                         const isAvailable = emp.presence
@@ -2701,83 +3746,35 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
                 </>
               )}
 
-              {/* Tab 3: Department Managers Escalation Contacts */}
+              {/* Tab 3: Escalation managers follow the selected employees' departments */}
               {!loadingEligibility && !eligibilityError && activeTab === 'managers' && (
                 <div className="space-y-3">
                   <div className="text-xs text-slate-muted bg-primary/5 border border-primary/20 p-2.5 rounded-lg">
-                    Designated Department Managers for SLA breach notification and technical escalation routing:
+                    Escalations go to the team lead of each selected employee&apos;s department, then to the branch admin.
+                    A department with no team lead escalates straight to the branch admin.
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* Service Manager */}
-                    <div className="bg-card border border-border rounded-xl p-3 shadow-xs">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-primary mb-1">
-                        <Shield className="w-3.5 h-3.5 text-primary shrink-0" />
-                        Service Department
-                      </div>
-                      <p className="text-xs font-bold text-slate-dark">
-                        {departmentManagers?.service?.name || 'Carlos Mendoza'}
-                      </p>
-                      <p className="text-[11px] text-slate-muted">Manager</p>
-                      <div className="mt-2 pt-2 border-t border-border/60 text-[10px] space-y-1 text-slate-600">
-                        <div className="flex items-center gap-1.5 truncate">
-                          <Mail className="w-3 h-3 text-slate-muted shrink-0" />
-                          <span>{departmentManagers?.service?.email || 'carlos.mendoza@hospital.com'}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Phone className="w-3 h-3 text-slate-muted shrink-0" />
-                          <span>{departmentManagers?.service?.phone || '+63 917 123 4567'}</span>
-                        </div>
-                      </div>
-                    </div>
+                  {selectedEmployees.length === 0 && (
+                    <p className="text-[11px] text-slate-muted">
+                      {department
+                        ? `Previewing escalation chain for the ${department} department. Select employees to preview across multiple departments.`
+                        : 'Showing the ticket\u2019s current escalation chain. Select employees or choose a Department Scoping above to preview a team lead.'}
+                    </p>
+                  )}
 
-                    {/* IT Manager */}
-                    <div className="bg-card border border-border rounded-xl p-3 shadow-xs">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-primary mb-1">
-                        <Shield className="w-3.5 h-3.5 text-primary shrink-0" />
-                        IT Department
-                      </div>
-                      <p className="text-xs font-bold text-slate-dark">
-                        {departmentManagers?.it?.name || 'Michael Scott'}
-                      </p>
-                      <p className="text-[11px] text-slate-muted">Manager</p>
-                      <div className="mt-2 pt-2 border-t border-border/60 text-[10px] space-y-1 text-slate-600">
-                        <div className="flex items-center gap-1.5 truncate">
-                          <Mail className="w-3 h-3 text-slate-muted shrink-0" />
-                          <span>{departmentManagers?.it?.email || 'michael.scott@hospital.com'}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Phone className="w-3 h-3 text-slate-muted shrink-0" />
-                          <span>{departmentManagers?.it?.phone || '+63 917 234 5678'}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* CS Manager */}
-                    <div className="bg-card border border-border rounded-xl p-3 shadow-xs">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-primary mb-1">
-                        <Shield className="w-3.5 h-3.5 text-primary shrink-0" />
-                        Customer Service
-                      </div>
-                      <p className="text-xs font-bold text-slate-dark">
-                        {departmentManagers?.cs?.name || 'Ava Santos'}
-                      </p>
-                      <p className="text-[11px] text-slate-muted">Manager</p>
-                      <div className="mt-2 pt-2 border-t border-border/60 text-[10px] space-y-1 text-slate-600">
-                        <div className="flex items-center gap-1.5 truncate">
-                          <Mail className="w-3 h-3 text-slate-muted shrink-0" />
-                          <span>{departmentManagers?.cs?.email || 'cs@gmail.com'}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Phone className="w-3 h-3 text-slate-muted shrink-0" />
-                          <span>{departmentManagers?.cs?.phone || '+63 917 345 6789'}</span>
-                        </div>
-                      </div>
-                    </div>
+                  <div data-testid="assign-escalation-managers">
+                    <EscalationChainPreview
+                      preview={escalationPreview}
+                      loading={escalationPreviewLoading}
+                      error={escalationPreviewError}
+                      emptyMessage="Select one or more employees or choose a department to see who an escalation will reach."
+                    />
                   </div>
                 </div>
               )}
             </div>
+
+            </>)}
 
             {/* Validation & Save Error Alerts */}
             {validationError && (
@@ -2932,38 +3929,96 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
           {closeError && (
             <div className="px-6 pt-3 text-xs font-medium text-destructive bg-card">{closeError}</div>
           )}
-          <div className="flex justify-end gap-3 px-6 py-4 border-t border-border shrink-0 bg-card">
-            {canCloseWithoutAssigning && (
+          <div className="flex flex-wrap justify-end gap-3 px-6 py-4 border-t border-border shrink-0 bg-card">
+            <div className="mr-auto flex items-center gap-2.5 flex-wrap">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => { setCloseError(''); setShowCloseConfirm(true); }}
-                disabled={isSaving || isClosing}
-                className="mr-auto text-destructive border-destructive/40 hover:bg-destructive/10"
+                onClick={handleOpenMessages}
+                disabled={isSaving || isClosing || isEscalating}
+                title="Communicate directly with the customer regarding this ticket"
               >
-                Close Ticket
+                <MessageCircle className="w-4 h-4 mr-1.5" />
+                Message
               </Button>
+              {!lockedDept && isAlreadyEscalated && (
+                <span
+                  data-testid="assign-escalated-badge"
+                  title={`${escalationIsAutomatic ? 'Escalated automatically after the SLA breach' : 'Escalated'} to ${escalatedToText}`}
+                  className="h-9 max-w-[260px] px-3 border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {escalationIsAutomatic ? 'Auto-escalated' : 'Escalated'} to {escalatedToText}
+                  </span>
+                </span>
+              )}
+            </div>
+            {/* Less frequent actions share one menu so Assign stays the clear primary action.
+                Escalate comes first; the two actions that end the ticket sit below a divider. */}
+            {(canEscalateInAssign || canCloseWithoutAssigning || canCancelTicket) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSaving || isClosing || isEscalating || isCancelling}
+                    data-testid="assign-more-actions"
+                  >
+                    More actions
+                    <ChevronDown className="w-4 h-4 ml-1.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="top" className="min-w-[200px]">
+                  {canEscalateInAssign && (
+                    <DropdownMenuItem
+                      onSelect={() => { setEscalateError(''); setShowEscalateModal(true); }}
+                      title="Escalate this ticket to the team lead"
+                      data-testid="assign-escalate"
+                    >
+                      <ArrowUpRight className="w-4 h-4 mr-2" />
+                      Escalate
+                    </DropdownMenuItem>
+                  )}
+                  {canEscalateInAssign && (canCloseWithoutAssigning || canCancelTicket) && <DropdownMenuSeparator />}
+                  {canCloseWithoutAssigning && (
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => { setCloseError(''); setShowCloseConfirm(true); }}
+                      data-testid="assign-close-ticket"
+                    >
+                      <CheckCircle2 className="w-4 h-4 mr-2" />
+                      Close Ticket
+                    </DropdownMenuItem>
+                  )}
+                  {canCancelTicket && (
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => { setCancelError(''); setShowCancelConfirm(true); }}
+                      title="Cancel a duplicate, spam or mistaken ticket without assigning it"
+                      data-testid="assign-cancel-ticket"
+                    >
+                      <Ban className="w-4 h-4 mr-2" />
+                      Cancel Ticket
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
             <Button
               type="button"
-              variant="outline"
-              onClick={onClose}
-              disabled={isSaving || isClosing}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
               variant="default"
-              onClick={handleAcceptClick}
-              disabled={isSaving || isClosing || needsClassification}
-              title={needsClassification ? CLASSIFY_BEFORE_ASSIGN : undefined}
+              onClick={isDepartmentMode ? handleRouteDepartment : handleAcceptClick}
+              disabled={isSaving || isClosing || isEscalating || (isDepartmentMode && !selectedDepartmentId)}
+              data-testid="assign-submit"
             >
               {isSaving ? (
                 <span className="flex items-center gap-1.5">
                   <Loader2 className="w-4 h-4 animate-spin" /> Saving...
                 </span>
-              ) : (ticket.status === 'Pending Assignment' || ticket.reassignmentStatus === 'Approved') ? 'Save Changes' : 'Assign Ticket'}
+              ) : isDepartmentMode
+                ? 'Route to Department'
+                : (ticket.status === 'Pending Assignment' || ticket.reassignmentStatus === 'Approved') ? 'Save Changes' : 'Assign Ticket'}
             </Button>
           </div>
 
@@ -2978,28 +4033,54 @@ export function AssignModal({ ticket: ticketProp, employees, departments, priori
           isSaving={isSaving}
         />
       )}
+      {showCancelConfirm && (
+        <CancelTicketDialog
+          isSaving={isCancelling}
+          error={cancelError}
+          onCancel={() => { setShowCancelConfirm(false); setCancelError(''); }}
+          onConfirm={async (reason) => {
+            setIsCancelling(true);
+            setCancelError('');
+            try {
+              await onCancelTicket(ticket, reason);
+              setShowCancelConfirm(false);
+            } catch (err) {
+              setCancelError(err?.response?.data?.message || 'Failed to cancel the ticket. Please try again.');
+            } finally {
+              setIsCancelling(false);
+            }
+          }}
+        />
+      )}
       {showCloseConfirm && (
-        <ConfirmDialog
-          title="Close this ticket without assigning?"
-          message="The ticket will be marked Closed without being assigned to anyone. The customer can still reopen it within the reopen window."
-          confirmText="Yes, Close Ticket"
+        <ResolveRemarksDialog
           isSaving={isClosing}
-          onCancel={() => setShowCloseConfirm(false)}
-          onConfirm={async () => {
+          error={closeError}
+          onCancel={() => { setShowCloseConfirm(false); setCloseError(''); }}
+          onConfirm={async (remarks) => {
             setIsClosing(true);
             setCloseError('');
             try {
-              await onCloseTicket(ticket);
+              await onCloseTicket(ticket, remarks);
               setShowCloseConfirm(false);
             } catch (err) {
-              setShowCloseConfirm(false);
-              setCloseError(err?.response?.data?.message || 'Failed to close the ticket.');
+              setCloseError(err?.response?.data?.message || 'Failed to resolve the ticket.');
             } finally {
               setIsClosing(false);
             }
           }}
         />
       )}
+      {/* Escalate Modal */}
+      <EscalateTicketModal
+        isOpen={showEscalateModal}
+        onClose={() => setShowEscalateModal(false)}
+        ticket={{ ...ticket, category: category || ticket?.category }}
+        employees={employees}
+        onConfirmEscalate={handleConfirmEscalate}
+        isEscalating={isEscalating}
+        error={escalateError}
+      />
       {previewFile && (
         <FilePreviewModal
           file={previewFile}

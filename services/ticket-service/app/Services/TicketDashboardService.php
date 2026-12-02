@@ -2,10 +2,15 @@
 
 namespace App\Services;
 
-use App\Support\TechnicalDepartments;
+use Ticketing\Reporting\TechnicalDepartments;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Ticketing\Reporting\BranchScope;
+use Ticketing\Reporting\BranchEmployees;
+use Ticketing\Reporting\ForecastReader;
+use Ticketing\Reporting\SlaOutcomeService;
 
 class TicketDashboardService
 {
@@ -57,16 +62,28 @@ class TicketDashboardService
         };
     }
 
-    public function getCustomerDashboard(int $createdBy, int $limit, array $filters = []): array
+    /**
+     * The customer's dashboard covers every ticket filed by any account of their hospital, so it is
+     * cached per hospital (org_{id}), or per account (client_{id}) when the account has no hospital.
+     */
+    public function getCustomerDashboard(int $createdBy, int $limit, array $filters = [], bool $forceRefresh = false): array
     {
+        $hospital = app(HospitalScope::class);
+        $memberIds = $hospital->memberIds($createdBy);
+        $scopeKey = $hospital->scopeKey($createdBy);
+
         $hasFilters = !empty(array_filter($filters, fn($v) => $v !== null && $v !== ''));
+        if ($forceRefresh) {
+            Cache::forget("customer_dashboard_counts_{$scopeKey}");
+            Cache::forget("customer_dashboard_recent_{$scopeKey}_{$limit}");
+        }
         $filterKey = $hasFilters ? md5(json_encode($filters)) : 'none';
 
-        $summary = Cache::remember("customer_dashboard_counts_{$createdBy}", 60, function () use ($createdBy) {
+        $summary = Cache::remember("customer_dashboard_counts_{$scopeKey}", 60, function () use ($memberIds) {
             $statusCounts = DB::table('tickets as t')
                 ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
                 ->select('ts.status_name', DB::raw('COUNT(*) as total'))
-                ->where('t.created_by', $createdBy)
+                ->whereIn('t.created_by', $memberIds)
                 ->where('t.is_internal', false)
                 ->where('t.ticket_status_ID', '!=', 9)
                 ->where('ts.status_name', '!=', 'Discarded')
@@ -89,7 +106,7 @@ class TicketDashboardService
             return $sum;
         });
 
-        $fetchQuery = function () use ($createdBy, $limit, $filters) {
+        $fetchQuery = function () use ($memberIds, $limit, $filters) {
             $query = DB::table('tickets as t')
                 ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
                 ->leftJoin('machine_categories as mc', 'mc.category_ID', '=', 'm.category_ID')
@@ -113,6 +130,8 @@ class TicketDashboardService
                 ->leftJoin('employees as e_ta', 'e_ta.emp_id', '=', 'ta.employee_ID')
                 ->select(
                     't.ticket_ID',
+                    't.ticket_status_ID as cs_label_status_ID',
+                    't.custom_status_id',
                     't.ticket_number',
                     't.machine_ID',
                     't.title',
@@ -126,9 +145,11 @@ class TicketDashboardService
                     't.assigned_to',
                     DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                     'tp.priority_name',
-                    DB::raw("COALESCE(CONCAT(e.first_name, ' ', e.last_name), CONCAT(e_ta.first_name, ' ', e_ta.last_name)) as assigned_employee_name")
+                    'tp.color_code as priority_color',
+                    DB::raw("COALESCE(CONCAT(e.first_name, ' ', e.last_name), CONCAT(e_ta.first_name, ' ', e_ta.last_name)) as assigned_employee_name"),
+                    't.created_by'
                 )
-                ->where('t.created_by', $createdBy)
+                ->whereIn('t.created_by', $memberIds)
                 ->where('t.is_internal', false);
 
             // TS021: Combinable AND filters
@@ -196,7 +217,9 @@ class TicketDashboardService
                     'category' => $row->category_name,
                     'equipment' => $row->machine_name . ' - ' . $row->serial_number,
                     'status' => $row->status_name,
+                    'custom_status' => CustomStatusLabel::forTicket((object) ['custom_status_id' => $row->custom_status_id ?? null, 'ticket_status_ID' => $row->cs_label_status_ID ?? 0]),
                     'priority' => $row->priority_name ?? 'Low',
+                    'priority_color' => $row->priority_color ?? null,
                     'date_created' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
                     'last_updated' => ($row->updated_at ?? $row->created_at) ? Carbon::parse($row->updated_at ?? $row->created_at)->toIso8601String() : null,
                     'created_at' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
@@ -205,6 +228,7 @@ class TicketDashboardService
                     'assigned_employee' => $row->assigned_employee_name,
                     'assigned_employee_name' => $row->assigned_employee_name,
                     'assigned_to_name' => $row->assigned_employee_name,
+                    'created_by' => (int) $row->created_by,
                 ])
                 ->values()
                 ->toArray();
@@ -212,7 +236,7 @@ class TicketDashboardService
 
         $recentTickets = $hasFilters
             ? $fetchQuery()
-            : Cache::remember("customer_dashboard_recent_{$createdBy}_{$limit}", 60, $fetchQuery);
+            : Cache::remember("customer_dashboard_recent_{$scopeKey}_{$limit}", 60, $fetchQuery);
 
         return [
             'summary' => $summary,
@@ -225,9 +249,11 @@ class TicketDashboardService
      */
     public function getCustomerFilterOptions(int $createdBy): array
     {
+        $memberIds = app(HospitalScope::class)->memberIds($createdBy);
+
         $machines = DB::table('tickets as t')
             ->join('machines as m', 'm.machine_ID', '=', 't.machine_ID')
-            ->where('t.created_by', $createdBy)
+            ->whereIn('t.created_by', $memberIds)
             ->where('t.is_internal', false)
             ->select('m.machine_ID', 'm.machine_name', 'm.serial_number')
             ->distinct()
@@ -239,7 +265,7 @@ class TicketDashboardService
 
         $categories = DB::table('tickets as t')
             ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
-            ->where('t.created_by', $createdBy)
+            ->whereIn('t.created_by', $memberIds)
             ->where('t.is_internal', false)
             ->whereNotNull('t.problem_category_ID')
             ->select('pc.problem_category_ID', 'pc.category_name')
@@ -252,7 +278,7 @@ class TicketDashboardService
             ->get();
 
         $priorities = DB::table('ticket_priorities')
-            ->select('priority_ID', 'priority_name')
+            ->select('priority_ID', 'priority_name', 'color_code')
             ->get();
 
         $employees = DB::table('employees')
@@ -327,7 +353,7 @@ class TicketDashboardService
             return $sum;
         });
 
-        $recentTickets = Cache::remember("cs_dashboard_recent_{$limit}", 60, function () use ($limit) {
+        $recentTickets = Cache::remember("cs_dashboard_recent_v2_{$limit}", 60, function () use ($limit) {
             return DB::table('tickets as t')
                 ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
                 ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
@@ -337,6 +363,7 @@ class TicketDashboardService
                 ->where('ts.status_name', '!=', 'Discarded')
                 ->select(
                     't.ticket_ID',
+                    't.custom_status_id',
                     't.ticket_number',
                     't.title',
                     't.is_internal',
@@ -354,10 +381,13 @@ class TicketDashboardService
                     'm.serial_number',
                     'ts.status_name',
                     'tp.priority_name',
+                    'tp.color_code as priority_color',
                     't.created_at',
                     't.updated_at',
                     't.requested_by',
                     'c.client_name',
+                    'c.email as client_email',
+                    'req.email as requester_employee_email',
                     DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name")
                 )
                 ->orderByDesc('t.created_at')
@@ -372,9 +402,14 @@ class TicketDashboardService
                         'customer' => (bool) $row->is_internal
                             ? (($row->requester_employee_name !== '' && $row->requester_employee_name !== null) ? $row->requester_employee_name : ($row->requested_by ? 'Employee #' . $row->requested_by : 'Internal Requester'))
                             : ($row->client_name ?: 'Unknown Customer'),
+                        'customer_email' => (bool) $row->is_internal
+                            ? ($row->requester_employee_email ?: null)
+                            : ($row->client_email ?: null),
                         'equipment' => $row->machine_name . ' - ' . $row->serial_number,
                         'status' => $row->status_name,
+                        'custom_status' => CustomStatusLabel::forTicket($row),
                         'priority' => $row->priority_name,
+                        'priority_color' => $row->priority_color ?? null,
                         'sla' => $slaMetrics['status'],
                         'sla_status' => $slaMetrics['status'],
                         'slaStatus' => $slaMetrics['status'],
@@ -390,6 +425,9 @@ class TicketDashboardService
                 ->values()
                 ->toArray();
         });
+
+        // Spec 0048: status column shows Pending On Hold / On Hold Rejected (added after the cache, so it is always fresh).
+        $recentTickets = app(HoldRequestService::class)->annotateRows($recentTickets);
 
         return [
             'summary' => $summary,
@@ -421,6 +459,8 @@ class TicketDashboardService
                 ->where('ts.status_name', '!=', 'Discarded')
                 ->select(
                     't.ticket_ID',
+                    't.custom_status_id',
+                    't.in_progress_owner',
                     't.ticket_number',
                     't.title',
                     't.description',
@@ -428,6 +468,7 @@ class TicketDashboardService
                     't.created_by',
                     't.requested_by',
                     't.ticket_status_ID',
+                    't.contract_status_at_open',
                     't.resolution_due_at',
                     't.response_due_at',
                     't.resolved_at',
@@ -446,10 +487,13 @@ class TicketDashboardService
                     DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                     'ts.status_name',
                     'tp.priority_name',
+                    'tp.color_code as priority_color',
                     'e.department',
                     't.created_at',
                     't.updated_at',
                     'c.client_name',
+                    'c.email as client_email',
+                    'req.email as requester_employee_email',
                     DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name"),
                     'm.machine_name',
                     'm.serial_number',
@@ -461,14 +505,26 @@ class TicketDashboardService
                     't.hold_reason',
                     't.escalation_reason',
                     DB::raw("COALESCE(b.name, 'Main Branch') as branch"),
-                    DB::raw("COALESCE(b.name, 'Main Branch') as branch_name")
+                    DB::raw("COALESCE(b.name, 'Main Branch') as branch_name"),
                 );
+
+            // Spec 0051: the department a ticket was routed to (columns may be missing on a
+            // ticket-service only database, e.g. before employee-service has migrated).
+            if ($this->departmentRoutingReady()) {
+                $query->leftJoin('departments as ad', 'ad.id', '=', 't.assigned_department_id')
+                    ->addSelect('t.assigned_department_id', 'ad.name as assigned_department_name');
+            } else {
+                $query->addSelect(DB::raw('NULL as assigned_department_id'), DB::raw('NULL as assigned_department_name'));
+            }
 
             if ($typeFilter === 'internal') {
                 $query->where('t.is_internal', true);
             } elseif ($typeFilter === 'external') {
                 $query->where('t.is_internal', false);
             }
+
+            // The viewer's branch limit goes on before the tab counts so they only count this branch.
+            app(CsBranchScope::class)->apply($query, $filters['branch_scope'] ?? CsBranchScope::ALL);
 
             // Spec 0037 (AC-14, AC-16): the CS queue tabs. No scope keeps the old
             // behaviour (every ticket), which CS History, the manager pages, and
@@ -626,9 +682,11 @@ class TicketDashboardService
             $pendingReassigns = collect();
 
             if (!empty($ticketIds)) {
+                // Spec 0051: closed department manager rows are history, not assignees.
                 $assignments = DB::table('ticket_assignments as ta')
                     ->leftJoin('employees as e', 'e.emp_id', '=', 'ta.employee_ID')
                     ->whereIn('ta.ticket_ID', $ticketIds)
+                    ->where('ta.assignment_status', '!=', 'department_closed')
                     ->select(
                         'ta.*',
                         DB::raw("CONCAT(e.first_name, ' ', e.last_name) as employee_name"),
@@ -653,7 +711,9 @@ class TicketDashboardService
                     ->map(fn($group) => $group->sortByDesc('request_id')->first());
             }
 
-            $incomingTickets = $rows->map(function ($row) use ($assignments, $pendingReassigns) {
+            $departmentWaiting = $this->departmentWaitingTickets($rows);
+
+            $incomingTickets = $rows->map(function ($row) use ($assignments, $pendingReassigns, $departmentWaiting) {
                 $assignedList = isset($assignments[$row->ticket_ID]) ? $assignments[$row->ticket_ID] : collect();
 
                 $assignedIds = $assignedList->pluck('employee_ID')->map(fn($id) => (int)$id)->all();
@@ -690,11 +750,17 @@ class TicketDashboardService
                 return [
                     'id' => TicketNumberGeneratorService::refFor($row->ticket_ID, $row->ticket_number ?? null),
                     'ticket_ID' => (int) $row->ticket_ID,
+                    // The item's contract status when the ticket was opened ("expired" flags the row).
+                    'contract_status_at_open' => $row->contract_status_at_open ?? null,
                     // Customer id, so CS views (e.g. the AI Chat tab) can look up this customer's records.
                     'created_by' => (bool) $row->is_internal ? null : ($row->created_by !== null ? (int) $row->created_by : null),
                     'customer' => (bool) $row->is_internal
                         ? (($row->requester_employee_name !== '' && $row->requester_employee_name !== null) ? $row->requester_employee_name : ($row->requested_by ? 'Employee #' . $row->requested_by : 'Internal Requester'))
                         : ($row->client_name ?: 'Unknown Customer'),
+                    // The requester's email (customer, or the employee for internal tickets), when on file.
+                    'customer_email' => (bool) $row->is_internal
+                        ? ($row->requester_employee_email ?: null)
+                        : ($row->client_email ?: null),
                     'title' => $row->title,
                     'description' => $row->description ?? '',
                     'category' => $row->category_name,
@@ -703,7 +769,11 @@ class TicketDashboardService
                     'needs_classification' => $row->problem_category_ID === null,
                     'machine_ID' => $row->machine_ID !== null ? (int) $row->machine_ID : null,
                     'status' => $row->status_name,
+                    'custom_status' => CustomStatusLabel::forTicket($row),
+                    'ticket_status_ID' => (int) $row->ticket_status_ID,
+                    'in_progress_owner' => $row->in_progress_owner ?? null,
                     'priority' => $row->priority_name,
+                    'priority_color' => $row->priority_color ?? null,
                     'department' => $row->department,
                     'equipment' => $equipment,
                     'equipment_type' => $row->equipment_type ?: 'Medical Equipment',
@@ -715,6 +785,9 @@ class TicketDashboardService
                     'slaStatus' => $slaMetrics['status'],
                     'resolution_due_at' => $slaMetrics['due_at'],
                     'due_at' => $slaMetrics['due_at'],
+                    'response_due_at' => $row->response_due_at ? Carbon::parse($row->response_due_at)->toIso8601String() : null,
+                    'first_response_at' => $row->first_response_at ? Carbon::parse($row->first_response_at)->toIso8601String() : null,
+                    'response_sla_status' => $row->response_sla_status ?? ($this->slaService->evaluateSlaStatusForTicket($row)['response_sla_status'] ?? null),
                     'time_remaining_minutes' => $slaMetrics['time_remaining_minutes'],
                     'is_breached' => $slaMetrics['is_breached'],
                     'is_at_risk' => $slaMetrics['is_at_risk'],
@@ -742,8 +815,24 @@ class TicketDashboardService
                     'is_internal' => (bool)$row->is_internal,
                     'requested_by' => $row->requested_by,
                     'last_reminder_sent_at' => $row->last_reminder_sent_at ? Carbon::parse($row->last_reminder_sent_at)->toIso8601String() : null,
+                    // Spec 0051 (AC-15): routed to a department and no manager has acted yet.
+                    'assigned_department_id' => $row->assigned_department_id !== null ? (int) $row->assigned_department_id : null,
+                    'assigned_department' => $row->assigned_department_name ?? null,
+                    'waiting_on_department' => isset($departmentWaiting[(int) $row->ticket_ID]) ? $row->assigned_department_name : null,
                 ];
             })->values()->toArray();
+
+            // Spec 0048: status column shows Pending On Hold / On Hold Rejected.
+            $incomingTickets = app(HoldRequestService::class)->annotateRows($incomingTickets);
+            // Department manager reassignments CS has not acknowledged yet.
+            $incomingTickets = app(ManagerReassignmentNotice::class)->annotateRows($incomingTickets);
+            // Latest escalation step up countdown per ticket, one query for the page. Timer changes
+            // clear this cache, and due times are absolute, so a cached row stays correct.
+            $timers = app(EscalationStepUpService::class)->latestFor(array_column($incomingTickets, 'ticket_ID'));
+            foreach ($incomingTickets as &$incoming) {
+                $incoming['escalation_timer'] = $timers[(int) $incoming['ticket_ID']] ?? null;
+            }
+            unset($incoming);
 
             return [
                 'incoming_tickets' => $incomingTickets,
@@ -768,12 +857,59 @@ class TicketDashboardService
 
         if ($forceRefresh) {
             \Illuminate\Support\Facades\Cache::forget($cacheKey);
-            return $fetchQuery();
+            $result = $fetchQuery();
+        } else {
+            $result = $hasFilters
+                ? $fetchQuery()
+                : Cache::remember($cacheKey, 60, $fetchQuery);
         }
 
-        return $hasFilters
-            ? $fetchQuery()
-            : Cache::remember($cacheKey, 60, $fetchQuery);
+        // Stamped outside the cache so countdowns line up with the server clock.
+        $result['server_time'] = now()->toIso8601String();
+
+        return $result;
+    }
+
+    private ?bool $departmentRoutingReady = null;
+
+    private function departmentRoutingReady(): bool
+    {
+        return $this->departmentRoutingReady ??= Schema::hasColumn('tickets', 'assigned_department_id')
+            && Schema::hasTable('departments');
+    }
+
+    /**
+     * Spec 0051 (AC-15): ticket ids still waiting on a department, meaning assigned_department_id is
+     * set and the latest department_* audit event is department_assigned (no manager acted, no reroute).
+     *
+     * @return array<int, true>
+     */
+    private function departmentWaitingTickets($rows): array
+    {
+        $routedIds = collect($rows)
+            ->filter(fn ($row) => !empty($row->assigned_department_id))
+            ->pluck('ticket_ID')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+        if (empty($routedIds)) {
+            return [];
+        }
+
+        $latest = [];
+        DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $routedIds)
+            ->whereIn('action_type', ['department_assigned', 'department_claimed', 'department_delegated', 'department_returned', 'department_rerouted'])
+            ->orderBy('log_ID')
+            ->get(['ticket_ID', 'action_type'])
+            ->each(function ($event) use (&$latest) {
+                $latest[(int) $event->ticket_ID] = $event->action_type;
+            });
+
+        return collect($latest)
+            ->filter(fn ($action) => $action === 'department_assigned')
+            ->map(fn () => true)
+            ->all();
     }
 
     /** A pending reassignment request exists for the ticket. */
@@ -784,7 +920,7 @@ class TicketDashboardService
 
     private function hasAssignmentSql(): string
     {
-        return 'EXISTS (SELECT 1 FROM ticket_assignments ta WHERE ta.ticket_ID = t.ticket_ID)';
+        return "EXISTS (SELECT 1 FROM ticket_assignments ta WHERE ta.ticket_ID = t.ticket_ID AND ta.assignment_status <> 'department_closed')";
     }
 
     private function acceptedAssignmentSql(): string
@@ -801,13 +937,16 @@ class TicketDashboardService
     /**
      * Spec 0037: the Incoming tab's membership, formerly computed in CSIncoming.jsx.
      * Excludes tickets with a pending reassignment, accepted tickets unless Reopened,
-     * and Pending Evaluation tickets unless Reopened.
+     * Pending Evaluation tickets unless Reopened, In Progress tickets (someone is working them),
+     * and finished tickets (Resolved, Closed, Discarded, Cancelled), which belong in History.
+     * These are the same statuses the Incoming page hides, so the tab counts match the list.
      */
     public function applyIncomingScope($query): void
     {
         $query->whereRaw("NOT {$this->pendingReassignSql()}")
             ->whereRaw("NOT ({$this->acceptedAssignmentSql()} AND ts.status_name NOT IN ('Reopened', 'Reopen'))")
-            ->where('ts.status_name', '!=', 'Pending Evaluation');
+            ->where('ts.status_name', '!=', 'Pending Evaluation')
+            ->whereNotIn('ts.status_name', ['In Progress', 'Resolved', 'Closed', 'Discarded', 'Discarded by Customer', 'Cancelled']);
     }
 
     /**
@@ -833,6 +972,9 @@ class TicketDashboardService
         };
     }
 
+    /** Statuses the CS Assigned page's "All Assigned" tab leaves out. */
+    private const CS_ASSIGNED_HIDDEN_STATUSES = ['Resolved', 'Closed', 'Pending Assignment'];
+
     /** Sub tabs of each scope. */
     private function applyCsTab($query, string $scope, string $tab): void
     {
@@ -846,10 +988,14 @@ class TicketDashboardService
         }
 
         match ($tab) {
+            // "All Assigned" on the CS Assigned page: resolved and closed tickets live on Ticket History,
+            // and Pending Assignment tickets are still CS's to assign (they stay on Incoming).
+            'active' => $query->whereNotIn('ts.status_name', self::CS_ASSIGNED_HIDDEN_STATUSES),
             'in_progress' => $query->where('ts.status_name', 'In Progress'),
             'pending_evaluation' => $query->where('ts.status_name', 'Pending Evaluation'),
             'on_hold' => $query->where('ts.status_name', 'On Hold'),
             'reassigned' => $query->whereRaw($this->pendingReassignSql()),
+            'manager_reassigned' => $query->whereRaw(ManagerReassignmentNotice::pendingSql('t')),
             'resolved_closed' => $query->whereIn('ts.status_name', ['Resolved', 'Closed']),
             default => null,
         };
@@ -870,19 +1016,25 @@ class TicketDashboardService
             return ['all' => $all, 'pending' => $pending, 'open' => $all - $pending];
         }
 
+        $hiddenList = "'" . implode("', '", self::CS_ASSIGNED_HIDDEN_STATUSES) . "'";
         $row = $base->selectRaw('COUNT(*) as all_count')
+            ->selectRaw($count("ts.status_name NOT IN ({$hiddenList})") . ' as active_count')
             ->selectRaw($count("ts.status_name = 'In Progress'") . ' as in_progress')
             ->selectRaw($count("ts.status_name = 'Pending Evaluation'") . ' as pending_eval')
             ->selectRaw($count($this->pendingReassignSql()) . ' as reassigned')
+            ->selectRaw($count(ManagerReassignmentNotice::pendingSql('t')) . ' as manager_reassigned')
             ->selectRaw($count("ts.status_name = 'On Hold'") . ' as on_hold')
             ->selectRaw($count("ts.status_name IN ('Resolved', 'Closed')") . ' as resolved_closed')
             ->first();
 
         return [
             'all' => (int) ($row->all_count ?? 0),
+            // Matches the 'active' tab (CS Assigned "All Assigned").
+            'active' => (int) ($row->active_count ?? 0),
             'inProgress' => (int) ($row->in_progress ?? 0),
             'pendingEval' => (int) ($row->pending_eval ?? 0),
             'reassigned' => (int) ($row->reassigned ?? 0),
+            'managerReassigned' => (int) ($row->manager_reassigned ?? 0),
             'onHold' => (int) ($row->on_hold ?? 0),
             'resolvedClosed' => (int) ($row->resolved_closed ?? 0),
         ];
@@ -942,143 +1094,15 @@ class TicketDashboardService
     }
 
     /**
-     * Resolve branch record for the given user, enforcing server-side branch restriction for non-SuperAdmin.
-     */
-    public function resolveBranchScope($user, array $filters = []): object
-    {
-        $role = strtolower(trim((string) ($user->role ?? '')));
-        $isSuperAdmin = in_array($role, ['superadmin', 'super admin'], true);
-
-        $branch = null;
-
-        if (!$isSuperAdmin && $user) {
-            // Non-SuperAdmin Admin must be strictly locked to their branch
-            if (!empty($user->branch_id)) {
-                $branch = is_numeric($user->branch_id)
-                    ? DB::table('branches')->where('id', (int) $user->branch_id)->first()
-                    : DB::table('branches')->where('slug', (string) $user->branch_id)->first();
-            }
-            if (!$branch && !empty($user->branch)) {
-                $branch = DB::table('branches')
-                    ->where('slug', strtolower(trim($user->branch)))
-                    ->orWhereRaw('LOWER(name) = ?', [strtolower(trim($user->branch))])
-                    ->orWhereRaw('LOWER(code) = ?', [strtolower(trim($user->branch))])
-                    ->first();
-            }
-
-            // Check if non-superadmin provided an explicit branch filter to attempt cross-branch access
-            $target = trim((string) ($filters['branch'] ?? $filters['branch_id'] ?? ''));
-            if ($target !== '' && strtolower($target) !== 'current' && strtolower($target) !== 'assigned') {
-                $targetLower = strtolower($target);
-                $userBranchId = (string) ($user->branch_id ?? '');
-                $userBranchActualId = $branch ? (string) $branch->id : $userBranchId;
-                $userBranchSlug = $branch ? strtolower((string) $branch->slug) : '';
-                $userBranchCode = $branch ? strtolower((string) $branch->code) : '';
-                $userBranchName = $branch ? strtolower((string) $branch->name) : strtolower(trim((string) ($user->branch ?? '')));
-
-                $isMatch = (
-                    $target === $userBranchId ||
-                    $target === $userBranchActualId ||
-                    $targetLower === $userBranchSlug ||
-                    $targetLower === $userBranchCode ||
-                    $targetLower === $userBranchName
-                );
-
-                if (!$isMatch) {
-                    abort(403, 'Access denied: You are restricted to your assigned branch scope.');
-                }
-            }
-        } else {
-            // SuperAdmin can view 'all' (global scope) or a specified branch or default to 'all' or 'main'
-            $target = trim((string) ($filters['branch'] ?? $filters['branch_id'] ?? ''));
-            if (strtolower($target) === 'all') {
-                return (object) [
-                    'id' => 'all',
-                    'slug' => 'all',
-                    'name' => 'All Branches',
-                    'code' => 'ALL',
-                    'region' => 'Global',
-                ];
-            }
-            if ($target !== '') {
-                $branch = DB::table('branches')
-                    ->where('slug', $target)
-                    ->orWhere('id', is_numeric($target) ? (int)$target : -1)
-                    ->orWhereRaw('LOWER(code) = ?', [strtolower($target)])
-                    ->first();
-            } elseif ($user && !empty($user->branch_id)) {
-                $branch = is_numeric($user->branch_id)
-                    ? DB::table('branches')->where('id', (int) $user->branch_id)->first()
-                    : DB::table('branches')->where('slug', (string) $user->branch_id)->first();
-            } else {
-                return (object) [
-                    'id' => 'all',
-                    'slug' => 'all',
-                    'name' => 'All Branches',
-                    'code' => 'ALL',
-                    'region' => 'Global',
-                ];
-            }
-        }
-
-        if (!$branch) {
-            $branch = DB::table('branches')->where('slug', 'main')->orWhere('id', 1)->first();
-        }
-
-        if (!$branch) {
-            $branch = (object) [
-                'id' => 1,
-                'slug' => 'main',
-                'name' => 'Main Branch',
-                'code' => 'MAIN',
-                'region' => 'NCR',
-            ];
-        }
-
-        return $branch;
-    }
-
-    /**
-     * Apply server-side branch filter to tickets table query.
-     */
-    public function applyBranchTicketFilter($query, object $branch)
-    {
-        $branchId = (string) ($branch->id ?? '1');
-        $branchSlug = (string) ($branch->slug ?? 'main');
-
-        // AC-3: When SuperAdmin selects All Branches, do not apply branch filter
-        if ($branchSlug === 'all' || $branchId === 'all') {
-            return;
-        }
-
-        $branchCode = (string) ($branch->code ?? 'MAIN');
-        $isMainBranch = ($branchId === '1' || $branchSlug === 'main' || $branchSlug === 'main-office' || $branchCode === 'MAIN');
-
-        $query->where(function ($q) use ($branchId, $branchSlug, $branchCode, $isMainBranch) {
-            $q->where('t.branch_id', $branchId)
-              ->orWhere('t.branch_id', $branchSlug)
-              ->orWhere('t.branch_id', $branchCode);
-
-            if ($isMainBranch) {
-                $q->orWhereNull('t.branch_id')
-                  ->orWhere('t.branch_id', '')
-                  ->orWhere('t.branch_id', 'main')
-                  ->orWhere('t.branch_id', 'main-office')
-                  ->orWhere('t.branch_id', '1');
-            }
-        });
-    }
-
-    /**
      * Get branch-scoped dashboard metrics and trends for Admin users.
      */
     public function getAdminDashboard($user, array $filters = [], bool $forceRefresh = false): array
     {
-        $branch = $this->resolveBranchScope($user, $filters);
+        $branch = BranchScope::resolve($user, $filters);
         $branchSlug = $branch->slug;
 
         // Parse date range
-        [$preset, $dateFrom, $dateTo] = \App\Support\ReportPeriod::resolve($filters, 'Last 7 Days');
+        [$preset, $dateFrom, $dateTo] = \Ticketing\Reporting\ReportPeriod::resolve($filters, 'Last 7 Days');
 
         $cacheKey = "admin_dashboard_metrics_v2_{$branchSlug}_" . md5(json_encode([
             'branch' => $branchSlug,
@@ -1116,7 +1140,7 @@ class TicketDashboardService
             ->leftJoin('employees as e', 'e.emp_id', '=', 't.assigned_to')
             ->where('ts.status_name', '!=', 'Discarded');
 
-        $this->applyBranchTicketFilter($ticketQuery, $branch);
+        BranchScope::applyTicketFilter($ticketQuery, $branch);
 
         $tickets = (clone $ticketQuery)
             ->whereBetween('t.created_at', [$dateFrom, $dateTo])
@@ -1252,7 +1276,7 @@ class TicketDashboardService
             $slaRateByEmp[$record['employee_id']] = $record['sla_compliance_rate'];
         }
 
-        $branchEmployees = $this->getBranchEmployees($branch);
+        $branchEmployees = BranchEmployees::for($branch);
         $empWorkloads = $this->computeEmployeeWorkloads($branchEmployees, $dateFrom, $dateTo, $slaRateByEmp);
 
         $unifiedEmpPerf = $empWorkloads['performance'];
@@ -1281,7 +1305,6 @@ class TicketDashboardService
                 'slug' => $branch->slug ?? 'main',
                 'name' => $branch->name ?? 'Main Branch',
                 'code' => $branch->code ?? 'MAIN',
-                'region' => $branch->region ?? 'NCR',
             ],
             'period' => [
                 'preset' => $preset,
@@ -1361,7 +1384,7 @@ class TicketDashboardService
             ->where('ts.status_name', '!=', 'Discarded')
             ->whereNotNull('t.resolution_due_at');
 
-        $this->applyBranchTicketFilter($query, $branch);
+        BranchScope::applyTicketFilter($query, $branch);
         app(SlaOutcomeService::class)->applyOutcomeWindow($query, $dateFrom, $dateTo);
 
         return $query->select(
@@ -1376,48 +1399,6 @@ class TicketDashboardService
             't.sla_status',
             't.created_at'
         )->get();
-    }
-
-    /**
-     * Get active technical department employees (Service and IT by default) belonging to the target branch.
-     */
-    protected function getBranchEmployees(object $branch): array
-    {
-        $branchId = (string) ($branch->id ?? '1');
-        $branchSlug = (string) ($branch->slug ?? 'main');
-        $branchName = (string) ($branch->name ?? 'Main Branch');
-        $isMainBranch = ($branchId === '1' || $branchSlug === 'main' || $branchSlug === 'main-office');
-
-        $query = DB::table('employees as e')
-            ->where('e.is_active', true)
-            ->whereRaw('LOWER(TRIM(COALESCE(e.role, ""))) NOT IN (?, ?, ?, ?, ?, ?, ?)', [
-                'superadmin',
-                'super admin',
-                'admin',
-                'it admin',
-                'customer service',
-                'head of cs',
-                'head of customer service',
-            ]);
-
-        TechnicalDepartments::applyEmployeeFilter($query, 'e');
-
-        if ($branchSlug !== 'all' && $branchId !== 'all') {
-            $query->where(function ($q) use ($branchId, $branchSlug, $branchName, $isMainBranch) {
-                $q->where('e.branch_id', $branchId)
-                  ->orWhere('e.branch', $branchSlug)
-                  ->orWhere('e.branch', $branchName);
-
-                if ($isMainBranch) {
-                    $q->orWhereNull('e.branch_id')
-                      ->orWhereNull('e.branch')
-                      ->orWhere('e.branch', 'Main')
-                      ->orWhere('e.branch', 'Main Branch');
-                }
-            });
-        }
-
-        return $query->select('e.emp_id', 'e.first_name', 'e.last_name', 'e.email', 'e.department', 'e.role')->get()->all();
     }
 
     /**
@@ -1610,7 +1591,7 @@ class TicketDashboardService
             ->where('ts.status_name', '!=', 'Discarded')
             ->whereBetween('t.created_at', [$dateFrom, $dateTo]);
 
-        $this->applyBranchTicketFilter($query, $branch);
+        BranchScope::applyTicketFilter($query, $branch);
 
         $results = $query
             ->select(DB::raw("COALESCE(pc.category_name, 'Unclassified') as name"), DB::raw('COUNT(*) as count'))
@@ -1639,7 +1620,7 @@ class TicketDashboardService
             ->where('ts.status_name', '!=', 'Discarded')
             ->whereBetween('t.created_at', [$dateFrom, $dateTo]);
 
-        $this->applyBranchTicketFilter($query, $branch);
+        BranchScope::applyTicketFilter($query, $branch);
 
         $results = $query
             ->select('m.machine_name as name', 'm.serial_number', DB::raw('COUNT(*) as count'))
@@ -1819,10 +1800,10 @@ class TicketDashboardService
             return $this->getAdminDashboard($user, $filters, $forceRefresh);
         }
 
-        $branch = $this->resolveBranchScope($user, $filters);
+        $branch = BranchScope::resolve($user, $filters);
 
         // Parse date range
-        [$preset, $dateFrom, $dateTo] = \App\Support\ReportPeriod::resolve($filters, 'Last 30 Days');
+        [$preset, $dateFrom, $dateTo] = \Ticketing\Reporting\ReportPeriod::resolve($filters, 'Last 30 Days');
 
         $departmentFilter = trim((string) ($filters['department'] ?? ''));
         if ($departmentFilter === '' || strtolower($departmentFilter) === 'all' || strtolower($departmentFilter) === 'all departments') {
@@ -1935,6 +1916,7 @@ class TicketDashboardService
         $headers = [];
         $rows = [];
         $summary = [];
+        $branchBreakdown = [];
 
         if ($reportType === 'employee_performance') {
             // Spec 0039 (AC-19): the same figures as the dashboard Employee Performance table.
@@ -1961,6 +1943,187 @@ class TicketDashboardService
                 'pending_count' => array_sum(array_column($employees, 'pending_count')),
                 'tickets_assigned' => array_sum(array_column($employees, 'tickets_assigned')),
                 'tickets_resolved' => array_sum(array_column($employees, 'tickets_resolved')),
+            ];
+        } elseif ($reportType === 'branch_performance') {
+            $headers = [
+                'Branch',
+                'Total Tickets',
+                'Open',
+                'Unassigned',
+                'Resolved',
+                'Breached',
+                'SLA Compliance (%)',
+                'Avg Resolution (hrs)',
+                'CSAT Score',
+            ];
+
+            $branchQuery = DB::table('branches')->orderBy('name');
+            if (($branch->slug ?? 'all') !== 'all' && !empty($branch->id)) {
+                $branchQuery->where('id', $branch->id);
+            }
+            $branchesList = $branchQuery->get();
+
+            $branchNameMap = [];
+            foreach ($branchesList as $bRow) {
+                $branchNameMap[(string) $bRow->id] = $bRow->name;
+                if (!empty($bRow->slug)) {
+                    $branchNameMap[strtolower((string) $bRow->slug)] = $bRow->name;
+                }
+                if (!empty($bRow->code)) {
+                    $branchNameMap[strtolower((string) $bRow->code)] = $bRow->name;
+                }
+            }
+
+            $tQuery = DB::table('tickets as t')
+                ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
+                ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
+                ->leftJoin('employees as e', 'e.emp_id', '=', 't.assigned_to')
+                ->where('ts.status_name', '!=', 'Discarded')
+                ->whereBetween('t.created_at', [$dateFrom, $dateTo]);
+
+            BranchScope::applyTicketFilter($tQuery, $branch);
+
+            if ($departmentFilter) {
+                $tQuery->whereRaw('LOWER(TRIM(e.department)) = ?', [strtolower(trim($departmentFilter))]);
+            }
+            if ($priorityFilter) {
+                $tQuery->whereRaw('LOWER(tp.priority_name) = ?', [strtolower($priorityFilter)]);
+            }
+
+            $tickets = $tQuery->select(
+                't.ticket_ID',
+                't.branch_id',
+                't.assigned_to',
+                'ts.status_name',
+                't.resolution_due_at',
+                't.resolved_at',
+                't.closed_at',
+                't.sla_status',
+                't.created_at'
+            )->get();
+
+            $slaOutcomes = app(SlaOutcomeService::class);
+            $csatSnapshot = app(CsatSnapshotService::class)->forTickets($tickets->pluck('ticket_ID')->all(), $dateFrom, $dateTo);
+            $csatMap = $csatSnapshot['ticket_ratings'] ?? [];
+            $now = now();
+
+            $buckets = [];
+            foreach ($branchesList as $bRow) {
+                $buckets[$bRow->name] = [
+                    'total' => 0,
+                    'open' => 0,
+                    'unassigned' => 0,
+                    'resolved' => 0,
+                    'met' => 0,
+                    'breached' => 0,
+                    'res_hours_sum' => 0.0,
+                    'res_hours_count' => 0,
+                    'csat_sum' => 0.0,
+                    'csat_count' => 0,
+                ];
+            }
+
+            foreach ($tickets as $t) {
+                $bKey = strtolower(trim((string) ($t->branch_id ?? '')));
+                $bName = $branchNameMap[(string) ($t->branch_id ?? '')]
+                    ?? $branchNameMap[$bKey]
+                    ?? ($branch->slug === 'all' ? 'Main Branch' : ($branch->name ?? 'Main Branch'));
+
+                if (!isset($buckets[$bName])) {
+                    $buckets[$bName] = [
+                        'total' => 0,
+                        'open' => 0,
+                        'unassigned' => 0,
+                        'resolved' => 0,
+                        'met' => 0,
+                        'breached' => 0,
+                        'res_hours_sum' => 0.0,
+                        'res_hours_count' => 0,
+                        'csat_sum' => 0.0,
+                        'csat_count' => 0,
+                    ];
+                }
+
+                $buckets[$bName]['total']++;
+                $status = (string) ($t->status_name ?? '');
+                $isClosedOrResolved = in_array($status, ['Resolved', 'Closed'], true);
+                $isCancelled = $status === 'Cancelled';
+
+                if ($isClosedOrResolved) {
+                    $buckets[$bName]['resolved']++;
+                } elseif (!$isCancelled) {
+                    $buckets[$bName]['open']++;
+                    if (empty($t->assigned_to)) {
+                        $buckets[$bName]['unassigned']++;
+                    }
+                }
+
+                $outcome = $slaOutcomes->classifyInWindow($t, $dateFrom, $dateTo, $now);
+                if ($outcome === SlaOutcomeService::BREACHED || $t->sla_status === 'Breached') {
+                    $buckets[$bName]['breached']++;
+                } elseif ($outcome === SlaOutcomeService::MET) {
+                    $buckets[$bName]['met']++;
+                }
+
+                $endAt = $t->resolved_at ?? $t->closed_at;
+                if (!empty($endAt) && !empty($t->created_at)) {
+                    $hrs = max(0, Carbon::parse($t->created_at)->diffInSeconds(Carbon::parse($endAt)) / 3600);
+                    $buckets[$bName]['res_hours_sum'] += $hrs;
+                    $buckets[$bName]['res_hours_count']++;
+                }
+
+                if (isset($csatMap[$t->ticket_ID])) {
+                    $buckets[$bName]['csat_sum'] += (float) $csatMap[$t->ticket_ID];
+                    $buckets[$bName]['csat_count']++;
+                }
+            }
+
+            uasort($buckets, fn ($a, $b) => $b['total'] <=> $a['total']);
+
+            $totAll = 0;
+            $openAll = 0;
+            $unassignedAll = 0;
+            $resolvedAll = 0;
+            $metAll = 0;
+            $breachedAll = 0;
+
+            foreach ($buckets as $bName => $stats) {
+                $totAll += $stats['total'];
+                $openAll += $stats['open'];
+                $unassignedAll += $stats['unassigned'];
+                $resolvedAll += $stats['resolved'];
+                $metAll += $stats['met'];
+                $breachedAll += $stats['breached'];
+
+                $slaRate = $slaOutcomes->rate($stats['met'], $stats['breached']);
+                $avgRes = $stats['res_hours_count'] > 0
+                    ? round($stats['res_hours_sum'] / $stats['res_hours_count'], 1) . 'h'
+                    : '—';
+                $avgCsat = $stats['csat_count'] > 0
+                    ? number_format($stats['csat_sum'] / $stats['csat_count'], 2) . ' / 5.0'
+                    : '—';
+
+                $rows[] = [
+                    'Branch' => $bName,
+                    'Total Tickets' => $stats['total'],
+                    'Open' => $stats['open'],
+                    'Unassigned' => $stats['unassigned'],
+                    'Resolved' => $stats['resolved'],
+                    'Breached' => $stats['breached'],
+                    'SLA Compliance (%)' => $slaRate !== null ? round((float) $slaRate, 1) . '%' : '—',
+                    'Avg Resolution (hrs)' => $avgRes,
+                    'CSAT Score' => $avgCsat,
+                ];
+            }
+
+            $summary = [
+                'total_branches' => count($rows),
+                'total_tickets' => $totAll,
+                'open_tickets' => $openAll,
+                'unassigned_tickets' => $unassignedAll,
+                'resolved_tickets' => $resolvedAll,
+                'sla_breached' => $breachedAll,
+                'compliance_rate' => $slaOutcomes->rate($metAll, $breachedAll),
             ];
         } elseif ($reportType === 'department_performance') {
             $headers = [
@@ -2033,10 +2196,10 @@ class TicketDashboardService
                 ->where('ts.status_name', '!=', 'Discarded')
                 ->whereBetween('t.created_at', [$dateFrom, $dateTo]);
 
-            $this->applyBranchTicketFilter($eqQuery, $branch);
+            BranchScope::applyTicketFilter($eqQuery, $branch);
 
             if ($departmentFilter) {
-                $eqQuery->where('e.department', $departmentFilter);
+                $eqQuery->whereRaw('LOWER(TRIM(e.department)) = ?', [strtolower(trim($departmentFilter))]);
             }
             if ($priorityFilter) {
                 $eqQuery->whereRaw('LOWER(tp.priority_name) = ?', [strtolower($priorityFilter)]);
@@ -2106,13 +2269,13 @@ class TicketDashboardService
                 'Recommended Action',
             ];
 
-            $forecastService = app(TicketForecastService::class);
-            $insights = $forecastService->getPredictiveInsights(
-                (object) ['role' => 'superadmin'],
-                [
+            // Spec 0050 AC-1a: forecasts are computed by analytics-service now. Until slice 3 moves this report,
+            // it reads the stored rows read only, with no top up: if fewer than 7 future rows exist, it lists those.
+            $insights = ForecastReader::insights(
+                BranchScope::resolve((object) ['role' => 'superadmin'], [
                     'branch_id' => $branch->id ?? $branch->slug ?? 'all',
-                    'horizon_days' => 7,
-                ]
+                ]),
+                7
             );
 
             $volList = $insights['volume_forecast']['daily_predictions'] ?? $insights['volume_forecast'] ?? [];
@@ -2183,10 +2346,10 @@ class TicketDashboardService
                 $tQuery->whereBetween('t.created_at', [$dateFrom, $dateTo]);
             }
 
-            $this->applyBranchTicketFilter($tQuery, $branch);
+            BranchScope::applyTicketFilter($tQuery, $branch);
 
             if ($departmentFilter) {
-                $tQuery->where('e.department', $departmentFilter);
+                $tQuery->whereRaw('LOWER(TRIM(e.department)) = ?', [strtolower(trim($departmentFilter))]);
             }
             if ($priorityFilter) {
                 $tQuery->whereRaw('LOWER(tp.priority_name) = ?', [strtolower($priorityFilter)]);
@@ -2366,6 +2529,12 @@ class TicketDashboardService
                     'Created Date',
                 ];
 
+                $openCount = 0;
+                $unassignedCount = 0;
+                $resolvedCount = 0;
+                $breachedCount = 0;
+                $branchStats = [];
+
                 foreach ($tickets as $t) {
                     $ref = TicketNumberGeneratorService::refFor($t->ticket_ID, $t->ticket_number ?? null);
                     $techName = trim("{$t->assignee_first_name} {$t->assignee_last_name}");
@@ -2380,22 +2549,80 @@ class TicketDashboardService
                         ? ($t->machine_name . ($t->serial_number ? " ({$t->serial_number})" : ''))
                         : 'General Support';
 
+                    $resolvedBranchName = $t->branch_name ?: ($branch->name ?? 'Main Branch');
+                    $statusName = (string) ($t->status_name ?: 'Open');
+                    $isClosedOrResolved = in_array($statusName, ['Resolved', 'Closed'], true);
+                    $isCancelled = $statusName === 'Cancelled';
+                    $isBreached = $t->sla_status === 'Breached';
+
+                    if ($isClosedOrResolved) {
+                        $resolvedCount++;
+                    } elseif (!$isCancelled) {
+                        $openCount++;
+                        if (empty($t->assigned_to)) {
+                            $unassignedCount++;
+                        }
+                    }
+                    if ($isBreached) {
+                        $breachedCount++;
+                    }
+
+                    if (!isset($branchStats[$resolvedBranchName])) {
+                        $branchStats[$resolvedBranchName] = [
+                            'Branch' => $resolvedBranchName,
+                            'Total Tickets' => 0,
+                            'Open' => 0,
+                            'Unassigned' => 0,
+                            'Resolved' => 0,
+                            'Breached' => 0,
+                            'SLA Compliance (%)' => '100%',
+                        ];
+                    }
+                    $branchStats[$resolvedBranchName]['Total Tickets']++;
+                    if ($isClosedOrResolved) {
+                        $branchStats[$resolvedBranchName]['Resolved']++;
+                    } elseif (!$isCancelled) {
+                        $branchStats[$resolvedBranchName]['Open']++;
+                        if (empty($t->assigned_to)) {
+                            $branchStats[$resolvedBranchName]['Unassigned']++;
+                        }
+                    }
+                    if ($isBreached) {
+                        $branchStats[$resolvedBranchName]['Breached']++;
+                    }
+
                     $rows[] = [
                         'Ticket ID' => $ref,
                         'Subject' => $t->title ?: 'Untitled Ticket',
                         'Category' => $t->category_name ?: 'General',
                         'Equipment' => $equipmentLabel,
-                        'Branch' => $t->branch_name ?: ($branch->name ?? 'Main Branch'),
+                        'Branch' => $resolvedBranchName,
                         'Department' => $t->assignee_department ?: 'Unassigned',
                         'Assigned Technician' => $techName,
                         'Priority' => $t->priority_name ?: 'Medium',
-                        'Status' => $t->status_name ?: 'Open',
+                        'Status' => $statusName,
                         'Created Date' => $t->created_at ? Carbon::parse($t->created_at)->format('Y-m-d H:i') : '—',
                     ];
                 }
 
+                foreach ($branchStats as &$bStat) {
+                    $tot = $bStat['Total Tickets'];
+                    $bStat['SLA Compliance (%)'] = $tot > 0
+                        ? round((($tot - $bStat['Breached']) / $tot) * 100, 1) . '%'
+                        : '—';
+                }
+                unset($bStat);
+                usort($branchStats, fn ($a, $b) => $b['Total Tickets'] <=> $a['Total Tickets']);
+                $branchBreakdown = array_values($branchStats);
+
+                $totalCount = count($rows);
                 $summary = [
-                    'total_tickets' => count($rows),
+                    'total_tickets' => $totalCount,
+                    'open_tickets' => $openCount,
+                    'unassigned_tickets' => $unassignedCount,
+                    'resolved_tickets' => $resolvedCount,
+                    'sla_breached' => $breachedCount,
+                    'compliance_rate' => $totalCount > 0 ? round((($totalCount - $breachedCount) / $totalCount) * 100, 1) : null,
                 ];
             }
         }
@@ -2410,7 +2637,6 @@ class TicketDashboardService
                 'slug' => $branch->slug ?? 'main',
                 'name' => $branch->name ?? 'Main Branch',
                 'code' => $branch->code ?? 'MAIN',
-                'region' => $branch->region ?? 'NCR',
             ],
             'period' => [
                 'preset' => $preset,
@@ -2420,6 +2646,7 @@ class TicketDashboardService
             'headers' => $headers,
             'rows' => $rows,
             'summary' => $summary,
+            'branch_breakdown' => $branchBreakdown,
             'message' => count($rows) > 0 ? null : 'No records match the selected report filters for this period.',
         ];
     }

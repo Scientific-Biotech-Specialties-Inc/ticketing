@@ -3,7 +3,9 @@
 namespace App\Services;
 
 use App\Events\TicketChanged;
+use App\Exceptions\CustomStatusUnavailableException;
 use App\Exceptions\InvalidTicketTransitionException;
+use App\Helpers\RoleHelper;
 use App\Services\SLAService;
 use App\Services\TicketCacheService;
 use App\Services\TicketConfigurationService;
@@ -158,6 +160,12 @@ class TicketStateMachine
 
     public function resolveTargetState(string|int $target, $ticket = null, array $context = []): string
     {
+        // A custom status target ("custom:<id>") resolves to the system state it works like.
+        // Custom names are never accepted as targets, only their stable keys.
+        if (CustomTicketStatusService::isKey($target)) {
+            return $this->resolveCustomTarget((string) $target, $ticket, $context)['state'];
+        }
+
         if (is_numeric($target)) {
             $id = (int) $target;
             switch ($id) {
@@ -241,15 +249,298 @@ class TicketStateMachine
     }
 
     /**
+     * Parse a "custom:<id>" target into its base system state and the active custom row.
+     * An In Progress based status lands on the In Progress row of the ticket's owner.
+     *
+     * @return array{state: string, row: array}
+     * @throws CustomStatusUnavailableException when the key is malformed, unknown or archived
+     */
+    public function resolveCustomTarget(string $target, $ticket = null, array $context = []): array
+    {
+        $id = CustomTicketStatusService::parseKey($target);
+        $row = $id !== null ? app(CustomTicketStatusService::class)->findActive($id) : null;
+        if (!$row) {
+            throw new CustomStatusUnavailableException();
+        }
+
+        if ($row['base_state'] === CustomStatusLabel::BASE_ON_HOLD) {
+            return ['state' => self::STATE_ON_HOLD, 'row' => $row];
+        }
+
+        $owner = $context['owner'] ?? ($ticket->in_progress_owner ?? null);
+        return [
+            'state' => $owner === self::OWNER_CS ? self::STATE_IN_PROGRESS_CS : self::STATE_IN_PROGRESS_EMPLOYEE,
+            'row' => $row,
+        ];
+    }
+
+    /**
+     * The matrix key a ticket currently sits on: "custom:<id>" while a label shows (read time
+     * rule), otherwise its base state. Used for the matrix check and error messages.
+     */
+    public function resolveStatusKey($ticket): string
+    {
+        if (is_numeric($ticket)) {
+            $ticket = DB::table('tickets')->where('ticket_ID', $ticket)->first();
+        }
+        $label = CustomStatusLabel::forTicket($ticket);
+        return $label ? CustomTicketStatusService::keyFor($label['id']) : $this->resolveState($ticket);
+    }
+
+    /** The name staff see for a matrix key: the custom name, or the state name itself. */
+    public function statusDisplayName(string $key): string
+    {
+        $id = CustomTicketStatusService::parseKey($key);
+        if ($id === null) {
+            return $key;
+        }
+        $row = app(CustomTicketStatusService::class)->findActive($id);
+        return $row ? $row['name'] : $key;
+    }
+
+    /**
+     * The separate matrix step for custom statuses: the key must be in the allowed list of the
+     * ticket's current base state, read from the live rules only (never the defaults).
+     *
+     * @throws InvalidTicketTransitionException when the cell is blocked
+     * @throws \App\Exceptions\CustomStatusRulesUnavailableException when the rules cannot load
+     */
+    public function assertCustomAllowed(object $ticket, string $currentState, int $customStatusId): void
+    {
+        $rules = TicketConfigurationService::fetchTransitionsConfigStrict();
+        $allowed = (array) ($rules[$currentState]['allowed'] ?? []);
+        $key = CustomTicketStatusService::keyFor($customStatusId);
+        if (in_array($key, $allowed, true)) {
+            return;
+        }
+
+        $from = $this->statusDisplayName($this->resolveStatusKey($ticket));
+        $to = $this->statusDisplayName($key);
+        throw new InvalidTicketTransitionException(
+            $from,
+            $to,
+            [],
+            "Transition from '{$from}' to '{$to}' is not permitted by the Transition Matrix."
+        );
+    }
+
+    /**
+     * Who may set or change a label on this ticket:
+     *   On Hold based                     CS and Admin (employees go through a hold request)
+     *   In Progress based, CS owned       CS and Admin
+     *   In Progress based, Employee owned the assigned employee, CS and Admin
+     */
+    public function canChangeLabel(object $ticket, $actor): bool
+    {
+        if (!$actor || $actor instanceof \App\Models\Client) {
+            return false;
+        }
+        if (RoleHelper::isCsOrAdmin($actor)) {
+            return true;
+        }
+
+        $statusId = (int) ($ticket->ticket_status_ID ?? 0);
+        if ($statusId !== self::STATUS_ID_IN_PROGRESS || ($ticket->in_progress_owner ?? null) === self::OWNER_CS) {
+            return false;
+        }
+
+        $empId = (int) ($actor->emp_id ?? 0);
+        return $empId > 0 && DB::table('ticket_assignments')
+            ->where('ticket_ID', $ticket->ticket_ID)
+            ->where('employee_ID', $empId)
+            ->whereNull('completed_at')
+            ->exists();
+    }
+
+    /**
+     * Switch the label inside one base (In Progress to Diagnosing, On Hold to Pending Parts, or
+     * back to the plain base with null). Only the label changes: status, owner, SLA and
+     * assignment stay as they are, and no notification is sent.
+     */
+    public function changeLabel(int|object $ticket, ?int $customStatusId, $actor): array
+    {
+        $ticketId = is_numeric($ticket) ? (int) $ticket : (int) $ticket->ticket_ID;
+        $record = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        if (!$record) {
+            return ['status' => 404, 'data' => ['message' => 'Ticket not found']];
+        }
+
+        $statusId = (int) $record->ticket_status_ID;
+        $ticketBase = null;
+        if (CustomStatusLabel::baseMatches(CustomStatusLabel::BASE_ON_HOLD, $statusId)) {
+            $ticketBase = CustomStatusLabel::BASE_ON_HOLD;
+        } elseif (CustomStatusLabel::baseMatches(CustomStatusLabel::BASE_IN_PROGRESS, $statusId)) {
+            $ticketBase = CustomStatusLabel::BASE_IN_PROGRESS;
+        }
+        $currentState = $this->resolveState($record);
+
+        if ($ticketBase === null) {
+            throw new InvalidTicketTransitionException(
+                $currentState,
+                $customStatusId ? $this->statusDisplayName(CustomTicketStatusService::keyFor($customStatusId)) : $currentState,
+                [],
+                'A status label can only be set while a ticket is In Progress or On Hold.'
+            );
+        }
+
+        if (!$this->canChangeLabel($record, $actor)) {
+            return ['status' => 403, 'data' => [
+                'message' => 'You do not have permission to change the status of this ticket.',
+                'code' => 'FORBIDDEN',
+            ]];
+        }
+
+        $currentLabel = CustomStatusLabel::forTicket($record);
+        $currentLabelId = $currentLabel['id'] ?? null;
+
+        $row = null;
+        if ($customStatusId !== null) {
+            $row = app(CustomTicketStatusService::class)->findActive($customStatusId);
+            if (!$row || $row['base_state'] !== $ticketBase) {
+                throw new CustomStatusUnavailableException();
+            }
+        }
+
+        // Picking the label the ticket already shows does nothing.
+        if ($customStatusId === $currentLabelId) {
+            return ['status' => 200, 'data' => [
+                'message' => 'The ticket already has this status.',
+                'ticket' => $record,
+                'state' => $currentState,
+                'custom_status' => $currentLabel,
+                'transitioned' => false,
+            ]];
+        }
+
+        // Clearing back to the plain base is always allowed; anything else obeys the matrix.
+        if ($customStatusId !== null) {
+            $this->assertCustomAllowed($record, $currentState, $customStatusId);
+        }
+
+        [$actorId, $actorType] = $this->actorIdentity($actor);
+        $baseName = app(CustomTicketStatusService::class)->baseLabel($ticketBase);
+        $fromLabel = $currentLabel['name'] ?? $baseName;
+        $toLabel = $row['name'] ?? $baseName;
+
+        DB::transaction(function () use ($ticketId, $customStatusId, $currentLabelId, $fromLabel, $toLabel, $ticketBase, $actorId, $actorType) {
+            if ($customStatusId !== null) {
+                // Waits for a concurrent archive, then refuses an archived status.
+                $locked = DB::table('custom_ticket_statuses')->where('id', $customStatusId)->lockForUpdate()->first();
+                if (!$locked || $locked->archived_at !== null) {
+                    throw new CustomStatusUnavailableException();
+                }
+            }
+
+            DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                'custom_status_id' => $customStatusId,
+                'updated_at' => now(),
+            ]);
+
+            DB::table('ticket_audit_logs')->insert([
+                'ticket_ID' => $ticketId,
+                'action_type' => 'custom_status_change',
+                'event_type' => 'custom_status_change',
+                'action_by_ID' => $actorId,
+                'actor_type' => $actorType,
+                'actor_role' => $actorType === 'system' ? null : $actorType,
+                'before_state' => json_encode(['custom_status' => $currentLabelId ? $fromLabel : null]),
+                'after_state' => json_encode(['custom_status' => $customStatusId ? $toLabel : null]),
+                // Names are stored at write time so the timeline keeps them after a rename or archive.
+                'details' => json_encode([
+                    'from_label' => $fromLabel,
+                    'to_label' => $toLabel,
+                    'from_custom_status_id' => $currentLabelId,
+                    'to_custom_status_id' => $customStatusId,
+                    'base_state' => $ticketBase,
+                ]),
+                'is_system' => $actorType === 'system' ? 1 : 0,
+                'is_internal' => 0,
+                'created_at' => now(),
+            ]);
+        });
+
+        $this->cacheService->clearTicketCaches($ticketId);
+
+        $fresh = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        $label = CustomStatusLabel::forTicket($fresh);
+
+        try {
+            $this->notificationService->broadcastTicketChange('custom_status_changed', $ticketId, [
+                'state' => $currentState,
+                'custom_status' => $label,
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning("Failed to broadcast custom status change for ticket {$ticketId}: " . $e->getMessage());
+        }
+
+        return ['status' => 200, 'data' => [
+            'message' => "Ticket status changed to '{$toLabel}'.",
+            'ticket' => $fresh,
+            'state' => $currentState,
+            'custom_status' => $label,
+            'transitioned' => true,
+        ]];
+    }
+
+    /**
      * Retrieve the list of permitted next statuses from the current status.
      */
+    /**
+     * Targets that only make sense from certain states, whatever the Transition Matrix says. The
+     * matrix cannot enable any other source.
+     * - Open: initial state only; nothing moves a ticket back to it.
+     * - Reopened: needs a finished ticket.
+     * - Reassigned: needs an employee already on the ticket.
+     * - Resolved: needs someone to have worked the ticket.
+     * - On Hold/Pending: resume goes back to the held In Progress or assignment state, so holding
+     *   from anywhere else would resume into an employee owned state with no employee.
+     * - Escalated: only active work can be escalated, never a finished ticket.
+     * - Cancelled (discard): only while no employee has been delegated, i.e. still with CS.
+     */
+    public const TARGET_ALLOWED_SOURCES = [
+        self::STATE_OPEN => [],
+        self::STATE_REOPENED => [self::STATE_CLOSED, self::STATE_RESOLVED],
+        self::STATE_REASSIGNED => [self::STATE_ASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ESCALATED],
+        self::STATE_RESOLVED => [self::STATE_IN_PROGRESS_CS, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ESCALATED],
+        self::STATE_ON_HOLD => [self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
+        self::STATE_ESCALATED => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
+        self::STATE_CANCELLED => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS],
+    ];
+
+    /**
+     * Sources whose next state is fixed: a Closed ticket only moves on by reopening, which is the
+     * path that enforces the reopen window.
+     */
+    public const SOURCE_ALLOWED_TARGETS = [
+        self::STATE_CLOSED => [self::STATE_REOPENED],
+    ];
+
+    /** False when the target can never follow the source (see the two maps above). */
+    public static function isStructurallyPossible(string $fromState, string $toState): bool
+    {
+        if (isset(self::SOURCE_ALLOWED_TARGETS[$fromState])
+            && !in_array($toState, self::SOURCE_ALLOWED_TARGETS[$fromState], true)) {
+            return false;
+        }
+
+        if (!isset(self::TARGET_ALLOWED_SOURCES[$toState])) {
+            return true;
+        }
+
+        return in_array($fromState, self::TARGET_ALLOWED_SOURCES[$toState], true);
+    }
+
     public function getAllowedTransitions(string $currentState): array
     {
         $rules = TicketConfigurationService::getTransitionsConfig();
-        if (isset($rules[$currentState]['allowed'])) {
-            return (array) $rules[$currentState]['allowed'];
-        }
-        return TicketConfigurationService::DEFAULT_TRANSITIONS[$currentState]['allowed'] ?? [];
+        $allowed = isset($rules[$currentState]['allowed'])
+            ? (array) $rules[$currentState]['allowed']
+            : (TicketConfigurationService::DEFAULT_TRANSITIONS[$currentState]['allowed'] ?? []);
+
+        return array_values(array_filter(
+            $allowed,
+            fn ($target) => !is_string($target) || self::isStructurallyPossible($currentState, $target)
+        ));
     }
 
     /**
@@ -271,13 +562,20 @@ class TicketStateMachine
             return true;
         }
 
+        // Structurally impossible pairs (e.g. Open -> Resolved) stay refused even if the
+        // Transition Matrix configuration lists them.
+        if (!self::isStructurallyPossible($fromState, $toState)) {
+            return false;
+        }
+
         // Contextual resume from On Hold/Pending (non-editable in the matrix)
         if ($fromState === self::STATE_ON_HOLD) {
+            // Not Cancelled: a held ticket may already be delegated, and discard is only allowed
+            // before delegation (Open or In Progress (CS-owned)).
             return in_array($toState, [
                 self::STATE_ASSIGNED,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
-                self::STATE_CANCELLED,
             ], true);
         }
 
@@ -363,7 +661,6 @@ class TicketStateMachine
                 self::STATE_ASSIGNED,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
-                self::STATE_CANCELLED,
             ];
             if (!in_array($toState, $validResumes, true)) {
                 throw new InvalidTicketTransitionException(
@@ -402,6 +699,8 @@ class TicketStateMachine
         $actor = null
     ): array {
         $ticketId = is_numeric($ticket) ? (int)$ticket : (int)$ticket->ticket_ID;
+        // Notifications are stored with second precision, so compare from the start of this second.
+        $transitionStartedAt = now()->startOfSecond();
         $ticketRecord = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
 
         if (!$ticketRecord) {
@@ -409,7 +708,24 @@ class TicketStateMachine
         }
 
         $currentState = $this->resolveState($ticketRecord);
-        $resolvedTargetState = $this->resolveTargetState($targetStateOrAction, $ticketRecord, $context);
+
+        // A "custom:<id>" target, or a base action with context custom_status_id, also sets the
+        // label. Every existing check below runs on the base target only, exactly as before.
+        if (CustomTicketStatusService::isKey($targetStateOrAction)) {
+            $custom = $this->resolveCustomTarget((string) $targetStateOrAction, $ticketRecord, $context);
+            $context['custom_status_id'] = $custom['row']['id'];
+            $resolvedTargetState = $custom['state'];
+        } else {
+            $resolvedTargetState = $this->resolveTargetState($targetStateOrAction, $ticketRecord, $context);
+        }
+        $customStatusId = !empty($context['custom_status_id']) ? (int) $context['custom_status_id'] : null;
+        $customRow = null;
+        if ($customStatusId !== null) {
+            $customRow = app(CustomTicketStatusService::class)->findActive($customStatusId);
+            if (!$customRow || !CustomTicketStatusService::stateHasBase($resolvedTargetState, $customRow['base_state'])) {
+                throw new CustomStatusUnavailableException();
+            }
+        }
 
         // Crucial requirement: Reopened tickets automatically transition to In Progress (CS-owned)
         if ($resolvedTargetState === self::STATE_REOPENED) {
@@ -431,6 +747,11 @@ class TicketStateMachine
 
         // Validate the attempted transition
         $this->validateTransition($ticketRecord, $currentState, $resolvedTargetState, $context);
+
+        // The separate matrix step for a custom target, from the current base state's row.
+        if ($customStatusId !== null) {
+            $this->assertCustomAllowed($ticketRecord, $currentState, $customStatusId);
+        }
 
         // Determine actor details without default fallback to 1
         $actorType = 'employee';
@@ -456,6 +777,8 @@ class TicketStateMachine
 
         $updateFields = [
             'updated_at' => now(),
+            // Only a custom target sets the label; every other move clears it.
+            'custom_status_id' => $customStatusId,
         ];
 
         // Leaving On Hold (resume or cancel): clear held_from_status_ID and hold_reason
@@ -470,6 +793,17 @@ class TicketStateMachine
             'to_state' => $resolvedTargetState,
             'action' => is_string($targetStateOrAction) ? $targetStateOrAction : 'transition',
         ];
+        if ($customRow) {
+            $auditDetails['custom_status_id'] = $customRow['id'];
+            $auditDetails['to_label'] = $customRow['name'];
+        }
+        $previousLabel = CustomStatusLabel::forTicket($ticketRecord);
+        if ($previousLabel) {
+            $auditDetails['from_label'] = $previousLabel['name'];
+        }
+        if (!empty($context['custom_status_note'])) {
+            $auditDetails['custom_status_note'] = $context['custom_status_note'];
+        }
 
         // Map resolvedTargetState to database fields
         switch ($resolvedTargetState) {
@@ -560,12 +894,20 @@ class TicketStateMachine
                 }
                 $updateFields['closed_at'] = now();
                 $auditAction = 'close';
+                // CS resolve remarks (required when CS resolves from the Incoming modal).
+                if (!empty($context['reason'])) {
+                    $auditDetails['reason'] = $context['reason'];
+                }
                 break;
 
             case self::STATE_CANCELLED:
                 $updateFields['ticket_status_ID'] = self::STATUS_ID_DISCARDED;
                 $updateFields['in_progress_owner'] = null;
                 $auditAction = 'cancel';
+                // Why it was cancelled (Duplicate, Spam, ...); the timeline shows it.
+                if (!empty($context['reason'])) {
+                    $auditDetails['reason'] = $context['reason'];
+                }
                 break;
 
             case self::STATE_ESCALATED:
@@ -589,17 +931,36 @@ class TicketStateMachine
         }
 
         // Execute database updates inside transaction
+        $fromStatusId = (int) $ticketRecord->ticket_status_ID;
         DB::transaction(function () use (
             $ticketId,
-            $updateFields,
+            &$updateFields,
             $auditAction,
             $actorId,
             $actorType,
-            $auditDetails,
+            &$auditDetails,
             $resolvedTargetState,
             $currentState,
-            $context
+            $context,
+            $fromStatusId
         ) {
+            // Checked again under a row lock so a concurrent archive cannot bring the label back.
+            if (!empty($updateFields['custom_status_id'])) {
+                $locked = DB::table('custom_ticket_statuses')
+                    ->where('id', $updateFields['custom_status_id'])
+                    ->lockForUpdate()
+                    ->first();
+                if (!$locked || $locked->archived_at !== null) {
+                    if (!empty($context['custom_status_fallback'])) {
+                        $updateFields['custom_status_id'] = null;
+                        unset($auditDetails['custom_status_id'], $auditDetails['to_label']);
+                        $auditDetails['custom_status_note'] = 'requested status no longer available';
+                    } else {
+                        throw new CustomStatusUnavailableException();
+                    }
+                }
+            }
+
             DB::table('tickets')->where('ticket_ID', $ticketId)->update($updateFields);
 
             // Spec 0039: assignment period history, in this same transaction (AC-21).
@@ -618,6 +979,23 @@ class TicketStateMachine
                 $this->slaService->resumeClock($ticketId);
             }
 
+            // The escalation countdown follows the same status move: On Hold pauses it, back to
+            // Escalated resumes it, any other exit from Escalated ends it.
+            if (isset($updateFields['ticket_status_ID'])) {
+                $isStaffActor = $actorId > 0 && !in_array(strtolower((string) $actorType), ['customer', 'client', 'system'], true);
+                try {
+                    app(EscalationStepUpService::class)->onStatusChanged(
+                        (int) $ticketId,
+                        $fromStatusId,
+                        (int) $updateFields['ticket_status_ID'],
+                        $isStaffActor ? (int) $actorId : null
+                    );
+                } catch (\Throwable $e) {
+                    // The scheduler's recheck brings the timer in line if this hook ever fails.
+                    Log::warning("Escalation step up hook failed for ticket {$ticketId}: " . $e->getMessage());
+                }
+            }
+
             // 2. Entering On Hold -> pause SLA clock and write internal note
             if ($resolvedTargetState === self::STATE_ON_HOLD) {
                 $this->slaService->pauseClock($ticketId);
@@ -625,10 +1003,12 @@ class TicketStateMachine
                 $reason = $context['reason'] ?? null;
                 if ($reason) {
                     $isStaff = in_array(strtolower($actorType), ['employee', 'admin', 'superadmin', 'cs', 'customerservice'], true);
-                    if ($isStaff && $actorId > 0) {
+                    // An approved hold request carries the requesting employee's reason: the note is theirs.
+                    $noteAuthorId = (int) ($context['hold_reason_author_id'] ?? 0) ?: $actorId;
+                    if ($isStaff && $noteAuthorId > 0) {
                         DB::table('internal_notes')->insert([
                             'ticket_id' => $ticketId,
-                            'employee_id' => $actorId,
+                            'employee_id' => $noteAuthorId,
                             'note' => 'Hold reason: ' . $reason,
                             'created_at' => now(),
                             'updated_at' => now(),
@@ -687,6 +1067,23 @@ class TicketStateMachine
                 'is_internal' => ($resolvedTargetState === self::STATE_ON_HOLD) ? 1 : 0,
                 'created_at' => now(),
             ]);
+
+            // 6. Spec 0048: close hold requests in this same transaction.
+            //    Entering On Hold approves the pending request (AC-10 via request, AC-13 via a
+            //    direct hold); approving a request that is no longer pending throws and rolls
+            //    everything back (AC-17). Any other transition cancels it (AC-16).
+            $holdRequests = app(HoldRequestRecorder::class);
+            if ($resolvedTargetState === self::STATE_ON_HOLD) {
+                $holdRequests->closeForHold(
+                    (int) $ticketId,
+                    !empty($context['hold_request_id']) ? (int) $context['hold_request_id'] : null,
+                    (int) $actorId,
+                    (string) $actorType,
+                    $context['hold_request_note'] ?? null
+                );
+            } else {
+                $holdRequests->cancelForTransition((int) $ticketId, $updateFields['ticket_status_ID'] ?? null);
+            }
         });
 
         // Cache invalidation (with the ticket id, so the customer's counts key is deleted directly)
@@ -698,9 +1095,26 @@ class TicketStateMachine
                 'state' => $resolvedTargetState,
                 'ticket_status_ID' => $updateFields['ticket_status_ID'] ?? null,
                 'in_progress_owner' => $updateFields['in_progress_owner'] ?? null,
+                'custom_status' => CustomStatusLabel::forTicket(DB::table('tickets')->where('ticket_ID', $ticketId)->first()),
             ]);
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast ticket change for ticket {$ticketId}: " . $e->getMessage());
+        }
+
+        // Tell the customer about a status they can see, unless the action already did.
+        try {
+            app(CustomerStatusNotifier::class)->scheduleFor($ticketId, $currentState, $resolvedTargetState, (string) $actorType, $transitionStartedAt);
+        } catch (\Throwable $e) {
+            Log::warning("Failed to schedule the customer status notification for ticket {$ticketId}: " . $e->getMessage());
+        }
+
+        // Tell PRS about tickets it raised. Queued, so a port-forwarded PRS that is slow or down
+        // never stalls the transition, and the push is retried instead of lost. The job no-ops for
+        // tickets of any other origin, so there is nothing to check here.
+        try {
+            \App\Jobs\NotifyPrsTicketStatusChanged::dispatch((int) $ticketId);
+        } catch (\Throwable $e) {
+            Log::warning("Failed to queue the PRS status callback for ticket {$ticketId}: " . $e->getMessage());
         }
 
         $freshTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
@@ -712,8 +1126,28 @@ class TicketStateMachine
                 'ticket' => $freshTicket,
                 'state' => $resolvedTargetState,
                 'in_progress_owner' => $freshTicket->in_progress_owner,
+                'custom_status' => CustomStatusLabel::forTicket($freshTicket),
                 'transitioned' => true,
             ],
         ];
+    }
+
+    /**
+     * [actor id, actor type] in the same shape applyTransition writes to the audit log.
+     */
+    protected function actorIdentity($actor): array
+    {
+        if (is_array($actor)) {
+            return [(int) ($actor['id'] ?? $actor['emp_id'] ?? 0), $actor['type'] ?? 'employee'];
+        }
+        if ($actor instanceof \App\Models\Client || ($actor->role ?? '') === 'customer') {
+            return [(int) ($actor->id ?? $actor->client_id ?? 0), 'customer'];
+        }
+        if ($actor && (isset($actor->emp_id) || isset($actor->id))) {
+            $roleClean = strtolower(str_replace([' ', '_', '-'], '', (string) ($actor->role ?? '')));
+            $type = in_array($roleClean, ['superadmin', 'admin', 'cs', 'customerservice'], true) ? $roleClean : 'employee';
+            return [(int) ($actor->emp_id ?? $actor->id), $type];
+        }
+        return [0, 'system'];
     }
 }

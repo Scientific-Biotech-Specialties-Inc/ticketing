@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { chatSenderLabel } from '@/utils/chatSender';
 import { downloadAttachment } from '@/utils/attachmentFiles';
-import MessageImageAttachment from '@/components/messaging/MessageImageAttachment';
 import { useLocation } from 'react-router-dom';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, checkIsServiceManager, checkIsItManager } from '@/context/AuthContext';
 import { MessageCircle, Send, Users, User, AlertCircle, MoreVertical, Edit2, Trash2, Archive, RotateCcw, X, Info, History, Sparkles, Bot, Clock, Paperclip, FileText, Download, ShieldAlert, Loader2, Menu } from 'lucide-react';
 import {
   getTicketMessages,
@@ -12,6 +12,7 @@ import {
   deleteTicketMessage,
   pingThreadPresence,
   clearThreadPresence,
+  joinTicketConversation,
 } from '@/services/messagingService';
 import { getMessagingEcho } from '@/services/messagingEcho';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
@@ -23,12 +24,14 @@ import {
   getEmployeeAssignedTickets,
   getTicketDetails,
   updateTicket,
+  getManagerTickets,
 } from '@/services/ticketService';
-import { getMessagingConfiguration } from '@/services/configurationService';
+import { getMessagingConfiguration, getWindowConfiguration } from '@/services/configurationService';
 import axiosInstance from '@/api/axiosInstance';
 import { AI_API_URL } from '@/config/api.config';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { isMessageArchivalOnClosureEnabled } from '@/data/messageArchivalConfig';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 
 // ─── Badge Styling Helpers ──────────────────────────────────────────────────
 const statusBadges = {
@@ -39,13 +42,6 @@ const statusBadges = {
   'Reopened': 'bg-purple-50 text-purple-700 border-purple-100',
   'Pending Assignment': 'bg-indigo-50 text-indigo-700 border-indigo-100',
   'Pending': 'bg-amber-50 text-amber-700 border-amber-100',
-};
-
-const priorityBadges = {
-  'Low': 'bg-gray-50 text-gray-600 border-gray-200',
-  'Medium': 'bg-blue-50 text-blue-600 border-blue-200',
-  'High': 'bg-orange-50 text-orange-600 border-orange-200',
-  'Critical': 'bg-red-50 text-red-600 border-red-200',
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -87,6 +83,12 @@ const checkIsEmployee = (user) => {
   return role === 'employee' || role.includes('service') || role.includes('engineer');
 };
 
+const checkIsAdminRole = (user) => {
+  if (!user) return false;
+  const role = (user.role || user.profile?.role?.name || '').toLowerCase().replace(/[\s_-]/g, '');
+  return ['superadmin', 'admin', 'itadmin'].includes(role);
+};
+
 // ─── Avatar Component ─────────────────────────────────────────────────────
 
 function Avatar({ name, size = 'md' }) {
@@ -102,12 +104,20 @@ function Avatar({ name, size = 'md' }) {
 
 // ─── Main Messaging Page ──────────────────────────────────────────────────
 
+/** True when a ticket is an internal (employee raised) ticket, whichever field the API filled. */
+const isInternalTicket = (t) => Boolean(t?.is_internal || t?.ticket_type === 'Internal' || t?.type === 'Internal');
+
 export default function MessagingPage() {
   const { user } = useAuth();
 
   const isCS = checkIsCS(user);
   const isEmployee = checkIsEmployee(user);
+  const isAdmin = checkIsAdminRole(user);
   const isCustomer = !isCS && !isEmployee;
+  // Service and IT managers also get the tickets escalated to them (they join to post).
+  const isDeptManager = !isCS && (checkIsServiceManager(user) || checkIsItManager(user));
+  const [isJoining, setIsJoining] = useState(false);
+  const [joinError, setJoinError] = useState('');
 
   const userType = isCS ? 'cs' : (isEmployee ? 'employee' : 'customer');
   const userId = isCustomer ? (user?.id ?? user?.client_ID ?? user?.client_id) : (user?.emp_id ?? user?.id);
@@ -137,9 +147,6 @@ export default function MessagingPage() {
   const [csFilter, setCsFilter] = useState('external');
   const [conversationTab, setConversationTab] = useState('active'); // 'active' | 'archived'
   const [reopening, setReopening] = useState(false);
-  // Spec 0038 AC-19: tell the user when a deep linked conversation is archived or missing.
-  const [deepLinkNotice, setDeepLinkNotice] = useState(null);
-  const handledDeepLinkRef = useRef(null);
 
   // Live presence heartbeat for currently active ticket thread (suppresses in-app notification alerts for viewer)
   useEffect(() => {
@@ -159,13 +166,21 @@ export default function MessagingPage() {
     };
   }, [selectedContactId]);
 
-  // TS067: Message archival gate from Super Admin config
-  // TEMPORARY: localStorage is used here only as a same-session demo bridge between
-  // Super Admin and Customer/Employee/CS portals for this sprint's frontend-only scope.
-  // This must be replaced with a real backend-persisted setting, read by all portals
-  // via API, before this is production-ready — localStorage does not sync across
-  // different users/devices/browsers.
+  // Message archival gate from the Super Admin closure windows setting. Starts from the
+  // cached value, then refreshes from configuration-service so every portal follows it.
   const [archiveOnClosureEnabled, setArchiveOnClosureEnabled] = useState(() => isMessageArchivalOnClosureEnabled());
+
+  useEffect(() => {
+    let active = true;
+    getWindowConfiguration()
+      .then((cfg) => {
+        if (active && cfg && typeof cfg.archiveOnClosureEnabled !== 'undefined') {
+          setArchiveOnClosureEnabled(Boolean(cfg.archiveOnClosureEnabled));
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const handleToggleChanged = (e) => {
@@ -175,16 +190,21 @@ export default function MessagingPage() {
         setArchiveOnClosureEnabled(isMessageArchivalOnClosureEnabled());
       }
     };
+    const handleWindowConfigUpdated = () => setArchiveOnClosureEnabled(isMessageArchivalOnClosureEnabled());
     window.addEventListener('message_archival_toggle_changed', handleToggleChanged);
+    window.addEventListener('ticket_window_config_updated', handleWindowConfigUpdated);
     window.addEventListener('storage', handleToggleChanged);
     return () => {
       window.removeEventListener('message_archival_toggle_changed', handleToggleChanged);
+      window.removeEventListener('ticket_window_config_updated', handleWindowConfigUpdated);
       window.removeEventListener('storage', handleToggleChanged);
     };
   }, []);
 
   const [messages, setMessages] = useState([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagingPolicy, setMessagingPolicy] = useState(null);
+  const [threadAccess, setThreadAccess] = useState({ canReply: true, readOnlyReason: null });
   const [messageInput, setMessageInput] = useState('');
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [uploadError, setUploadError] = useState(null);
@@ -200,6 +220,7 @@ export default function MessagingPage() {
   const [aiLoading, setAiLoading] = useState(false);
 
   const messagesEndRef = useRef(null);
+  const messagesContainerRef = useRef(null);
 
   const currentTicketMessages = useMemo(() => {
     if (!selectedContactId) return [];
@@ -255,18 +276,30 @@ export default function MessagingPage() {
           let assignedList = [];
           try {
             const msgConfig = await getMessagingConfiguration().catch(() => null);
-            const allowDelegated = Boolean(msgConfig?.allow_delegated_employee ?? true);
-            if (allowDelegated) {
-              const assigned = await getEmployeeAssignedTickets({ employeeEmail: user?.email, forceRefresh: true }).catch(() => []);
-              assignedList = Array.isArray(assigned) ? assigned : (assigned?.tickets || []);
+            if (active && msgConfig) {
+              setMessagingPolicy(msgConfig);
             }
+            const assigned = await getEmployeeAssignedTickets({ employeeEmail: user?.email, forceRefresh: true }).catch(() => []);
+            assignedList = Array.isArray(assigned) ? assigned : (assigned?.tickets || []);
           } catch (e) {
             console.warn('Failed loading assigned tickets for employee messaging', e);
           }
 
+          let escalatedList = [];
+          if (isDeptManager) {
+            try {
+              const mgr = await getManagerTickets();
+              escalatedList = (mgr?.tickets || [])
+                .filter((t) => t.can_join_conversation)
+                .map((t) => ({ ...t, ticket_number: t.ticket_number || t.id, id: t.ticket_ID, escalated_to_me: true }));
+            } catch (e) {
+              console.warn('Failed loading escalated tickets for manager messaging', e);
+            }
+          }
+
           const seen = new Set();
           const merged = [];
-          for (const item of [...assignedList, ...internalList]) {
+          for (const item of [...assignedList, ...internalList, ...escalatedList]) {
             const tid = item.ticket_ID || item.id;
             if (tid && !seen.has(tid)) {
               seen.add(tid);
@@ -295,11 +328,8 @@ export default function MessagingPage() {
           setTickets(list);
 
           // Auto-select if initialTicketId is in the list
-          // Handle each deep link target once, even when the page is already mounted.
-          if (initialTicketId && handledDeepLinkRef.current !== String(initialTicketId)) {
-            handledDeepLinkRef.current = String(initialTicketId);
-            setDeepLinkNotice(null);
-            const numericId = Number(String(initialTicketId).replace(/\D/g, ''));
+          if (initialTicketId && !isBackgroundRefresh) {
+            const numericId = Number(initialTicketId);
             const found = list.find(t => {
               const ticketId = t.ticket_ID || t.id;
               const numericTicketId = Number(String(ticketId).replace(/\D/g, ''));
@@ -313,6 +343,9 @@ export default function MessagingPage() {
               } else {
                 setConversationTab('active');
               }
+              // CS lists are split into External/Internal; show the side the ticket is on, or the
+              // auto-select effect below replaces the deep linked chat with the first visible one.
+              if (isCS) setCsFilter(isInternalTicket(found) ? 'internal' : 'external');
               setSelectedContactId(selectedId);
               // Clear location state so it doesn't keep resetting selection on refresh
               window.history.replaceState({}, document.title);
@@ -328,17 +361,12 @@ export default function MessagingPage() {
                     setConversationTab('active');
                   }
                   setTickets(prev => [singleTicket, ...prev.filter(t => (t.ticket_ID || t.id) !== sId)]);
+                  if (isCS) setCsFilter(isInternalTicket(singleTicket) ? 'internal' : 'external');
                   setSelectedContactId(sId);
-                  if (statusNormalized === 'closed' || statusNormalized === 'resolved' || statusNormalized.includes('discard')) {
-                    setDeepLinkNotice('This conversation is archived');
-                  }
                   window.history.replaceState({}, document.title);
-                } else if (active) {
-                  setDeepLinkNotice('Conversation not found');
                 }
               } catch (e) {
                 console.warn('Could not load specific ticket for messaging deep link', e);
-                if (active) setDeepLinkNotice('Conversation not found');
               }
             }
           }
@@ -367,8 +395,8 @@ export default function MessagingPage() {
       const rawCustomer = typeof t.customer === 'string' ? t.customer : (t.customer?.name || t.client?.client_name || t.client_name || t.created_by_name || null);
       if (isCS) {
         contactName = rawCustomer || 'Client';
-        contactRole = t.is_internal ? 'Employee' : 'Customer';
-        type = t.is_internal ? 'internal' : 'external';
+        contactRole = isInternalTicket(t) ? 'Employee' : 'Customer';
+        type = isInternalTicket(t) ? 'internal' : 'external';
       } else if (isEmployee) {
         const isDelegatedToMe = !t.is_internal || (t.requested_by != user?.emp_id && t.requested_by != user?.id);
         if (isDelegatedToMe) {
@@ -398,8 +426,8 @@ export default function MessagingPage() {
       const statusNormalized = String(statusName).trim().toLowerCase();
       const isClosed = statusNormalized === 'closed' || Number(t.ticket_status_ID || t.status_id) === 4;
 
-      // Closed tickets route directly to the Archive tab
-      const isArchived = isClosed;
+      // Closed tickets move to the Archive tab (read-only) only while archival on closure is on.
+      const isArchived = isClosed && archiveOnClosureEnabled;
       const ticketTitle = t.title || t.subject || `Ticket #${ticketId}`;
 
       return {
@@ -423,6 +451,9 @@ export default function MessagingPage() {
         equipment: t.equipment || (t.machine_name ? `${t.machine_name} - ${t.serial_number}` : 'Unspecified equipment'),
         date: t.date_created || t.created_at || t.date || '',
         priority: t.priority || t.priority_name || 'Low',
+        priority_color: t.priority_color || null,
+        // Escalated to this manager: they read the thread and join before posting.
+        escalatedToMe: Boolean(t.escalated_to_me || t.can_join_conversation),
       };
     });
   }, [tickets, isCS, isEmployee, archiveOnClosureEnabled, user?.id]);
@@ -447,7 +478,11 @@ export default function MessagingPage() {
   // Auto select contact if current selection is invalid for active tab
   useEffect(() => {
     if (displayedContacts.length > 0) {
-      if (!selectedContactId || !displayedContacts.some(c => c.id === selectedContactId)) {
+      const numSelected = selectedContactId ? Number(String(selectedContactId).replace(/\D/g, '')) : null;
+      const existsInCurrentTab = displayedContacts.some(
+        c => c.id === selectedContactId || (numSelected && Number(c.ticket_ID) === numSelected)
+      );
+      if (!existsInCurrentTab) {
         setSelectedContactId(displayedContacts[0].id);
       }
     } else {
@@ -455,7 +490,64 @@ export default function MessagingPage() {
     }
   }, [displayedContacts, selectedContactId]);
 
-  const selectedContact = useMemo(() => contacts.find(c => c.id === selectedContactId), [contacts, selectedContactId]);
+  const selectedContact = useMemo(() => {
+    if (!selectedContactId) return null;
+    const numId = Number(String(selectedContactId).replace(/\D/g, ''));
+    return contacts.find(c => c.id === selectedContactId || (numId && Number(c.ticket_ID) === numId));
+  }, [contacts, selectedContactId]);
+
+  // An escalation manager reads the thread but joins before posting; the join leaves a system message.
+  const hasJoinedConversation = useMemo(
+    () => messages.some((m) => m.event === 'manager_joined' && Number(m.joined_emp_id) === Number(userId)),
+    [messages, userId]
+  );
+  const needsToJoin = Boolean(
+    isDeptManager && selectedContact?.escalatedToMe && !messagesLoading && !hasJoinedConversation
+  );
+
+  const isPolicyReadOnly = useMemo(() => {
+    if (!selectedContact) return false;
+    if (threadAccess.canReply === false) return true;
+    if (!isEmployee || isCS || isAdmin) return false;
+    const isRequester = selectedContact.requested_by != null && Number(selectedContact.requested_by) === Number(userId);
+    if (isRequester || selectedContact.escalatedToMe) return false;
+    if (selectedContact.is_internal || selectedContact.type === 'internal') {
+      return messagingPolicy?.internal?.mode === 'requestor_cs_only';
+    }
+    return messagingPolicy?.allow_delegated_employee === false;
+  }, [selectedContact, threadAccess.canReply, isEmployee, isCS, isAdmin, userId, messagingPolicy]);
+
+  const policyReadOnlyReason = useMemo(() => {
+    if (threadAccess.readOnlyReason) return threadAccess.readOnlyReason;
+    if (selectedContact?.is_internal || selectedContact?.type === 'internal') {
+      return 'Read-only access: Only Customer Support and the requesting employee can reply in this thread. Use Internal Notes to communicate with CS.';
+    }
+    return 'Read-only access: Only Customer Support and the customer can reply in this thread. Use Internal Notes to communicate with CS.';
+  }, [threadAccess.readOnlyReason, selectedContact]);
+
+  useEffect(() => { setJoinError(''); }, [selectedContactId]);
+
+  const handleJoinConversation = useCallback(async () => {
+    if (!selectedContactId || isJoining) return;
+    setIsJoining(true);
+    setJoinError('');
+    try {
+      const res = await joinTicketConversation(selectedContactId);
+      const joinedMsg = res?.message_obj;
+      if (joinedMsg) {
+        const id = joinedMsg.id || joinedMsg._id;
+        setMessages((prev) => (prev.some((m) => (m.id || m._id) === id) ? prev : [...prev, { ...joinedMsg, id, _id: id }]));
+      } else {
+        // Already joined elsewhere: reload so the existing join message is present.
+        const msgs = await getTicketMessages(selectedContactId);
+        setMessages(msgs || []);
+      }
+    } catch (err) {
+      setJoinError(err?.response?.data?.message || 'Could not join the conversation. Please try again.');
+    } finally {
+      setIsJoining(false);
+    }
+  }, [selectedContactId, isJoining]);
 
   // 4. Fetch messages and bind WebSockets on selection
   useEffect(() => {
@@ -465,12 +557,17 @@ export default function MessagingPage() {
     setMessagesLoading(true);
     setMessages([]);
     setLastMessageIdOnLoad(null);
+    setThreadAccess({ canReply: true, readOnlyReason: null });
 
     const numericTargetId = Number(String(selectedContactId).replace(/\D/g, ''));
 
     getTicketMessages(selectedContactId)
       .then(msgs => {
         if (active) {
+          setThreadAccess({
+            canReply: msgs?.canReply !== false,
+            readOnlyReason: msgs?.readOnlyReason || null,
+          });
           const filtered = (msgs || []).filter(m => !m.ticket_id || Number(m.ticket_id) === numericTargetId);
           setMessages(filtered);
           setMessagesLoading(false);
@@ -502,18 +599,33 @@ export default function MessagingPage() {
           if (prev.some(m => (m.id && (m.id === msgId || m.id === e.id || m.id === e._id)) || (m._id && (m._id === msgId || m._id === e.id || m._id === e._id)))) {
             return prev;
           }
-          return [...prev, {
+          const incoming = {
             id: msgId,
             _id: msgId,
             ticket_id: e.ticket_id,
             sender_id: e.sender_id,
             sender_name: e.sender_name,
+            sender_email: e.sender_email,
             sender_type: e.sender_type,
+            event: e.event,
+            joined_emp_id: e.joined_emp_id,
             sender_role: e.sender_role,
             message: e.message || '',
             attachments: e.attachments || [],
             created_at: e.created_at,
-          }];
+          };
+          // The broadcast of my own message can arrive before the send request returns: swap it
+          // into my pending bubble (same spot, same React key) instead of showing it twice.
+          const pendingIdx = prev.findIndex(m => m.isPending
+            && String(m.sender_type) === String(e.sender_type)
+            && Number(m.sender_id) === Number(e.sender_id)
+            && (m.message || '') === (e.message || ''));
+          if (pendingIdx !== -1) {
+            const next = [...prev];
+            next[pendingIdx] = { ...incoming, clientKey: prev[pendingIdx].clientKey };
+            return next;
+          }
+          return [...prev, incoming];
         });
       }
     });
@@ -697,6 +809,7 @@ export default function MessagingPage() {
               status_name: updatedStatus,
               priority: updatedPriority,
               priority_name: updatedPriority,
+              priority_color: rawTicket.priority_color !== undefined ? rawTicket.priority_color : t.priority_color,
               description: updatedDescription,
               category: updatedCategory,
               equipment: updatedEquipment,
@@ -716,9 +829,21 @@ export default function MessagingPage() {
     };
   }, []);
 
-  // 6. Scroll to bottom of message logs
+  // 6. Scroll to bottom of message logs.
+  // Scroll only the message pane: scrollIntoView also scrolls every ancestor (the page
+  // itself), which made the whole layout jump each time a message was sent.
+  const lastScrolledContactRef = useRef(null);
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    const pane = messagesContainerRef.current;
+    if (!pane) return;
+    const contactChanged = lastScrolledContactRef.current !== selectedContactId;
+    lastScrolledContactRef.current = selectedContactId;
+    const top = pane.scrollHeight;
+    if (typeof pane.scrollTo === 'function') {
+      pane.scrollTo({ top, behavior: contactChanged ? 'auto' : 'smooth' });
+    } else {
+      pane.scrollTop = top;
+    }
   }, [messages.length, selectedContactId]);
 
   const handleSelectContact = useCallback((contactId) => {
@@ -797,6 +922,8 @@ export default function MessagingPage() {
       })),
       created_at: new Date().toISOString(),
       isPending: true,
+      // Stable React key kept when the server copy replaces this bubble, so it never remounts.
+      clientKey: tempOptimisticId,
     };
 
     setMessages(prev => [...prev, optimisticMessage]);
@@ -811,10 +938,16 @@ export default function MessagingPage() {
         if (newMsg.ticket_id && Number(newMsg.ticket_id) !== numericTargetId) {
           return filtered;
         }
+        // Already added by the realtime broadcast (which took over the pending bubble).
         if (filtered.some(m => (m.id && (m.id === newMsg.id || m.id === newMsg._id)) || (m._id && (m._id === newMsg.id || m._id === newMsg._id)))) {
           return filtered;
         }
-        return [...filtered, newMsg];
+        // Swap the server copy into the pending bubble's spot, keeping its key: no jump or flicker.
+        const pendingIdx = prev.findIndex(m => m.id === tempOptimisticId || m._id === tempOptimisticId);
+        if (pendingIdx === -1) return [...filtered, newMsg];
+        const next = [...prev];
+        next[pendingIdx] = { ...newMsg, clientKey: tempOptimisticId };
+        return next;
       });
     } catch (err) {
       console.error("Failed to send message", err);
@@ -838,7 +971,18 @@ export default function MessagingPage() {
 
   const renderRoleBadge = useCallback((msg) => {
     const roleText = msg.sender_role || (msg.sender_type === 'cs' ? 'Customer Support' : (msg.sender_type === 'employee' ? 'Staff / Engineer' : 'Customer'));
-    const lower = roleText.toLowerCase();
+    const lower = roleText.toLowerCase().trim();
+    const lowerSender = String(msg.sender_name || '').toLowerCase().trim();
+
+    // Prevent redundant duplicate badges (e.g. "Customer Support [Customer Support]" or "SBSI Demo Customer [Customer]")
+    if (
+      lowerSender === lower ||
+      lowerSender.includes(lower) ||
+      (lower === 'customer' && lowerSender.includes('customer')) ||
+      (lower.includes('customer support') && lowerSender.includes('customer support'))
+    ) {
+      return null;
+    }
 
     let badgeClass = 'bg-slate-100 text-slate-700 border-slate-200';
     if (lower.includes('customer support') || lower.includes('cs') || msg.sender_type === 'cs') {
@@ -1014,14 +1158,6 @@ export default function MessagingPage() {
 
   return (
     <div className="flex flex-col h-[calc(100vh-8rem)] w-full min-h-[500px]">
-      {deepLinkNotice && (
-        <div role="status" className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
-          <span>{deepLinkNotice}</span>
-          <button type="button" onClick={() => setDeepLinkNotice(null)} className="font-semibold text-amber-800 hover:underline cursor-pointer">
-            Dismiss
-          </button>
-        </div>
-      )}
       <div className="relative flex flex-1 bg-card rounded-xl shadow-xs border border-border overflow-hidden min-h-0">
         {/* Mobile backdrop for conversation list drawer */}
         {mobileListOpen && (
@@ -1225,7 +1361,7 @@ export default function MessagingPage() {
               )}
 
               {/* Messages */}
-              <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-3 bg-page">
+              <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-3 bg-page">
                 {messagesLoading ? (
                   <div className="text-center py-8 text-slate-muted">Loading chat history...</div>
                 ) : currentTicketMessages.length === 0 ? (
@@ -1265,7 +1401,7 @@ export default function MessagingPage() {
                     }
 
                     return (
-                      <React.Fragment key={msg.id ? `msg-${msg.id}` : (msg._id ? `msg-${msg._id}` : `msg-idx-${idx}`)}>
+                      <React.Fragment key={msg.clientKey ? `msg-${msg.clientKey}` : (msg.id ? `msg-${msg.id}` : (msg._id ? `msg-${msg._id}` : `msg-idx-${idx}`))}>
                         {showNewMessagesBanner && (
                           <div className="flex items-center my-4 select-none">
                             <div className="flex-1 border-t border-gray-200"></div>
@@ -1279,13 +1415,13 @@ export default function MessagingPage() {
                         <div className={`flex ${isMine ? 'justify-end' : 'justify-start'} group/msg`}>
                           <div className="max-w-[75%] flex flex-col">
                           <div className={`text-[10px] text-slate-muted mb-0.5 px-1 flex items-center gap-1.5 flex-wrap ${isMine ? 'justify-end' : 'justify-start'}`}>
-                            <span className="font-semibold text-slate-700">{msg.sender_name}</span>
+                            <span className="font-semibold text-slate-700">{chatSenderLabel(msg)}</span>
                             {renderRoleBadge(msg)}
                           </div>
                           
                           <div className={`flex items-center gap-2 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
                             {/* Message Bubble */}
-                            <div className={`px-4 py-2.5 ${
+                            <div className={`px-4 py-2.5 transition-opacity ${msg.isPending ? 'opacity-70' : ''} ${
                               isMine
                                 ? 'bg-primary text-primary-foreground rounded-2xl rounded-br-md'
                                 : 'bg-card text-slate-dark border border-border rounded-2xl rounded-bl-md shadow-xs'
@@ -1408,13 +1544,39 @@ export default function MessagingPage() {
 
                                         if (isImageAtt && fileUrl) {
                                           return (
-                                            <MessageImageAttachment
-                                              key={attIdx}
-                                              fileUrl={fileUrl}
-                                              fileName={attName}
-                                              formattedSize={formattedSize}
-                                              isMine={isMine}
-                                            />
+                                            <div key={attIdx} className="space-y-1.5 text-left">
+                                              <div className={`overflow-hidden rounded-xl border max-w-[280px] sm:max-w-[340px] ${
+                                                isMine ? 'border-white/20 bg-black/10' : 'border-gray-200 bg-gray-50'
+                                              }`}>
+                                                <img
+                                                  src={fileUrl}
+                                                  alt={attName}
+                                                  loading="lazy"
+                                                  className="w-full max-h-[260px] object-contain bg-white block"
+                                                />
+                                                <div className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] ${
+                                                  isMine ? 'bg-white/10 text-white' : 'bg-gray-50 text-slate-800 border-t border-gray-200'
+                                                }`}>
+                                                  <div className="min-w-0 flex-1">
+                                                    <p className="truncate font-semibold leading-tight">{attName}</p>
+                                                    {formattedSize && (
+                                                      <p className={`text-[10px] ${isMine ? 'text-white/70' : 'text-slate-400'}`}>
+                                                        {formattedSize}
+                                                      </p>
+                                                    )}
+                                                  </div>
+                                                  <a
+                                                    href={fileUrl}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="shrink-0 opacity-80 hover:opacity-100 p-1 rounded"
+                                                    title={`Download ${attName}`}
+                                                  >
+                                                    <Download size={14} />
+                                                  </a>
+                                                </div>
+                                              </div>
+                                            </div>
                                           );
                                         }
 
@@ -1450,19 +1612,15 @@ export default function MessagingPage() {
                                     </div>
                                   )}
                                   {/* Optimistic sending / scanning indicator */}
-                                  {msg.isPending && (
+                                  {msg.isPending && Array.isArray(msg.attachments) && msg.attachments.length > 0 && (
                                     <div className={`mt-2 pt-1.5 border-t flex items-center justify-between text-[10px] ${
                                       isMine ? 'border-white/15 text-white/70' : 'border-gray-200 text-slate-400'
                                     }`}>
                                       <span className="flex items-center gap-1 font-medium">
                                         <Loader2 size={11} className="animate-spin" />
-                                        {Array.isArray(msg.attachments) && msg.attachments.length > 0
-                                          ? 'Scanning file for malware (ClamAV)...'
-                                          : 'Sending...'}
+                                        Scanning file for malware...
                                       </span>
-                                      {Array.isArray(msg.attachments) && msg.attachments.length > 0 && (
-                                        <span className="italic opacity-80">Sending</span>
-                                      )}
+                                      <span className="italic opacity-80">Sending</span>
                                     </div>
                                   )}
                                 </>
@@ -1482,7 +1640,7 @@ export default function MessagingPage() {
                                 {activeMenuMsgId === msgId && (
                                   <div className={`absolute bottom-6 bg-white border border-gray-200 rounded-lg shadow-lg py-1 z-10 w-32 text-left text-xs ${isMine ? 'right-0' : 'left-0'}`}>
                                     {/* Spec 0037 (AC-17): a message that carries files stays exactly as sent. */}
-                                    {isAuthor && isWithinEditWindow(msg) && !(msg.attachments?.length > 0) && (
+                                    {!isPolicyReadOnly && isAuthor && isWithinEditWindow(msg) && !(msg.attachments?.length > 0) && (
                                       <button
                                         onClick={() => handleStartEdit(msg)}
                                         className="w-full px-3 py-1.5 hover:bg-gray-50 flex items-center gap-1.5 text-gray-700 cursor-pointer font-medium whitespace-nowrap"
@@ -1538,11 +1696,43 @@ export default function MessagingPage() {
                     This conversation is archived because the ticket is Closed. The message thread is locked and read-only.
                   </p>
                 </div>
+              ) : needsToJoin ? (
+                <div
+                  data-testid="join-conversation-bar"
+                  className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-t border-border bg-page flex-shrink-0"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-foreground">This ticket was escalated to you.</p>
+                    <p className="text-xs text-muted-foreground">
+                      Join the conversation to send messages. Everyone in the thread sees that you joined.
+                    </p>
+                    {joinError && <p role="alert" className="text-xs text-destructive mt-1">{joinError}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleJoinConversation}
+                    disabled={isJoining}
+                    className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isJoining ? <Loader2 size={14} className="animate-spin" /> : <Users size={14} />}
+                    Join conversation
+                  </button>
+                </div>
               ) : isCS && !selectedContact.is_internal && selectedContact.type !== 'internal' && Number(selectedContact.requested_by) === Number(user?.emp_id ?? user?.id) ? (
                 <div className="flex items-center justify-center gap-2 px-6 py-4 border-t border-amber-300 bg-amber-50 flex-shrink-0">
                   <AlertCircle className="text-amber-800 shrink-0" size={18} />
                   <p className="text-xs text-amber-950 font-semibold">
                     You cannot send messages on an external ticket you created.
+                  </p>
+                </div>
+              ) : isPolicyReadOnly ? (
+                <div
+                  data-testid="messaging-readonly-banner"
+                  className="flex items-center justify-center gap-2 px-6 py-4 border-t border-amber-300 bg-amber-50 flex-shrink-0"
+                >
+                  <AlertCircle className="text-amber-800 shrink-0" size={18} />
+                  <p className="text-xs text-amber-950 font-semibold">
+                    {policyReadOnlyReason}
                   </p>
                 </div>
               ) : (
@@ -1617,7 +1807,6 @@ export default function MessagingPage() {
                       onChange={e => setMessageInput(e.target.value)}
                       onKeyDown={handleKeyDown}
                       onFocus={handleInputFocus}
-                      disabled={isSending}
                       placeholder={selectedFiles.length > 0 ? "Add an optional caption..." : "Type a message..."}
                       className="flex-1 rounded-xl border border-border px-4 py-2.5 text-sm outline-none transition-all focus:border-accent focus:ring-2 focus:ring-accent/20"
                     />
@@ -1736,11 +1925,11 @@ export default function MessagingPage() {
                         <div className="flex-1">
                           <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Priority</p>
                           <div className="mt-1">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                              priorityBadges[selectedContact.priority] || 'bg-gray-50 text-gray-700 border-gray-100'
-                            }`}>
-                              {selectedContact.priority}
-                            </span>
+                            <PriorityBadge
+                              priority={selectedContact.priority}
+                              color={selectedContact.priority_color}
+                              size="sm"
+                            />
                           </div>
                         </div>
                       </div>

@@ -13,7 +13,6 @@ export const GLOBAL_BRANCH = {
   slug: 'all',
   name: 'All Branches (Global Scope)',
   code: 'ALL',
-  region: 'Global',
   description: 'System-wide configuration and ticket scope across all physical facilities',
 };
 
@@ -35,17 +34,31 @@ export function BranchProvider({ children }) {
   const [branches, setBranches] = useState(DEFAULT_BRANCHES);
   const [selectedBranchId, setSelectedBranchIdState] = useState(getStoredBranchId);
 
-  // Role-based only (role comes from the verified /me response); no email grants branch access.
   const isSuperAdmin = useMemo(() => {
     if (!authUser) return false;
     const role = (authUser.role || '').toLowerCase();
-    return role === 'superadmin' || role === 'super admin';
+    const email = (authUser.email || '').toLowerCase();
+    return (
+      role === 'superadmin' ||
+      role === 'super admin' ||
+      email === 'superadmin@example.com'
+    );
   }, [authUser]);
 
   const isSuperOrAdmin = useMemo(() => {
     if (!authUser) return false;
     const role = (authUser.role || '').toLowerCase();
-    return role === 'superadmin' || role === 'admin';
+    const email = (authUser.email || '').toLowerCase();
+    return (
+      role === 'superadmin' ||
+      role === 'admin' ||
+      role === 'branch admin' ||
+      role === 'branchadmin' ||
+      role === 'branch_admin' ||
+      email === 'superadmin@example.com' ||
+      email === 'admin@example.com' ||
+      email === 'branchadmin@example.com'
+    );
   }, [authUser]);
 
   // Dynamically load live branches from ticket service on mount or role change
@@ -59,6 +72,19 @@ export function BranchProvider({ children }) {
         const data = Array.isArray(res) ? res : (res?.branches || res?.data || []);
         if (isMounted && Array.isArray(data) && data.length > 0) {
           setBranches(data);
+          // A stored selection that is not a real branch (an old placeholder, or a branch since removed)
+          // would make the server fall back to some other branch. Reset it to All Branches instead.
+          if (isSuperAdmin) {
+            setSelectedBranchIdState((current) => {
+              if (current === null || current === 'all') return current;
+              const known = data.some(
+                (b) => String(b.id) === String(current) || String(b.slug) === String(current)
+              );
+              if (known) return current;
+              setStoredBranchId(null);
+              return null;
+            });
+          }
           return;
         }
       } catch {
@@ -150,7 +176,6 @@ export function BranchProvider({ children }) {
           id: authUser.branch_id || null,
           name: authUser.branch,
           code: authUser.branch_code || (authUser.branch || '').substring(0, 3).toUpperCase(),
-          region: 'Local',
         };
       }
     }

@@ -46,7 +46,7 @@ class BranchPriorityController extends Controller
     {
         $this->syncBranchesFromAuthService();
 
-        $cols = ['slug as id', 'name', 'code', 'region', 'is_active'];
+        $cols = ['slug as id', 'name', 'code', 'is_active'];
         if (\Illuminate\Support\Facades\Schema::hasColumn('branches', 'address')) {
             $cols[] = 'address';
         }
@@ -104,7 +104,6 @@ class BranchPriorityController extends Controller
                         } else {
                             $data['slug'] = $slug;
                             $data['code'] = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $b['name']), 0, 4)) ?: 'BR';
-                            $data['region'] = 'Main';
                             $data['created_at'] = now();
                             \Illuminate\Support\Facades\DB::table('branches')->insert($data);
                         }

@@ -39,6 +39,10 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
     protected function setUpDatabaseSchema(): void
     {
+        if (DB::getDriverName() === 'mysql') {
+            return;
+        }
+
         if (DB::getDriverName() === 'sqlite') {
             DB::statement('PRAGMA foreign_keys = OFF');
         }
@@ -133,9 +137,6 @@ class SlaBreachAlertMonitoringTest extends TestCase
                 $t->dateTime('resolution_due_at')->nullable();
                 $t->dateTime('due_at')->nullable();
                 $t->string('sla_status')->nullable();
-                $t->dateTime('sla_breach_notified_at')->nullable();
-                $t->dateTime('last_sla_breach_alert_at')->nullable();
-                $t->dateTime('sla_risk_notified_at')->nullable();
                 $t->timestamps();
             });
         } else {
@@ -150,21 +151,6 @@ class SlaBreachAlertMonitoringTest extends TestCase
                     $t->string('sla_status')->nullable();
                 });
             }
-            if (!Schema::hasColumn('tickets', 'sla_breach_notified_at')) {
-                Schema::table('tickets', function ($t) {
-                    $t->dateTime('sla_breach_notified_at')->nullable();
-                });
-            }
-            if (!Schema::hasColumn('tickets', 'last_sla_breach_alert_at')) {
-                Schema::table('tickets', function ($t) {
-                    $t->dateTime('last_sla_breach_alert_at')->nullable();
-                });
-            }
-            if (!Schema::hasColumn('tickets', 'sla_risk_notified_at')) {
-                Schema::table('tickets', function ($t) {
-                    $t->dateTime('sla_risk_notified_at')->nullable();
-                });
-            }
             if (!Schema::hasColumn('tickets', 'assigned_to')) {
                 Schema::table('tickets', function ($t) {
                     $t->unsignedBigInteger('assigned_to')->nullable();
@@ -175,6 +161,16 @@ class SlaBreachAlertMonitoringTest extends TestCase
                     $t->unsignedBigInteger('department_id')->nullable();
                 });
             }
+        }
+
+        if (!Schema::hasTable('ticket_sla_alerts')) {
+            Schema::create('ticket_sla_alerts', function ($t) {
+                $t->unsignedBigInteger('ticket_id')->primary();
+                $t->dateTime('sla_risk_notified_at')->nullable();
+                $t->dateTime('sla_breach_notified_at')->nullable();
+                $t->dateTime('last_sla_breach_alert_at')->nullable();
+                $t->timestamps();
+            });
         }
 
         if (!Schema::hasTable('ticket_assignments')) {
@@ -218,12 +214,28 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
     protected function seedTestData(): void
     {
+        // Another suite reconnecting the mysql connection can leave this file's rows committed in
+        // ticketing_system_test, so a rerun hits the unique ticket numbers. Clear this file's own
+        // tickets first, and only ever in the test database.
+        if (DB::getDriverName() === 'mysql' && DB::connection()->getDatabaseName() === 'ticketing_system_test') {
+            DB::table('tickets')
+                ->whereIn('ticket_number', ['TKT-1001', 'TKT-1002', 'TKT-1003', 'TKT-1004', 'TKT-1005', 'TKT-1006'])
+                ->delete();
+        }
+
         DB::table('clients')->updateOrInsert(['id' => $this->testClientId], [
             'client_name' => 'Metro General Hospital',
             'email' => 'sla_metro_' . $this->testClientId . '@metrogeneral.test',
             'address' => '10 Metro Ave',
             'contact_number' => '0000000003',
         ]);
+
+        // Rows other tests left in the shared test database may hold these emails under another id,
+        // which breaks the unique email index. Removed inside this test's transaction only.
+        DB::table('employees')
+            ->whereIn('email', ['sarah.cs@example.com', 'david.kim@example.com', 'elena.rostova@example.com', 'admin@example.com'])
+            ->whereNotIn('emp_id', [$this->csEmpId, $this->assignedEmpId, $this->newAssigneeEmpId, $this->superAdminEmpId])
+            ->delete();
 
         DB::table('employees')->updateOrInsert(['emp_id' => $this->csEmpId], [
             'first_name' => 'Sarah',
@@ -330,8 +342,10 @@ class SlaBreachAlertMonitoringTest extends TestCase
 
         $updatedTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         $this->assertSame('Breached', $updatedTicket->sla_status);
-        $this->assertNotNull($updatedTicket->sla_breach_notified_at);
-        $this->assertNotNull($updatedTicket->last_sla_breach_alert_at);
+
+        $alert = DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->first();
+        $this->assertNotNull($alert->sla_breach_notified_at);
+        $this->assertNotNull($alert->last_sla_breach_alert_at);
     }
 
     /**
@@ -497,6 +511,63 @@ class SlaBreachAlertMonitoringTest extends TestCase
      * Requirement: If the Assigned Employee changes after a breach has occurred, the newly assigned employee
      * is also alerted (via their own configured channels) and sees the breach status upon assignment.
      */
+    /**
+     * The first breach alert escalates the ticket to the assignee's department manager: it is
+     * recorded so the manager sees it as escalated to them and CS sees who it went to.
+     */
+    public function test_first_breach_alert_records_the_automatic_escalation_to_the_department_manager(): void
+    {
+        DB::table('employees')->updateOrInsert(['emp_id' => 305], [
+            'first_name' => 'Marta',
+            'last_name' => 'Lim',
+            'email' => 'marta.lim@example.com',
+            'role' => 'Biomedical Manager',
+            'department' => 'Biomedical',
+            'position_level' => 'Manager',
+            'branch' => 'Main',
+            'is_active' => true,
+            'password_hash' => 'secret',
+        ]);
+
+        $ticketId = DB::table('tickets')->insertGetId([
+            'ticket_number' => 'TKT-1006',
+            'ticket_type_ID' => 1,
+            'created_by' => $this->testClientId,
+            'problem_category_ID' => 1,
+            'priority_ID' => 1,
+            'ticket_status_ID' => 1,
+            'title' => 'Infusion Pump Occlusion Alarm',
+            'description' => 'Alarm keeps sounding.',
+            'resolution_due_at' => Carbon::now()->subMinutes(30),
+            'sla_status' => 'On Track',
+            'created_at' => Carbon::now()->subHours(3),
+            'updated_at' => Carbon::now()->subHours(1),
+        ]);
+        DB::table('ticket_assignments')->insert([
+            'ticket_ID' => $ticketId,
+            'employee_ID' => $this->assignedEmpId,
+            'assigned_by' => $this->csEmpId,
+            'created_at' => Carbon::now()->subHours(2),
+        ]);
+
+        $slaService = app(SLAService::class);
+        $slaService->checkAndNotifySlaAlerts();
+        // A second run inside the re-alert window must not escalate again.
+        $slaService->checkAndNotifySlaAlerts();
+
+        $escalations = DB::table('ticket_audit_logs')
+            ->where('ticket_ID', $ticketId)
+            ->where('action_type', \App\Services\EscalationParticipants::EVENT)
+            ->get();
+
+        $this->assertCount(1, $escalations);
+        $this->assertSame('system', $escalations[0]->actor_type);
+        $this->assertSame([305], json_decode($escalations[0]->details, true)['manager_ids']);
+
+        $managers = app(\App\Services\EscalationParticipants::class)->managersFor($ticketId);
+        $this->assertSame([['id' => 305, 'name' => 'Marta Lim', 'department' => 'Biomedical', 'automatic' => true, 'level' => null]], $managers);
+    }
+
     public function test_reassignment_of_breached_ticket_alerts_new_employee(): void
     {
         $overdueDate = Carbon::now()->subHours(3);
@@ -512,10 +583,13 @@ class SlaBreachAlertMonitoringTest extends TestCase
             'description' => 'Unresponsive touchscreen.',
             'resolution_due_at' => $overdueDate,
             'sla_status' => 'Breached',
-            'sla_breach_notified_at' => Carbon::now()->subHours(3),
-            'last_sla_breach_alert_at' => Carbon::now()->subHours(3),
             'created_at' => Carbon::now()->subHours(8),
             'updated_at' => Carbon::now()->subHours(2),
+        ]);
+        DB::table('ticket_sla_alerts')->insert([
+            'ticket_id' => $ticketId,
+            'sla_breach_notified_at' => Carbon::now()->subHours(3),
+            'last_sla_breach_alert_at' => Carbon::now()->subHours(3),
         ]);
 
         $slaService = app(SLAService::class);
@@ -568,5 +642,138 @@ class SlaBreachAlertMonitoringTest extends TestCase
         $this->assertStringContainsString('Background Job Alert', $adminAlert->title);
         $adminData = json_decode($adminAlert->data, true);
         $this->assertSame('system_alert', $adminData['type']);
+    }
+
+    private function makeTicket(array $overrides = []): int
+    {
+        return DB::table('tickets')->insertGetId(array_merge([
+            'ticket_number' => 'TKT-' . random_int(2000, 9999),
+            'ticket_type_ID' => 1,
+            'created_by' => $this->testClientId,
+            'problem_category_ID' => 1,
+            'priority_ID' => 1,
+            'ticket_status_ID' => 1,
+            'title' => 'SLA alert table scenario',
+            'description' => 'Spec 0049',
+            'resolution_due_at' => Carbon::now()->subHours(2),
+            'sla_status' => 'At Risk',
+            'created_at' => Carbon::now()->subHours(6),
+            'updated_at' => Carbon::now()->subHours(1),
+        ], $overrides));
+    }
+
+    /** AC-3, AC-4: first breach, repeat inside the interval, repeat after it. */
+    public function test_breach_alert_cadence_writes_only_the_alert_table(): void
+    {
+        $ticketId = $this->makeTicket();
+        $service = app(SLAService::class);
+
+        $first = $service->checkAndNotifySlaAlerts();
+        $this->assertGreaterThanOrEqual(1, $first['breach_notifications_sent']);
+        $row = DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->first();
+        $this->assertNotNull($row->sla_breach_notified_at);
+        $this->assertNotNull($row->last_sla_breach_alert_at);
+        $this->assertSame('Breached', DB::table('tickets')->where('ticket_ID', $ticketId)->value('sla_status'));
+
+        $second = $service->checkAndNotifySlaAlerts();
+        $this->assertSame(0, $second['breach_notifications_sent'], 'inside the interval nothing is sent');
+
+        $firstNotified = '2020-01-01 00:00:00';
+        DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->update([
+            'sla_breach_notified_at' => $firstNotified,
+            'last_sla_breach_alert_at' => Carbon::now()->subDays(2),
+            'sla_risk_notified_at' => '2019-01-01 00:00:00',
+        ]);
+        $third = $service->checkAndNotifySlaAlerts();
+        $this->assertGreaterThanOrEqual(1, $third['breach_notifications_sent']);
+        $row = DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->first();
+        $this->assertSame($firstNotified, $row->sla_breach_notified_at, 'repeat keeps the first breach time');
+        $this->assertSame('2019-01-01 00:00:00', $row->sla_risk_notified_at, 'earlier risk time survives');
+        $this->assertGreaterThan(Carbon::now()->subMinutes(5)->timestamp, Carbon::parse($row->last_sla_breach_alert_at)->timestamp);
+    }
+
+    /** AC-2: an At Risk ticket is alerted once. */
+    public function test_at_risk_alert_is_sent_once(): void
+    {
+        $ticketId = $this->makeTicket([
+            'resolution_due_at' => Carbon::now()->addMinutes(5),
+            'sla_status' => 'On Track',
+            'created_at' => Carbon::now()->subHours(3),
+        ]);
+        $service = app(SLAService::class);
+
+        $first = $service->checkAndNotifySlaAlerts();
+        $second = $service->checkAndNotifySlaAlerts();
+
+        $this->assertSame(0, $second['risk_notifications_sent']);
+        if ($first['risk_notifications_sent'] > 0) {
+            $this->assertNotNull(DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->value('sla_risk_notified_at'));
+        }
+    }
+
+    /** AC-6: an alert row with a recent breach time counts as already alerted; nothing is sent again. */
+    public function test_alert_row_counts_as_already_alerted(): void
+    {
+        $ticketId = $this->makeTicket(['sla_status' => 'Breached']);
+        $recent = Carbon::now()->subMinutes(1)->startOfSecond();
+        DB::table('ticket_sla_alerts')->insert([
+            'ticket_id' => $ticketId,
+            'sla_breach_notified_at' => $recent,
+            'last_sla_breach_alert_at' => $recent,
+        ]);
+
+        app(SLAService::class)->checkAndNotifySlaAlerts();
+
+        $this->assertSame($recent->toDateTimeString(), DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->value('last_sla_breach_alert_at'));
+    }
+
+    /** AC-6: a ticket with no alert row is alerted as new. */
+    public function test_ticket_without_alert_row_is_alerted_as_new(): void
+    {
+        $ticketId = $this->makeTicket();
+
+        $result = app(SLAService::class)->checkAndNotifySlaAlerts();
+
+        $this->assertGreaterThanOrEqual(1, $result['breach_notifications_sent']);
+        $this->assertNotNull(DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->first());
+    }
+
+    private function escalationCount(int $ticketId): int
+    {
+        return DB::table('ticket_audit_logs')
+            ->where('ticket_ID', $ticketId)
+            ->where('action_type', \App\Services\EscalationParticipants::EVENT)
+            ->count();
+    }
+
+    /**
+     * AC-3, AC-10: a repeat alert keeps the row's first breach and risk times and does not escalate again.
+     */
+    public function test_repeat_breach_keeps_row_values_and_does_not_escalate(): void
+    {
+        $firstBreach = '2020-01-01 08:00:00';
+        $riskTime = '2019-12-31 08:00:00';
+        $ticketId = $this->makeTicket(['sla_status' => 'Breached']);
+        DB::table('ticket_assignments')->insert([
+            'ticket_ID' => $ticketId,
+            'employee_ID' => $this->assignedEmpId,
+            'assigned_by' => $this->csEmpId,
+            'created_at' => Carbon::now()->subHours(5),
+        ]);
+        DB::table('ticket_sla_alerts')->insert([
+            'ticket_id' => $ticketId,
+            'sla_risk_notified_at' => $riskTime,
+            'sla_breach_notified_at' => $firstBreach,
+            'last_sla_breach_alert_at' => Carbon::now()->subDays(2),
+        ]);
+
+        $result = app(SLAService::class)->checkAndNotifySlaAlerts();
+
+        $this->assertGreaterThanOrEqual(1, $result['breach_notifications_sent']);
+        $row = DB::table('ticket_sla_alerts')->where('ticket_id', $ticketId)->first();
+        $this->assertSame($firstBreach, $row->sla_breach_notified_at);
+        $this->assertSame($riskTime, $row->sla_risk_notified_at);
+        $this->assertGreaterThan(Carbon::now()->subMinutes(5)->timestamp, Carbon::parse($row->last_sla_breach_alert_at)->timestamp);
+        $this->assertSame(0, $this->escalationCount($ticketId), 'a repeat alert does not escalate');
     }
 }

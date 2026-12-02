@@ -1,9 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import AdminDashboard from './AdminDashboard';
 import * as ticketService from '@/services/ticketService';
+import * as configurationService from '@/services/configurationService';
 import * as authContextModule from '@/context/AuthContext';
+import * as exportUtils from '@/utils/reportExportUtils';
 import { BranchProvider, GLOBAL_BRANCH } from '@/context/BranchContext';
 
 vi.mock('@/services/ticketService', () => ({
@@ -14,6 +17,8 @@ vi.mock('@/services/ticketService', () => ({
   triggerEtlSync: vi.fn(),
   getBranches: vi.fn(),
   getPublicBranches: vi.fn(),
+  getAdminEscalations: vi.fn(() => Promise.resolve({ open_count: 0, tickets: [] })),
+  ADMIN_ESCALATIONS_CHANGED: 'admin-escalations:changed',
 }));
 
 vi.mock('@/components/ui/dropdown-menu', () => ({
@@ -117,7 +122,7 @@ const mockBranches = [
   { id: 2, name: 'Davao Branch', code: 'DVO', slug: 'davao' },
 ];
 
-describe('AdminDashboard (Live Data, Scoping, and ETL Sync)', () => {
+describe('AdminDashboard (Live Data and Scoping)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ticketService.getBranches.mockResolvedValue({ data: mockBranches });
@@ -202,17 +207,9 @@ describe('AdminDashboard (Live Data, Scoping, and ETL Sync)', () => {
     );
   });
 
-  it('triggers synchronous ETL sync and reports processed records (AC-7, AC-8)', async () => {
+  it('does not render the ETL Pipeline control on the admin dashboard', async () => {
     vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
       user: { id: 1, role: 'superadmin', email: 'superadmin@example.com' },
-    });
-
-    ticketService.triggerEtlSync.mockResolvedValue({
-      status: 'success',
-      message: 'ETL synchronization completed successfully.',
-      records_processed: 38,
-      duration_ms: 215,
-      timestamp: new Date().toISOString(),
     });
 
     render(
@@ -221,29 +218,8 @@ describe('AdminDashboard (Live Data, Scoping, and ETL Sync)', () => {
       </BranchProvider>
     );
 
-    await waitFor(() => {
-      expect(screen.getByText('ETL Pipeline')).toBeDefined();
-    });
-
-    // Click ETL Pipeline button to open menu
-    const etlBtn = screen.getByText('ETL Pipeline');
-    fireEvent.click(etlBtn);
-
-    // Click Run Incremental ETL
-    await waitFor(() => {
-      expect(screen.getByText('Run Incremental ETL')).toBeDefined();
-    });
-
-    const runIncBtn = screen.getByText('Run Incremental ETL');
-    fireEvent.click(runIncBtn);
-
-    await waitFor(() => {
-      expect(ticketService.triggerEtlSync).toHaveBeenCalledWith({
-        full_sync: false,
-        branch_id: expect.any(String),
-      });
-      expect(screen.getByText(/Processed 38 records/)).toBeDefined();
-    });
+    await waitFor(() => expect(ticketService.getAdminDashboard).toHaveBeenCalled());
+    expect(screen.queryByText(/ETL Pipeline/)).not.toBeInTheDocument();
   });
 
   it('renders workload and employee performance charts when backend returns object shape with labels and data arrays', async () => {
@@ -516,5 +492,168 @@ describe('AdminDashboard (Live Data, Scoping, and ETL Sync)', () => {
     // KPI cards render without info tooltip icons or hover title tooltips
     expect(screen.queryByRole('img')).toBeNull();
     expect(screen.getByText('42')).not.toHaveAttribute('title');
+  });
+
+  it('exports the Branch Admin executive PDF with active tab, branch scope, and live employee rows', async () => {
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 1, name: 'Branch Lead', role: 'admin', email: 'admin@example.com', branch_id: 1, branch: 'Cebu Branch' },
+    });
+    const exportSpy = vi.spyOn(exportUtils, 'exportAdminDashboardPdf').mockResolvedValue();
+
+    const empApiRows = [
+      { employee_id: 10, name: 'Maria Dela Cruz', department: 'Service', tickets_assigned: 12, has_data: true, resolution_rate: 95, average_resolution_hours: 2.1, sla_compliance_rate: 96, reassignment_rate: 4, csat_score: 4.9 },
+    ];
+    ticketService.getAdminEmployeePerformance.mockResolvedValue({ employees: empApiRows });
+
+    render(
+      <BranchProvider>
+        <AdminDashboard />
+      </BranchProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('42')).toBeDefined());
+
+    fireEvent.click(screen.getByText('Export as PDF'));
+    await waitFor(() => {
+      expect(exportSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          activeTab: 'overview',
+          branchName: 'Cebu Branch',
+          dashboardData: mockLiveDashboard,
+          user: expect.objectContaining({ name: 'Branch Lead' }),
+        })
+      );
+    });
+
+    // Switch to Employees tab and verify live employee rows are forwarded to PDF export
+    fireEvent.click(screen.getByRole('button', { name: 'Employees' }));
+    await waitFor(() => expect(screen.getByText('Maria Dela Cruz')).toBeDefined());
+
+    fireEvent.click(screen.getByText('Export as PDF'));
+    await waitFor(() => {
+      expect(exportSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          activeTab: 'employees',
+          employeeRows: empApiRows,
+        })
+      );
+    });
+  });
+
+  it('keeps read-only metric tabs inside AdminDashboard and syncs the tab query param', async () => {
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 1, role: 'admin', email: 'admin@example.com', branch_id: 1, branch: 'Cebu Branch' },
+    });
+
+    function LocationReadout() {
+      const loc = useLocation();
+      return <div data-testid="admin-location">{`${loc.pathname}${loc.search}`}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+          <LocationReadout />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(ticketService.getAdminDashboard).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Departments' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-location')).toHaveTextContent('/admin/dashboard?tab=departments');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Employees' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-location')).toHaveTextContent('/admin/dashboard?tab=employees');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-location')).toHaveTextContent(/^\/admin\/dashboard$/);
+    });
+  });
+
+  it('hides open escalations banner when count is 0 and shows a navigable banner when count > 0 for Branch Admin', async () => {
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 1, role: 'admin', email: 'admin@example.com', branch_id: 1, branch: 'Cebu Branch' },
+    });
+
+    ticketService.getAdminEscalations.mockResolvedValueOnce({ open_count: 0, tickets: [] });
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(ticketService.getAdminEscalations).toHaveBeenCalledWith('open'));
+    expect(screen.queryByText(/waiting on you/i)).toBeNull();
+    unmount();
+
+    ticketService.getAdminEscalations.mockResolvedValueOnce({ open_count: 3, tickets: [] });
+
+    function LocationReadout() {
+      const loc = useLocation();
+      return <div data-testid="admin-location">{loc.pathname}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+          <LocationReadout />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('3 open escalations waiting on you')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /View Escalations/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-location')).toHaveTextContent('/admin/escalations');
+    });
+  });
+
+  it('never shows the open escalations banner for SuperAdmin', async () => {
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 99, role: 'superadmin', email: 'superadmin@example.com' },
+    });
+    ticketService.getAdminEscalations.mockResolvedValueOnce({ open_count: 5, tickets: [] });
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <BranchProvider>
+          <AdminDashboard />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(ticketService.getAdminDashboard).toHaveBeenCalled());
+    expect(screen.queryByText(/waiting on you/i)).toBeNull();
+  });
+
+  it('hides Predictive Analytics tab and shows disabled message when predictive analytics is turned off', async () => {
+    localStorage.clear();
+    vi.spyOn(configurationService, 'getPredictiveAnalyticsConfig').mockResolvedValueOnce({ enabled: false });
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 1, role: 'admin', email: 'admin@example.com', branch_id: 1, branch: 'Cebu Branch' },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard?tab=predictive']}>
+        <BranchProvider>
+          <AdminDashboard />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Predictive Analytics is disabled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Predictive Analytics' })).toBeNull();
+    expect(ticketService.getAdminPredictiveInsights).not.toHaveBeenCalled();
   });
 });

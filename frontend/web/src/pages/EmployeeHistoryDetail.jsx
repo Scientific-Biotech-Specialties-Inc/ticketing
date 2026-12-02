@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -13,15 +14,21 @@ import {
   AlertCircle,
   ShieldAlert,
   MessageSquare,
+  Pencil,
+  ReceiptText,
 } from 'lucide-react';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import AuthenticatedImage from '@/components/AuthenticatedImage';
+import SermsReimbursementModal from '@/components/employee/SermsReimbursementModal';
+import useTicketReimbursement from '@/hooks/useTicketReimbursement';
+import { isUserAssignedToTicket, isUserRequestorOfTicket } from '@/components/ticket-modal/ticketModalUtils';
 import ReassignmentDisapprovalBanner from '@/components/employee/ReassignmentDisapprovalBanner';
 import { getTicketDetails, reopenTicket } from '@/services/ticketService';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
+import { PriorityBadge } from '@/components/ui/priority-badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -35,41 +42,56 @@ import TicketActivityTimeline from '@/components/TicketActivityTimeline';
 
 export default function EmployeeHistoryDetail() {
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { state, pathname, search } = useLocation();
+  // Opened from a "submit your feedback" notification or banner.
+  const focusFeedback = new URLSearchParams(search || '').get('feedback') === '1';
   const { ticketId } = useParams();
   const { user } = useAuth();
 
-  const isCustomer = user?.role === 'customer' || (
-    !window.location.pathname.startsWith('/employee') &&
-    !window.location.pathname.startsWith('/cs') &&
-    !window.location.pathname.startsWith('/it-manager') &&
-    !window.location.pathname.startsWith('/service-manager') &&
-    !window.location.pathname.startsWith('/cs-manager')
-  );
-
+  const isStaffRoute =
+    pathname.startsWith('/employee') ||
+    pathname.startsWith('/cs') ||
+    pathname.startsWith('/it-manager') ||
+    pathname.startsWith('/service-manager') ||
+    pathname.startsWith('/cs-manager') ||
+    pathname.startsWith('/admin') ||
+    pathname.startsWith('/superadmin');
+  const isCustomer = user?.role === 'customer' || (!user?.emp_id && !isStaffRoute);
   const [ticket, setTicket] = useState(state?.ticket || null);
   const [loading, setLoading] = useState(!state?.ticket);
   const [error, setError] = useState(null);
+  const isRequestor = Boolean(ticket && (isCustomer || isUserRequestorOfTicket(ticket, user)));
+  const canGiveFeedback = Boolean(ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor);
+  useEffect(() => {
+    if (!focusFeedback || !canGiveFeedback) return;
+    document.getElementById('ticket-feedback-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [focusFeedback, canGiveFeedback]);
+  const isAssignedEmployee = Boolean(ticket && !isCustomer && isUserAssignedToTicket(ticket, user));
   const backPath = state?.backPath ?? (
-    window.location.pathname.startsWith('/it-manager') ? '/it-manager/history' :
-    window.location.pathname.startsWith('/service-manager') ? '/service-manager/history' :
-    window.location.pathname.startsWith('/cs-manager') ? '/cs-manager/history' :
-    window.location.pathname.startsWith('/cs') ? '/cs/history' :
-    window.location.pathname.startsWith('/employee') ? '/employee/progress' :
+    pathname.startsWith('/it-manager') ? '/it-manager/history' :
+    pathname.startsWith('/service-manager') ? '/service-manager/history' :
+    pathname.startsWith('/cs-manager') ? '/cs-manager/history' :
+    pathname.startsWith('/cs') ? '/cs/history' :
+    pathname.startsWith('/employee') ? '/employee/progress' :
     '/history'
   );
   const messagesPath = (
-    window.location.pathname.startsWith('/it-manager') ? '/it-manager/messages' :
-    window.location.pathname.startsWith('/service-manager') ? '/service-manager/messages' :
-    window.location.pathname.startsWith('/cs-manager') ? '/cs-manager/messages' :
-    window.location.pathname.startsWith('/cs') ? '/cs/messages' :
-    window.location.pathname.startsWith('/employee') ? '/employee/messages' :
+    pathname.startsWith('/it-manager') ? '/it-manager/messages' :
+    pathname.startsWith('/service-manager') ? '/service-manager/messages' :
+    pathname.startsWith('/cs-manager') ? '/cs-manager/messages' :
+    pathname.startsWith('/cs') ? '/cs/messages' :
+    pathname.startsWith('/employee') ? '/employee/messages' :
     '/messages'
   );
   const [previewFile, setPreviewFile] = useState(null);
-  const [timelineSortOrder, setTimelineSortOrder] = useState('asc'); // 'asc' or 'desc'
+  const [timelineSortOrder, setTimelineSortOrder] = useState('desc'); // newest first by default
   const [now, setNow] = useState(Date.now());
   const [showConversationModal, setShowConversationModal] = useState(false);
+  const [showSermsModal, setShowSermsModal] = useState(false);
+  const { claim: existingReimbursement, refresh: refreshReimbursement } = useTicketReimbursement(
+    ticket?.ticket_ID || ticket?.id,
+    { enabled: Boolean(ticket) && isAssignedEmployee }
+  );
 
   // Reopen State
   const [showReopenModal, setShowReopenModal] = useState(false);
@@ -80,15 +102,6 @@ export default function EmployeeHistoryDetail() {
 
   // Feedback State
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
-  // Spec 0043 (AC-19): My Tickets' "Give Feedback" lands here with the modal already open.
-  const openFeedbackOnArrival = Boolean(state?.openFeedback);
-  useEffect(() => {
-    if (openFeedbackOnArrival && ticket && ticket.status === 'Closed') {
-      setShowFeedbackModal(true);
-    }
-    // Only on arrival with the ticket loaded.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openFeedbackOnArrival, ticket?.status]);
   const [editingFeedback, setEditingFeedback] = useState(null);
 
   const [windowConfig, setWindowConfig] = useState(() => {
@@ -132,6 +145,54 @@ export default function EmployeeHistoryDetail() {
     }
     return null;
   }, [ticketId, state?.ticket]);
+
+  const isAssignedToMe = useMemo(() => {
+    if (!user || !ticket) return false;
+    const myId = Number(user.id || user.emp_id || user.employee_id);
+    const myEmail = String(user.email || '').toLowerCase().trim();
+    const myName = String(user.name || `${user.first_name || ''} ${user.last_name || ''}`).toLowerCase().trim();
+
+    const assignedTo = ticket.assigned_to;
+    if (assignedTo && (Number(assignedTo) === myId || String(assignedTo).toLowerCase().trim() === myName)) {
+      return true;
+    }
+    if (ticket.employee_id && Number(ticket.employee_id) === myId) {
+      return true;
+    }
+    if (Array.isArray(ticket.assigned)) {
+      if (ticket.assigned.some((a) => {
+        if (typeof a === 'object' && a !== null) {
+          return (a.id && Number(a.id) === myId) ||
+                 (a.emp_id && Number(a.emp_id) === myId) ||
+                 (a.email && String(a.email).toLowerCase().trim() === myEmail) ||
+                 (a.name && String(a.name).toLowerCase().trim() === myName);
+        }
+        return Number(a) === myId;
+      })) return true;
+    }
+    if (Array.isArray(ticket.assigned_employees)) {
+      if (ticket.assigned_employees.some((a) => {
+        if (typeof a === 'object' && a !== null) {
+          return (a.id && Number(a.id) === myId) ||
+                 (a.emp_id && Number(a.emp_id) === myId) ||
+                 (a.email && String(a.email).toLowerCase().trim() === myEmail) ||
+                 (a.name && String(a.name).toLowerCase().trim() === myName);
+        }
+        return Number(a) === myId;
+      })) return true;
+    }
+    const assignedName = String(
+      ticket.assigned_employee?.name ||
+      ticket.assigned_employee ||
+      ticket.assigned_to_name ||
+      ticket.assignedTo ||
+      ''
+    ).toLowerCase().trim();
+    if (assignedName && myName && (assignedName === myName || assignedName.includes(myName))) {
+      return true;
+    }
+    return false;
+  }, [user, ticket]);
 
   const canReopen = useMemo(() => {
     if (!isCustomer || !ticket) return false;
@@ -177,6 +238,7 @@ export default function EmployeeHistoryDetail() {
       state: {
         selectedTicketId: numericId,
         openDirectChat: true,
+        autoSelectTicketId: numericId,
       },
     });
   };
@@ -453,7 +515,7 @@ export default function EmployeeHistoryDetail() {
     ticket.resolved_at || ticket.closed_at ? formatDisplayDate(ticket.resolved_at || ticket.closed_at) : null;
 
   return (
-    <div className="space-y-6 w-full min-w-0 max-w-full">
+    <div className="space-y-6 w-full max-w-5xl mx-auto pb-10">
       {/* Back button */}
       <div>
         <Button
@@ -486,21 +548,9 @@ export default function EmployeeHistoryDetail() {
                 Closed automatically
               </Badge>
             ) : (
-              <Badge variant={getStatusBadgeVariant(ticket.status)}>
-                {ticket.status}
-              </Badge>
+              <TicketStatusBadge ticket={ticket} />
             )}
-            <Badge
-              variant={
-                ticket.priority?.toLowerCase() === 'critical'
-                  ? 'destructive'
-                  : ticket.priority?.toLowerCase() === 'high'
-                  ? 'warning'
-                  : 'secondary'
-              }
-            >
-              {ticket.priority}
-            </Badge>
+            <PriorityBadge priority={ticket.priority} color={ticket.priority_color} />
             {!isCustomer && (ticket.title?.startsWith('[Internal]') || ticket.is_internal || ticket.ticket_type === 'Internal' || ticket.type === 'Internal') && (
               <Badge variant="secondary">
                 Internal
@@ -518,6 +568,18 @@ export default function EmployeeHistoryDetail() {
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {isAssignedToMe && ticket.status !== 'Closed' && ticket.status !== 'Discarded' && (
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={() => navigate('/employee/ticket-update', { state: { ticketId: numericId, ticket } })}
+                className="text-xs font-semibold gap-1.5 bg-[#252578] hover:bg-[#1a1a5c] text-white shrink-0 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Update Ticket</span>
+              </Button>
+            )}
             {canReopen && (
               <Button
                 type="button"
@@ -539,7 +601,7 @@ export default function EmployeeHistoryDetail() {
                 className="text-xs font-semibold gap-1.5 shrink-0 border-border hover:bg-muted/50 cursor-pointer"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-primary" />
-                <span>{isCustomer ? 'Message Support' : 'Open Conversation'}</span>
+                <span>View conversation</span>
               </Button>
             )}
           </div>
@@ -629,7 +691,7 @@ export default function EmployeeHistoryDetail() {
           </div>
         )}
 
-        <h1 className="text-2xl font-bold text-foreground mb-1">{ticket.title}</h1>
+        <h1 className="text-xl sm:text-2xl font-bold text-foreground mb-1 break-words line-clamp-2" title={ticket.title}>{ticket.title}</h1>
         <p className="text-sm text-muted-foreground mb-4">
           {machineDisplay !== '—' && `${machineDisplay} · `}
           <span className="font-medium text-foreground">{equipmentTypeDisplay}</span>
@@ -699,7 +761,9 @@ export default function EmployeeHistoryDetail() {
         {ticket.description && (
           <div className="mt-4 bg-muted/30 rounded-lg p-4 border border-border/50">
             <p className="text-[11px] uppercase font-bold text-muted-foreground mb-1">Description</p>
-            <p className="text-sm text-foreground leading-relaxed break-words whitespace-pre-wrap">{ticket.description}</p>
+            <div className="max-h-60 overflow-y-auto pr-1 text-sm text-foreground leading-relaxed break-words whitespace-pre-wrap">
+              {ticket.description}
+            </div>
           </div>
         )}
       </div>
@@ -838,6 +902,56 @@ export default function EmployeeHistoryDetail() {
               );
             })}
           </div>
+
+          {/* SERMS Reimbursement Integration Card (only for the employee assigned to resolve the ticket) */}
+          {isAssignedEmployee && (
+            <div className="mt-4 pt-4 border-t border-emerald-500/20">
+              {(() => {
+                const existingClaim = existingReimbursement;
+                return (
+                  <div className="bg-gradient-to-r from-blue-50/70 to-indigo-50/70 border border-blue-200/80 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-[#252578] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                        <ReceiptText className="w-5 h-5 text-white" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-[#252578] uppercase tracking-wider">
+                            SERMS Expense Reimbursement
+                          </span>
+                          {existingClaim ? (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                              Claim #{existingClaim.claimNumber} · ₱{Number(existingClaim.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })} ({existingClaim.status})
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                              Eligible for Claim
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">
+                          {existingClaim
+                            ? `Claim filed on ${new Date(existingClaim.submittedAt).toLocaleDateString()} for ${existingClaim.category}. Click to review details.`
+                            : 'Incurred out-of-pocket expenses (transportation, emergency parts, meals)? Request reimbursement via SERMS.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      onClick={() => setShowSermsModal(true)}
+                      className="bg-[#252578] hover:bg-[#1e1e62] text-white shrink-0 gap-1.5 self-start sm:self-center font-bold text-xs h-9 px-3.5"
+                    >
+                      <ReceiptText className="w-4 h-4" />
+                      {existingClaim ? 'View Reimbursement' : 'Request Reimbursement'}
+                    </Button>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </div>
       )}
 
@@ -887,12 +1001,10 @@ export default function EmployeeHistoryDetail() {
             </div>
             <div>
               <h3 className="text-sm font-bold text-foreground">
-                {isCustomer ? 'Support Conversation' : 'Internal Ticket Discussion'}
+                {isCustomer ? 'Support Conversation' : 'Ticket Conversation'}
               </h3>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {isCustomer
-                  ? 'Direct communications and updates with our customer support team.'
-                  : 'Collaboration messages and team communication recorded for this ticket.'}
+                Direct messages and communication thread recorded for this ticket.
               </p>
             </div>
           </div>
@@ -904,7 +1016,7 @@ export default function EmployeeHistoryDetail() {
             className="text-xs font-semibold gap-2 bg-[#252578] hover:bg-[#1d1d60] text-white shrink-0 cursor-pointer h-9 px-4"
           >
             <MessageSquare className="w-4 h-4" />
-            <span>{isCustomer ? 'Chat with Support' : 'Open Conversation'}</span>
+            <span>View conversation</span>
           </Button>
         </div>
       )}
@@ -933,12 +1045,18 @@ export default function EmployeeHistoryDetail() {
         </Dialog>
       )}
 
-      {/* Customer Satisfaction Feedback */}
-      {ticket && (
+      {/* Customer Satisfaction Feedback: the requestor can leave or edit it; staff (CS, the
+          assigned employees, team leads and admins) see it read only. */}
+      {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && !isRequestor && (
         <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
+          <TicketFeedbackSection ticket={ticket} readOnly={true} />
+        </div>
+      )}
+      {ticket && (ticket.status === 'Resolved' || ticket.status === 'Closed') && isRequestor && (
+        <div id="ticket-feedback-section" className="rounded-xl border border-border bg-card p-6 shadow-xs">
           <TicketFeedbackSection
             ticket={ticket}
-            readOnly={!isCustomer}
+            readOnly={false}
             onLeaveFeedback={() => {
               setEditingFeedback(null);
               setShowFeedbackModal(true);
@@ -956,6 +1074,9 @@ export default function EmployeeHistoryDetail() {
         ticket={ticket}
         ticketId={numericId}
         pageSize={8}
+        collapsible={true}
+        defaultCollapsed={false}
+        showFilter={!isCustomer}
       />
 
       {/* Reopen Modal for Customer */}
@@ -1042,6 +1163,18 @@ export default function EmployeeHistoryDetail() {
         <FilePreviewModal
           file={previewFile}
           onClose={() => setPreviewFile(null)}
+        />
+      )}
+
+      {isAssignedEmployee && showSermsModal && (
+        <SermsReimbursementModal
+          ticket={ticket}
+          open={showSermsModal}
+          onClose={() => {
+            setShowSermsModal(false);
+            refreshReimbursement();
+          }}
+          onReimbursementSubmitted={() => refreshReimbursement()}
         />
       )}
     </div>

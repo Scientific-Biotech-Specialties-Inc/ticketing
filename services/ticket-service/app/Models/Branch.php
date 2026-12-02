@@ -15,7 +15,6 @@ class Branch extends Model
         'slug',
         'name',
         'code',
-        'region',
         'address',
         'is_active',
     ];

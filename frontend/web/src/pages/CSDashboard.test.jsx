@@ -6,13 +6,17 @@ import CSDashboard from './CSDashboard';
 import * as ticketService from '@/services/ticketService';
 import { useAuth } from '@/context/AuthContext';
 
-vi.mock('@/services/ticketService', () => ({
-  getCSDashboardSummary: vi.fn(),
-  getTicketDetails: vi.fn(),
-  getAssignableEmployees: vi.fn(),
-  getDepartments: vi.fn(),
-  acceptTicket: vi.fn(),
-}));
+vi.mock('@/services/ticketService', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getCSDashboardSummary: vi.fn(),
+    getTicketDetails: vi.fn(),
+    getAssignableEmployees: vi.fn(),
+    getDepartments: vi.fn(),
+    acceptTicket: vi.fn(),
+  };
+});
 
 vi.mock('@/context/AuthContext', () => ({
   useAuth: vi.fn(),
@@ -155,6 +159,6 @@ describe('CSDashboard operational workspace (AC-12, AC-20)', () => {
     // Row action buttons were removed (0a2dbd0); the whole row opens the ticket now.
     fireEvent.click(screen.getAllByText(/Radiology Workstation Setup/)[0]);
 
-    await waitFor(() => expect(ticketService.getTicketDetails).toHaveBeenCalledWith(301));
+    await waitFor(() => expect(ticketService.getTicketDetails).toHaveBeenCalledWith(301, { forceRefresh: true }));
   });
 });

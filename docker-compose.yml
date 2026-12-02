@@ -62,6 +62,7 @@ services:
     container_name: customer-service
     volumes:
       - ./services/customer-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
       - customer-service-vendor:/var/www/vendor
     ports:
@@ -98,8 +99,11 @@ services:
       MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
       CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-${INTERNAL_TOKEN}}
+    # --no-reload and variables_order=EGPCS pass the container env (INTERNAL_SERVICE_SECRET) through to
+    # the request workers; without them artisan serve only sees .env and customers/provision answers 503.
     command: >
-      sh -lc "if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi && if [ ! -f vendor/autoload.php ]; then composer install --no-interaction --prefer-dist --optimize-autoloader; fi && if grep -q '^APP_KEY=$' .env; then php artisan key:generate --force; fi && php -d upload_max_filesize=20M -d post_max_size=25M artisan serve --host=0.0.0.0 --port=8000"
+      sh -lc "if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi && if [ ! -f vendor/autoload.php ]; then composer install --no-interaction --prefer-dist --optimize-autoloader; fi && if grep -q '^APP_KEY=$' .env; then php artisan key:generate --force; fi && php -d variables_order=EGPCS -d upload_max_filesize=20M -d post_max_size=25M artisan serve --no-reload --host=0.0.0.0 --port=8000"
     depends_on:
       db:
         condition: service_healthy
@@ -173,6 +177,7 @@ services:
     volumes:
       - ./services/ticket-service:/var/www
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - ./packages/ticketing-reporting:/var/www/packages/ticketing-reporting
       - ticket-service-vendor:/var/www/vendor
     networks:
       - default
@@ -191,6 +196,12 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      # Spec 3.1: cms:sync runs here and provisions customers through customer-service.
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-${INTERNAL_TOKEN}}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
+      CMS_TS_BASE_URL: ${CMS_TS_BASE_URL:-}
+      CMS_TS_INTEGRATION_KEY: ${CMS_TS_INTEGRATION_KEY:-}
+      CMS_TS_SEND_WELCOME_EMAIL: ${CMS_TS_SEND_WELCOME_EMAIL:-false}
       REVERB_APP_ID: local
       REVERB_APP_KEY: local
       REVERB_APP_SECRET: local
@@ -213,7 +224,9 @@ services:
     container_name: ticket-service
     volumes:
       - ./services/ticket-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - ./packages/ticketing-reporting:/var/www/packages/ticketing-reporting
       - ticket-service-vendor:/var/www/vendor
     ports:
       - "8002:8000"
@@ -234,6 +247,13 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      # CRMS machine sync: guards /internal/crms/* and calls customer-service provisioning.
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-${INTERNAL_TOKEN}}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
+      # Spec 3.1: CMS equipment sync (read only GET). Values come from the root .env only.
+      CMS_TS_BASE_URL: ${CMS_TS_BASE_URL:-}
+      CMS_TS_INTEGRATION_KEY: ${CMS_TS_INTEGRATION_KEY:-}
+      CMS_TS_SEND_WELCOME_EMAIL: ${CMS_TS_SEND_WELCOME_EMAIL:-false}
       REVERB_APP_ID: local
       REVERB_APP_KEY: local
       REVERB_APP_SECRET: local
@@ -269,6 +289,7 @@ services:
     volumes:
       - ./services/ticket-service:/var/www
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - ./packages/ticketing-reporting:/var/www/packages/ticketing-reporting
       - ticket-service-vendor:/var/www/vendor
     environment:
       DB_CONNECTION: mysql
@@ -304,6 +325,7 @@ services:
     container_name: employee-service
     volumes:
       - ./services/employee-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
       - employee-service-vendor:/var/www/vendor
     ports:
@@ -350,17 +372,75 @@ services:
       reverb:
         condition: service_started
 
+  # Runs employee-service's scheduled jobs (the leave handover safety net and internal ticket
+  # auto close). Without this container the jobs listed by `php artisan schedule:list` never execute.
+  employee-scheduler:
+    # Shares the image already built for employee-service, so no second build is needed.
+    image: ${COMPOSE_PROJECT_NAME:-enterprise-ticketing-system}-employee-service
+    build:
+      context: ./services/employee-service
+    container_name: employee-scheduler
+    volumes:
+      - ./services/employee-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - employee-service-vendor:/var/www/vendor
+    networks:
+      - default
+      - shared-capstone-network
+    environment:
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      BROADCAST_DRIVER: reverb
+      QUEUE_CONNECTION: redis
+      SESSION_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REVERB_APP_ID: local
+      REVERB_APP_KEY: local
+      REVERB_APP_SECRET: local
+      REVERB_HOST: reverb
+      REVERB_PORT: 6001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
+    command: >
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan schedule:work"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      employee-service:
+        condition: service_started
+
   notification-service:
     build:
       context: ./services/notification-service
     container_name: notification-service
     volumes:
       - ./services/notification-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       # Keep vendor/ off the Windows bind mount (as every other service does). Without it,
       # each request read hundreds of library files over the host share: 15 to 28 seconds per request.
       - notification-service-vendor:/var/www/vendor
     ports:
       - "8003:8000"
+    networks:
+      - default
+      - shared-capstone-network
     environment:
       PHP_CLI_SERVER_WORKERS: 4
       DB_CONNECTION: mysql
@@ -369,12 +449,56 @@ services:
       DB_DATABASE: ${MYSQL_DATABASE}
       DB_USERNAME: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # Owns the notifications table and serves the bell API (staff SSO + customer Passport tokens).
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AUTH_REDIS_HOST: auth-redis
+      AUTH_SERVICE_URL: http://auth-service:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
     # The image ships vendor/ without dev packages, but the bind mounted bootstrap cache expects them,
     # so install them once into the volume. opcache for the CLI server keeps compiled files between requests.
-    command: sh -lc "if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi && if [ ! -d vendor/nunomaduro/collision ]; then composer install --no-interaction --prefer-dist --optimize-autoloader; fi && if grep -q '^APP_KEY=$$' .env; then php artisan key:generate --force; fi && echo opcache.enable_cli=1 > /usr/local/etc/php/conf.d/zz-opcache-cli.ini && php artisan serve --host=0.0.0.0 --port=8000"
+    # migrate applies this service's notifications migrations (it owns that table's schema).
+    command: sh -lc "if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi && if [ ! -d vendor/nunomaduro/collision ]; then composer install --no-interaction --prefer-dist --optimize-autoloader; fi && if grep -q '^APP_KEY=$$' .env; then php artisan key:generate --force; fi && (php artisan migrate --force || true) && echo opcache.enable_cli=1 > /usr/local/etc/php/conf.d/zz-opcache-cli.ini && php -d variables_order=EGPCS artisan serve --no-reload --host=0.0.0.0 --port=8000"
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_started
+
+  # Runs the Laravel scheduler for notification-service (notifications:purge, daily 03:00).
+  notification-scheduler:
+    # Shares the image already built for notification-service, so no second build is needed.
+    image: ${COMPOSE_PROJECT_NAME:-enterprise-ticketing-system}-notification-service
+    build:
+      context: ./services/notification-service
+    container_name: notification-scheduler
+    volumes:
+      - ./services/notification-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - notification-service-vendor:/var/www/vendor
+    networks:
+      - default
+    environment:
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    command: >
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan schedule:work"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      notification-service:
+        condition: service_started
 
   analytics-service:
     build:
@@ -383,8 +507,10 @@ services:
     restart: always
     volumes:
       - ./services/analytics-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       # Shared token verification package used by AuthenticateSubsystem (spec 0034).
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - ./packages/ticketing-reporting:/var/www/packages/ticketing-reporting
       # Keep vendor/ off the Windows bind mount. Without this every request booted Laravel over the host
       # filesystem (about 24 s), so /api/csat-stats never answered within any timeout (spec 0031 AC-16).
       - analytics-service-vendor:/var/www/vendor
@@ -410,9 +536,53 @@ services:
       DB_DATABASE: ${MYSQL_DATABASE}
       DB_USERNAME: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      # Same technical department override as ticket-service (spec 0050). Empty means the departments table.
+      TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
     depends_on:
       db:
         condition: service_healthy
+
+  analytics-scheduler:
+    # Spec 0050 AC-2: runs analytics-service's scheduler (the nightly tickets:calculate-forecasts at 02:00).
+    # Shares the image built for analytics-service, its volumes, env and .env (APP_KEY). No port.
+    # Deploy order: redeploy ticket-service and ticket-scheduler first (their forecast schedule entry is
+    # removed), then start this container, so the job never runs in both places.
+    image: ${COMPOSE_PROJECT_NAME:-enterprise-ticketing-system}-analytics-service
+    build:
+      context: ./services/analytics-service
+    container_name: analytics-scheduler
+    volumes:
+      - ./services/analytics-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - ./packages/ticketing-reporting:/var/www/packages/ticketing-reporting
+      - analytics-service-vendor:/var/www/vendor
+    networks:
+      - default
+      - shared-capstone-network
+    environment:
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
+    # analytics-service installs vendor/ into the shared volume and writes .env on first start; wait for both.
+    command: >
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan schedule:work"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      analytics-service:
+        condition: service_started
 
   configuration-service:
     build:
@@ -421,6 +591,7 @@ services:
     restart: always
     volumes:
       - ./services/configuration-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - configuration-service-vendor:/var/www/vendor
       # Shared token verification package used by AuthenticateSubsystem (spec 0034).
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
@@ -456,6 +627,7 @@ services:
     container_name: ai-service
     volumes:
       - ./services/AI-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - ai-service-vendor:/var/www/vendor
       # Shared token verification package used by AuthenticateSubsystem (spec 0034).
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
@@ -512,6 +684,7 @@ services:
     container_name: attachment-service
     volumes:
       - ./services/attachment-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - attachment-service-vendor:/var/www/vendor
     ports:
       - "8006:8000"
@@ -567,9 +740,13 @@ services:
       - default
       - shared-capstone-network
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 10s
-      timeout: 5s
+      test: ["CMD", "mongosh", "--quiet", "--norc", "--eval", "db.adminCommand('ping')"]
+      # mongosh is a Node.js app; each run pegs a CPU core for ~1s. Probe quickly while
+      # starting (start_interval) so messaging-service is not delayed, then rarely once healthy.
+      interval: 60s
+      start_period: 60s
+      start_interval: 5s
+      timeout: 10s
       retries: 5
 
   messaging-reverb:
@@ -604,6 +781,7 @@ services:
     container_name: messaging-service
     volumes:
       - ./services/messaging-service:/var/www
+      - ./docker/php/opcache-dev.ini:/usr/local/etc/php/conf.d/zz-opcache-dev.ini:ro
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
       - messaging-service-vendor:/var/www/vendor
     ports:
@@ -635,6 +813,8 @@ services:
       REVERB_PORT: 6002
       # Shared service to service token (same value as ticket-service).
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-${INTERNAL_TOKEN}}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
       MAIL_MAILER: smtp
       MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
       MAIL_PORT: ${MAIL_PORT:-587}
@@ -675,6 +855,7 @@ services:
       VITE_TICKET_SERVICE_URL: "http://ticket-service:8000"
       VITE_ATTACHMENT_SERVICE_URL: "http://attachment-service:8000"
       VITE_MESSAGING_SERVICE_URL: "http://messaging-service:8000"
+      VITE_NOTIFICATION_SERVICE_URL: "http://notification-service:8000"
       VITE_AI_SERVICE_URL: "http://ai-service:8000"
       VITE_ANALYTICS_SERVICE_URL: "http://analytics-service:8000"
       VITE_CONFIGURATION_SERVICE_URL: "http://configuration-service:8000"
@@ -703,6 +884,7 @@ services:
       VITE_TICKET_SERVICE_URL: "http://ticket-service:8000"
       VITE_ATTACHMENT_SERVICE_URL: "http://attachment-service:8000"
       VITE_MESSAGING_SERVICE_URL: "http://messaging-service:8000"
+      VITE_NOTIFICATION_SERVICE_URL: "http://notification-service:8000"
       VITE_AI_SERVICE_URL: "http://ai-service:8000"
       VITE_ANALYTICS_SERVICE_URL: "http://analytics-service:8000"
       VITE_CONFIGURATION_SERVICE_URL: "http://configuration-service:8000"
