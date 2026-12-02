@@ -9,6 +9,7 @@ const DOT_CLASS = {
   healthy: 'bg-emerald-500',
   stale: 'bg-amber-500',
   failed: 'bg-rose-500',
+  paused: 'bg-slate-400',
   unknown: 'bg-slate-300',
 };
 
@@ -16,6 +17,7 @@ const STATE_TEXT = {
   healthy: 'Synced within the expected interval',
   stale: 'Data is older than the expected sync interval',
   failed: 'The last sync failed',
+  paused: 'Predictive forecasting is disabled by the system administrator',
   unknown: 'Sync status could not be loaded',
 };
 
@@ -42,8 +44,21 @@ function formatFullDateTime(iso) {
  * Compact data freshness indicator: status dot + time of the last successful sync (not the current time).
  * Green within the expected interval, amber when stale, red when the last sync failed.
  */
-export default function DataSyncStatus({ status, error, settingsPath = DATA_SETTINGS_PATH, className }) {
+export default function DataSyncStatus({ status, error, settingsPath = DATA_SETTINGS_PATH, predictiveEnabled = true, className }) {
   if (!status && !error) return null;
+
+  if (!predictiveEnabled || status?.predictive_enabled === false) {
+    return (
+      <div className={cn('flex items-center gap-2 text-xs text-slate-muted', className)} data-testid="data-sync-status" data-state="paused">
+        <InfoTooltip content="Predictive Analytics is currently disabled in System Settings. Scheduled forecast runs are paused.">
+          <span tabIndex={0} className="inline-flex items-center gap-2 rounded cursor-default focus:outline-none focus-visible:ring-1 focus-visible:ring-accent">
+            <span className="h-2 w-2 rounded-full shrink-0 bg-slate-400" aria-hidden="true" />
+            <span className="whitespace-nowrap">Forecasting paused</span>
+          </span>
+        </InfoTooltip>
+      </div>
+    );
+  }
 
   const state = error || !status ? 'unknown' : status.state || 'unknown';
   const syncedAt = status?.last_synced_at || null;

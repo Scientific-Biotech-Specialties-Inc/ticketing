@@ -83,7 +83,7 @@ export default function DepartmentManagerTickets({
   const [managerId, setManagerId] = useState(() => Number(user?.emp_id ?? 0) || null);
   const [managerDepartment, setManagerDepartment] = useState(defaultDepartment);
 
-  const [view, setView] = useState(() => location.state?.view || 'all');
+  const [view, setView] = useState(() => location.state?.view || 'department');
   const [acceptTarget, setAcceptTarget] = useState(null);
   const [accepting, setAccepting] = useState(false);
   const [resolveTarget, setResolveTarget] = useState(null);

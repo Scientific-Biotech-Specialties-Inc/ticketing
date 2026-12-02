@@ -8,6 +8,7 @@ use App\Http\Controllers\WorkLogController;
 use App\Http\Controllers\DepartmentController;
 use App\Http\Controllers\DepartmentRoutingController;
 use App\Http\Controllers\EmployeeLeaveController;
+use App\Http\Controllers\LeaveHandoverController;
 use App\Http\Controllers\TicketingAccessController;
 
 /*
@@ -39,6 +40,9 @@ Route::middleware(['auth.subsystem'])->group(function () {
     // Leave request approvals (managers, branch admins, superadmin — scoped in service)
     Route::get('/leave-requests', [EmployeeLeaveController::class, 'index']);
     Route::post('/leave-requests/{id}/respond', [EmployeeLeaveController::class, 'respond'])->whereNumber('id');
+    // Ticket handover for an approved leave (handover actors only, checked in the service)
+    Route::get('/leave-requests/{id}/handover', [LeaveHandoverController::class, 'show'])->whereNumber('id');
+    Route::post('/leave-requests/{id}/handover', [LeaveHandoverController::class, 'store'])->whereNumber('id');
     // Requestors (spec 0045) keep My Tickets: internal tickets they raised stay unguarded.
     Route::get('/employee/tickets/internal', [EmployeeAssignmentController::class, 'internalTickets']);
 

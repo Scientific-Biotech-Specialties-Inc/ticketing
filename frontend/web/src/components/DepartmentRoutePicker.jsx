@@ -47,7 +47,8 @@ export function AssignModeToggle({ value, onChange, disabled = false }) {
 
 /**
  * Spec 0051 (AC-3): pick one department that accepts routed tickets. Departments without an
- * active manager stay visible but disabled, with the note "No active manager".
+ * active manager stay visible but disabled, with the note "No active manager", or "All managers
+ * on leave" when every manager is away today.
  */
 export function DepartmentRoutePicker({
   departments = [],
@@ -139,7 +140,9 @@ export function DepartmentRoutePicker({
                     <span className="block text-xs text-slate-muted">
                       {dept.routable
                         ? `${managerCount} ${managerCount === 1 ? 'manager' : 'managers'} will triage it`
-                        : 'No active manager'}
+                        : dept.disabled_reason === 'all_managers_on_leave'
+                          ? 'All managers on leave'
+                          : 'No active manager'}
                     </span>
                   </span>
                 </span>

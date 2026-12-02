@@ -130,7 +130,8 @@ class FeedbackNotificationService
         $ids = array_merge(
             $assignees,
             $this->chain->teamLeadIds($ticket),
-            $this->chain->branchAdminIds($ticket),
+            // Branch admins on leave still get this informational notice to read on return.
+            $this->chain->branchAdminIds($ticket, true),
             $cs,
         );
         $ids = array_values(array_unique(array_filter($ids)));

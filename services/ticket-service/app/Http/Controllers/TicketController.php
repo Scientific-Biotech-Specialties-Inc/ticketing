@@ -357,6 +357,12 @@ class TicketController extends Controller
                         'code' => 'NOT_TICKETING_EMPLOYEE',
                     ], 403);
                 }
+
+                // Nobody on approved leave today is given new work, on this route like every other.
+                $refusal = app(\App\Services\ActiveLeaveLookup::class)->assignmentRefusal((int) $validated['assigned_to']);
+                if ($refusal !== null) {
+                    return response()->json($refusal, 422);
+                }
             }
         }
 

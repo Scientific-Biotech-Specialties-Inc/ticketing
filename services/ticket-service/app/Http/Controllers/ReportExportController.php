@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\ReportExportService;
+use App\Services\TicketConfigurationService;
 use App\Services\TicketDashboardService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -39,6 +40,14 @@ class ReportExportController extends Controller
             'format' => ['required', 'string', 'in:' . implode(',', ReportExportService::FORMATS)],
             'filters' => ['sometimes', 'nullable', 'array'],
         ]);
+
+        if ($validated['report_type'] === 'predictive_risk' && !TicketConfigurationService::isPredictiveAnalyticsEnabled()) {
+            return response()->json([
+                'status' => 'disabled',
+                'code' => 'predictive_analytics_disabled',
+                'message' => 'Predictive analytics is currently disabled by the system administrator.',
+            ], 403);
+        }
 
         $input = $validated['filters'] ?? [];
         $filters = [

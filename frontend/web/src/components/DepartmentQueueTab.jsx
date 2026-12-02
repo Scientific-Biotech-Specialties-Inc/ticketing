@@ -72,9 +72,9 @@ export function useDepartmentQueue() {
  * Wraps a manager ticket page. Department managers get an "All Tickets | Department Queue" switch;
  * everyone else sees the page exactly as before.
  */
-export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extraTabs = [], view: controlledView, onViewChange, onClaimed }) {
+export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extraTabs = [], view: controlledView, defaultView = 'all', onViewChange, onClaimed }) {
   const queue = useDepartmentQueue();
-  const [localView, setLocalView] = useState('all');
+  const [localView, setLocalView] = useState(defaultView);
   const view = controlledView ?? localView;
   const setView = (next) => {
     setLocalView(next);
@@ -82,14 +82,19 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extr
   };
 
   // Pages may add their own views (e.g. "My Tickets"); those show even without a Department queue.
-  if (!queue.available && extraTabs.length === 0) {
+  if (!queue.available && !(queue.loading && view === 'department') && extraTabs.length === 0) {
     return children;
   }
 
+  const showDepartmentTab = queue.available || (queue.loading && view === 'department');
+  const departmentTab = showDepartmentTab
+    ? [{ key: 'department', label: queue.loading ? 'Department Queue' : `Department Queue (${queue.tickets.length})` }]
+    : [];
+
   const tabs = [
     { key: 'all', label: allLabel },
+    ...departmentTab,
     ...extraTabs.map(({ key, label, icon }) => ({ key, label, icon })),
-    ...(queue.available ? [{ key: 'department', label: `Department Queue (${queue.tickets.length})` }] : []),
   ];
   const extra = extraTabs.find((tab) => tab.key === view);
   const activeView = tabs.some((tab) => tab.key === view) ? view : 'all';
@@ -151,7 +156,9 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
     try {
       await claimDepartmentTicket(claimTicket.ticket_id);
       const claimed = claimTicket;
-      const message = `You took ${claimed.ticket_number}. It is now in progress under your name.`;
+      const message = claimed.on_hold
+        ? `You took ${claimed.ticket_number}. It stays On Hold and resumes In Progress with you.`
+        : `You took ${claimed.ticket_number}. It is now in progress under your name.`;
       setClaimTicket(null);
       if (onClaimed) {
         queue.reload({ silent: true });
@@ -237,7 +244,12 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
                   <TableCell className="font-mono text-xs font-bold text-primary">{t.ticket_number}</TableCell>
                   <TableCell>
                     <p className="font-semibold text-xs text-slate-dark line-clamp-1">{t.title}</p>
-                    <p className="text-[11px] text-slate-muted">{t.category || 'Uncategorized'}</p>
+                    <p className="text-[11px] text-slate-muted flex items-center gap-2">
+                      {t.category || 'Uncategorized'}
+                      {t.on_hold && (
+                        <Badge variant="outline" size="sm" data-testid={`department-queue-on-hold-${t.ticket_id}`}>On Hold</Badge>
+                      )}
+                    </p>
                     {t.note && <p className="text-[11px] text-slate-muted italic line-clamp-2">Note: {t.note}</p>}
                   </TableCell>
                   <TableCell>
@@ -258,9 +270,12 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
                       <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setDelegateTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
                         <Users className="w-4 h-4 mr-1" /> Assign Members
                       </Button>
-                      <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setReturnTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
-                        <Undo2 className="w-4 h-4 mr-1" /> Return
-                      </Button>
+                      {/* An On Hold ticket cannot go back to CS: its SLA is paused. */}
+                      {!t.on_hold && (
+                        <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setReturnTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
+                          <Undo2 className="w-4 h-4 mr-1" /> Return
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -275,7 +290,11 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
         onClose={() => !busy && setClaimTicket(null)}
         onConfirm={handleClaim}
         title="Accept this ticket?"
-        description={claimTicket ? `${claimTicket.ticket_number} moves to In Progress under your name, and it leaves the other managers' queues.` : ''}
+        description={claimTicket
+          ? (claimTicket.on_hold
+            ? `${claimTicket.ticket_number} is On Hold. You become its owner and it stays On Hold; when it resumes it goes In Progress with you. It leaves the other managers' queues.`
+            : `${claimTicket.ticket_number} moves to In Progress under your name, and it leaves the other managers' queues.`)
+          : ''}
         confirmLabel="Accept Ticket"
         variant="primary"
         loading={busy}
@@ -304,7 +323,7 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
             ...detailTicket,
             ticket_ID: detailTicket.ticket_id,
             id: detailTicket.ticket_number,
-            status: 'Pending Assignment',
+            status: detailTicket.on_hold ? 'On Hold' : 'Pending Assignment',
           }}
           isOpen
           onClose={() => setDetailTicket(null)}
@@ -318,21 +337,23 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
           }}
           extraActions={
             <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const t = detailTicket;
-                  setDetailTicket(null);
-                  setNotice(null);
-                  setReturnTicket(t);
-                }}
-                className="h-9 px-3.5 text-xs font-semibold gap-1.5 cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span>Return</span>
-              </Button>
+              {!detailTicket.on_hold && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const t = detailTicket;
+                    setDetailTicket(null);
+                    setNotice(null);
+                    setReturnTicket(t);
+                  }}
+                  className="h-9 px-3.5 text-xs font-semibold gap-1.5 cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Return</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -396,6 +417,10 @@ function DelegateDialog({ ticket, departmentName, onClose, onDone }) {
 
   const toggle = (id) => {
     setError('');
+    if (people.some((p) => Number(p.id) === id && p.on_leave)) {
+      setError('This person is on leave and cannot be given the ticket.');
+      return;
+    }
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
@@ -465,10 +490,15 @@ function DelegateDialog({ ticket, departmentName, onClose, onDone }) {
             {people.map((p) => {
               const id = Number(p.id);
               const isSelected = selected.includes(id);
+              // Someone on approved leave can never be given the ticket, override or not.
+              const onLeave = Boolean(p.on_leave);
               return (
                 <label
                   key={id}
-                  className={`flex items-start justify-between gap-2 px-4 py-2 rounded-lg border cursor-pointer transition-all ${
+                  data-testid={`delegate-person-${id}`}
+                  className={`flex items-start justify-between gap-2 px-4 py-2 rounded-lg border transition-all ${
+                    onLeave ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                  } ${
                     isSelected ? 'bg-primary/5 border-primary/30' : 'border-transparent hover:bg-card hover:border-border'
                   }`}
                 >
@@ -476,6 +506,7 @@ function DelegateDialog({ ticket, departmentName, onClose, onDone }) {
                     <input
                       type="checkbox"
                       checked={isSelected}
+                      disabled={onLeave}
                       onChange={() => toggle(id)}
                       className="mt-1 w-4 h-4 rounded border-border text-primary focus:ring-accent"
                     />
@@ -486,7 +517,9 @@ function DelegateDialog({ ticket, departmentName, onClose, onDone }) {
                       </span>
                     </span>
                   </span>
-                  {!p.eligible && (
+                  {onLeave ? (
+                    <Badge variant="outline" size="sm" className="shrink-0">On Leave</Badge>
+                  ) : !p.eligible && (
                     <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1 shrink-0">
                       <AlertTriangle className="w-3 h-3" /> Outside Track
                     </span>

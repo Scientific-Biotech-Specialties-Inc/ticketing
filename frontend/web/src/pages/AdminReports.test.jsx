@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import AdminReports from './AdminReports';
 import * as ticketService from '@/services/ticketService';
+import * as configurationService from '@/services/configurationService';
 
 const mockUseBranch = vi.fn(() => ({
   selectedBranch: { id: 1, name: 'Downtown Health Clinic' },
@@ -462,5 +463,20 @@ describe('AdminReports Component Tests', () => {
     fireEvent.click(makatiCell);
 
     expect(setSelectedBranchId).toHaveBeenCalledWith(10);
+  });
+
+  it('hides Predictive Risk & Forecasting Model report when predictive analytics is disabled', async () => {
+    localStorage.clear();
+    vi.spyOn(configurationService, 'getPredictiveAnalyticsConfig').mockResolvedValueOnce({ enabled: false });
+    ticketService.getAdminReports.mockResolvedValue(sampleTicketVolumeResponse);
+
+    render(<AdminReports />);
+
+    await waitFor(() => {
+      expect(configurationService.getPredictiveAnalyticsConfig).toHaveBeenCalled();
+    });
+
+    expect(screen.queryByRole('option', { name: 'Predictive Risk & Forecasting Model' })).toBeNull();
+    expect(screen.getByRole('option', { name: 'Ticket Volume & Status Summary' })).toBeInTheDocument();
   });
 });

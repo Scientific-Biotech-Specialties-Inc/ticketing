@@ -38,12 +38,29 @@ describe('LeaveApprovals', () => {
     });
   });
 
-  it('displays pending leave requests with active ticket warning and approves them', async () => {
+  it('blocks Approve while the employee still holds open tickets', async () => {
     render(<LeaveApprovals />);
 
     expect(await screen.findByText('Jane Technician')).toBeInTheDocument();
-    expect(screen.getByText(/Currently assigned 2 active ticket\(s\)/)).toBeInTheDocument();
+    expect(screen.getByText(/2 open tickets\. Reassign or return them to the department queue before approving\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Approve$/i })).toBeDisabled();
+    expect(screen.getByTestId('leave-approve-blocked-5')).toBeInTheDocument();
+    // Rejecting is never blocked.
+    expect(screen.getByRole('button', { name: /^Reject$/i })).not.toBeDisabled();
+  });
 
+  it('approves once no tickets are left with the employee', async () => {
+    ticketService.getLeaveRequestsForApproval.mockResolvedValue({
+      pending_count: 1,
+      requests: [{
+        id: 5, emp_id: 42, employee_name: 'Jane Technician', department: 'IT', branch: 'Main Branch',
+        leave_type: 'sick', start_date: '2026-12-02', end_date: '2026-12-03', days_count: 2, reason: 'Flu recovery',
+        status: 'pending', approver_tier_label: 'Department Manager', can_act: true, active_open_tickets_count: 0,
+      }],
+    });
+    render(<LeaveApprovals />);
+
+    expect(await screen.findByText('Jane Technician')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Optional decision note...'), {
       target: { value: 'Rest well, reassigned queue' },
     });

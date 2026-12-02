@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\AuthorizesReportAccess;
+use App\Services\PredictiveConfigService;
 use App\Services\TicketForecastService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,8 +16,10 @@ class PredictiveInsightsController extends Controller
 {
     use AuthorizesReportAccess;
 
-    public function __construct(protected TicketForecastService $forecastService)
-    {
+    public function __construct(
+        protected TicketForecastService $forecastService,
+        protected PredictiveConfigService $predictiveConfig
+    ) {
     }
 
     /**
@@ -33,6 +36,10 @@ class PredictiveInsightsController extends Controller
 
         if ($branchError = $this->validateBranchAccess($user, $request)) {
             return $branchError;
+        }
+
+        if (!$this->predictiveConfig->isEnabled()) {
+            return $this->predictiveConfig->disabledResponse();
         }
 
         $filters = [

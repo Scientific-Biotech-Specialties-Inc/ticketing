@@ -35,12 +35,15 @@ class DepartmentManagerResolver
     }
 
     /**
-     * Active managers of the department, lowest emp_id first. With a branch id, only the
+     * Available managers of the department, lowest emp_id first. With a branch id, only the
      * department's managers in that branch (a ticket is routed inside its own branch).
+     *
+     * Managers on approved leave today are left out, so routing, leave approval notices and the
+     * approver tier never wait on someone who is away. Pass $includeOnLeave to count them anyway.
      */
-    public function managersFor(object $department, ?int $branchId = null): Collection
+    public function managersFor(object $department, ?int $branchId = null, bool $includeOnLeave = false): Collection
     {
-        return $this->inBranch($this->managerQuery((string) $department->name), $branchId)
+        return $this->withoutOnLeave($this->inBranch($this->managerQuery((string) $department->name), $branchId), $includeOnLeave)
             ->orderBy('emp_id')
             ->get(['emp_id', 'first_name', 'last_name', 'email', 'department', 'role', 'position_level', 'technical_role']);
     }
@@ -67,6 +70,11 @@ class DepartmentManagerResolver
         return (int) $id > 0 ? (int) $id : 1;
     }
 
+    private function withoutOnLeave($query, bool $includeOnLeave)
+    {
+        return $includeOnLeave ? $query : app(ActiveLeaveLookup::class)->excludeOnLeave($query, 'employees.emp_id');
+    }
+
     /** Limit an employees query to one branch; the main branch also covers employees with no branch. */
     private function inBranch($query, ?int $branchId)
     {
@@ -84,11 +92,12 @@ class DepartmentManagerResolver
 
     /**
      * Manager counts for several departments at once, keyed by normalized department name.
+     * Managers on leave today are left out unless $includeOnLeave is set.
      *
      * @param  string[]  $names
      * @return array<string, int>
      */
-    public function managerCounts(array $names, ?int $branchId = null): array
+    public function managerCounts(array $names, ?int $branchId = null, bool $includeOnLeave = false): array
     {
         $normalized = array_values(array_unique(array_map(fn ($n) => $this->normalize($n), $names)));
         if (empty($normalized)) {
@@ -97,7 +106,7 @@ class DepartmentManagerResolver
 
         $placeholders = implode(',', array_fill(0, count($normalized), '?'));
 
-        return $this->inBranch($this->managerFilter(DB::table('employees')), $branchId)
+        return $this->withoutOnLeave($this->inBranch($this->managerFilter(DB::table('employees')), $branchId), $includeOnLeave)
             ->whereRaw("LOWER(TRIM(COALESCE(department, ''))) IN ({$placeholders})", $normalized)
             ->selectRaw("LOWER(TRIM(department)) as dept, COUNT(*) as total")
             ->groupByRaw('LOWER(TRIM(department))')

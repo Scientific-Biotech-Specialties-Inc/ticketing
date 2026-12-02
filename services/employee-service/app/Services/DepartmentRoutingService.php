@@ -95,13 +95,19 @@ class DepartmentRoutingService
             ->reject(fn ($d) => $this->isNonRoutable($d->name))
             ->values();
 
-        $counts = $this->resolver->managerCounts(
-            $departments->pluck('name')->all(),
-            $ticket ? $this->resolver->ticketBranchId($ticket) : null
-        );
+        $branchId = $ticket ? $this->resolver->ticketBranchId($ticket) : null;
+        $names = $departments->pluck('name')->all();
+        $counts = $this->resolver->managerCounts($names, $branchId);
+        // Every active manager, on leave or not, tells "all managers on leave" apart from "no manager".
+        $allCounts = $this->resolver->managerCounts($names, $branchId, true);
 
-        return $departments->map(function ($d) use ($counts) {
-            $managerCount = $counts[$this->resolver->normalize((string) $d->name)] ?? 0;
+        return $departments->map(function ($d) use ($counts, $allCounts) {
+            $key = $this->resolver->normalize((string) $d->name);
+            $managerCount = $counts[$key] ?? 0;
+            $disabledReason = null;
+            if ($managerCount === 0) {
+                $disabledReason = ($allCounts[$key] ?? 0) > 0 ? 'all_managers_on_leave' : 'no_active_manager';
+            }
 
             return [
                 'id' => (int) $d->id,
@@ -109,6 +115,7 @@ class DepartmentRoutingService
                 'code' => (string) ($d->code ?? ''),
                 'manager_count' => $managerCount,
                 'routable' => $managerCount > 0,
+                'disabled_reason' => $disabledReason,
             ];
         })->values()->all();
     }
@@ -133,6 +140,10 @@ class DepartmentRoutingService
         // Only the department's team leads in the ticket's own branch receive it.
         $managers = $this->resolver->managersFor($department, $this->resolver->ticketBranchId($ticket));
         if ($managers->isEmpty()) {
+            if ($this->resolver->managersFor($department, $this->resolver->ticketBranchId($ticket), true)->isNotEmpty()) {
+                return $this->error(422, "Every manager of {$department->name} in this ticket's branch is on leave.", 'DEPARTMENT_MANAGERS_ON_LEAVE');
+            }
+
             return $this->error(422, "{$department->name} has no active manager in this ticket's branch to receive it.", 'DEPARTMENT_HAS_NO_MANAGER');
         }
 
@@ -335,7 +346,11 @@ class DepartmentRoutingService
             ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->where('t.assigned_department_id', (int) $department->id)
-            ->where('t.ticket_status_ID', $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT))
+            // On Hold tickets handed over from someone on leave wait here too, tagged On Hold.
+            ->whereIn('t.ticket_status_ID', [
+                $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT),
+                $this->onHoldStatusId(),
+            ])
             ->select('t.*', 'pc.category_name', 'tp.priority_name', 'tp.color_code as priority_color')
             ->distinct()
             ->orderBy('t.ticket_ID')
@@ -364,11 +379,13 @@ class DepartmentRoutingService
                 'priority_color' => $t->priority_color ?? null,
                 'sla_label' => $this->assignments->slaLabel($t->created_at, $t),
                 'routed_by_id' => (int) $event->action_by_ID,
-                'routed_by' => $routers[(int) $event->action_by_ID] ?? 'Customer Service',
+                'routed_by' => $routers[(int) $event->action_by_ID] ?? ($details['actor_name'] ?? 'Customer Service'),
                 'routed_at' => $event->created_at,
                 'note' => $details['note'] ?? null,
                 'department_id' => (int) $department->id,
                 'department' => (string) $department->name,
+                'on_hold' => (int) $t->ticket_status_ID === $this->onHoldStatusId(),
+                'hold_reason' => (int) $t->ticket_status_ID === $this->onHoldStatusId() ? ($t->hold_reason ?? null) : null,
             ];
         })->values()->all();
 
@@ -398,8 +415,9 @@ class DepartmentRoutingService
                 return $gate;
             }
             [$ticket, $route] = $gate;
+            $onHold = $this->isOnHold($ticket);
 
-            if ($error = $this->transitionError($ticket, TicketStateMachine::STATE_IN_PROGRESS_EMPLOYEE)) {
+            if (!$onHold && ($error = $this->transitionError($ticket, TicketStateMachine::STATE_IN_PROGRESS_EMPLOYEE))) {
                 return $error;
             }
 
@@ -412,19 +430,50 @@ class DepartmentRoutingService
             // The claimer's holding period starts now; pending manager time is never a period.
             $this->periods->open($ticketId, $actorId, (int) $route->routed_by_id);
 
+            if ($onHold) {
+                // An On Hold ticket stays On Hold (SLA paused, hold_reason kept). The claimer owns it
+                // and a later resume lands in In Progress with them, without a state machine move.
+                DB::table('ticket_assignments')
+                    ->where('ticket_ID', $ticketId)
+                    ->where('employee_ID', $actorId)
+                    ->whereNull('completed_at')
+                    ->where('assignment_status', 'assigned')
+                    ->update(['assignment_status' => 'accepted', 'accepted_at' => now(), 'updated_at' => now()]);
+                $this->periods->accept($ticketId, $actorId);
+                DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                    'held_from_status_ID' => $this->statusId('in progress', TicketStateMachine::STATUS_ID_IN_PROGRESS),
+                    'previous_in_progress_owner' => TicketStateMachine::OWNER_EMPLOYEE,
+                    'updated_at' => now(),
+                ]);
+            }
+
             $this->audit($ticketId, self::ACTION_CLAIMED, $actorId, [
                 'department_id' => (int) $route->department_id,
                 'department' => $route->department,
                 'manager_id' => $actorId,
                 'manager_name' => $this->name($actor),
                 'closed_manager_ids' => $others,
+                'on_hold' => $onHold,
             ]);
 
-            return ['others' => $others, 'route' => $route];
+            return ['others' => $others, 'route' => $route, 'on_hold' => $onHold];
         });
 
         if (isset($outcome['status'])) {
             return $outcome;
+        }
+
+        if ($outcome['on_hold']) {
+            $this->broadcastDepartmentChange('department_claimed', $ticketId, (int) $actor->emp_id, [(int) $actor->emp_id], $outcome['others']);
+            $this->cache->clearTicketCaches();
+
+            return [
+                'status' => 200,
+                'data' => [
+                    'message' => "You claimed this ticket for {$outcome['route']->department}. It stays On Hold and resumes In Progress with you.",
+                    'ticket' => DB::table('tickets')->where('ticket_ID', $ticketId)->first(),
+                ],
+            ];
         }
 
         // The existing accept flow moves the ticket to In Progress (employee owned) and notifies.
@@ -460,16 +509,27 @@ class DepartmentRoutingService
                 return $gate;
             }
             [$ticket, $route] = $gate;
+            $onHold = $this->isOnHold($ticket);
 
             if ($error = $this->memberError($ticket, $actor, $employeeIds, $overrideReason)) {
                 return $error;
             }
-            if ($error = $this->transitionError($ticket, TicketStateMachine::STATE_ASSIGNED)) {
+            if (!$onHold && ($error = $this->transitionError($ticket, TicketStateMachine::STATE_ASSIGNED))) {
                 return $error;
             }
 
             $managerIds = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->values()->all();
             $this->closeRows($ticketId, $managerIds);
+
+            if ($onHold) {
+                // Stays On Hold with its hold_reason; resume lands in Pending Assignment for the members.
+                $this->addPendingAssignees($ticketId, $employeeIds, (int) $actor->emp_id);
+                DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                    'assigned_to' => $employeeIds[0],
+                    'held_from_status_ID' => $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT),
+                    'updated_at' => now(),
+                ]);
+            }
 
             $names = $this->names($employeeIds);
             $this->audit($ticketId, self::ACTION_DELEGATED, (int) $actor->emp_id, [
@@ -480,13 +540,30 @@ class DepartmentRoutingService
                 'members' => array_map(fn ($id) => ['id' => $id, 'name' => $names[$id] ?? "Employee #{$id}"], $employeeIds),
                 'override_reason' => $overrideReason,
                 'closed_manager_ids' => $managerIds,
+                'on_hold' => $onHold,
             ]);
 
-            return ['managers' => $managerIds, 'route' => $route];
+            return ['managers' => $managerIds, 'route' => $route, 'on_hold' => $onHold];
         });
 
         if (isset($outcome['status'])) {
             return $outcome;
+        }
+
+        if ($outcome['on_hold']) {
+            $this->notifyNewAssignees(DB::table('tickets')->where('ticket_ID', $ticketId)->first(), $employeeIds);
+            $removed = array_values(array_diff($outcome['managers'], $employeeIds));
+            $this->broadcastDepartmentChange('department_delegated', $ticketId, (int) $actor->emp_id, $employeeIds, $removed);
+            $this->cache->clearTicketCaches();
+
+            return [
+                'status' => 200,
+                'data' => [
+                    'message' => 'Ticket assigned to your team. It stays On Hold.',
+                    'ticket' => DB::table('tickets')->where('ticket_ID', $ticketId)->first(),
+                    'assignees' => $employeeIds,
+                ],
+            ];
         }
 
         // The existing assignment flow adds the members as pending assignees and notifies them.
@@ -528,7 +605,12 @@ class DepartmentRoutingService
             if (isset($gate['status'])) {
                 return $gate;
             }
-            [, $route] = $gate;
+            [$ticket, $route] = $gate;
+
+            // An On Hold ticket cannot go back to CS as Open: that would silently restart its paused SLA.
+            if ($this->isOnHold($ticket)) {
+                return $this->error(409, 'This ticket is On Hold. Accept it or assign it to your team instead of returning it to CS.', 'TICKET_ON_HOLD');
+            }
 
             $managerIds = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->values()->all();
             $this->closeRows($ticketId, $managerIds);
@@ -576,7 +658,9 @@ class DepartmentRoutingService
         // Every CS user, plus the agent who routed it (who may be an admin outside the CS roles).
         $routerId = (int) $route->routed_by_id;
         $this->notifications->notifyCS('Ticket Returned to CS', $message, $ticketId, $data, $routerId, 'reassignment', true);
-        $this->notifications->notifyRecipient($routerId, 'employee', 'Ticket Returned to CS', $message, $ticketId, $data, 'reassignment', true);
+        if ($routerId > 0) {
+            $this->notifications->notifyRecipient($routerId, 'employee', 'Ticket Returned to CS', $message, $ticketId, $data, 'reassignment', true);
+        }
 
         $this->broadcastDepartmentChange('department_returned', $ticketId, (int) $actor->emp_id, [], $outcome['managers']);
         $this->cache->clearTicketCaches();
@@ -590,6 +674,247 @@ class DepartmentRoutingService
     private function isNonRoutable(?string $name): bool
     {
         return in_array(TicketingAccess::normalizeDepartment($name), self::NON_ROUTABLE_DEPARTMENTS, true);
+    }
+
+    /**
+     * True when the department can receive routed tickets at all: active, switched on in Ticketing
+     * Access, and not Customer Service itself. Managers are checked separately.
+     */
+    public function acceptsRoutedTickets(?object $department): bool
+    {
+        return $department
+            && (bool) $department->is_active
+            && TicketingAccess::isDepartmentEnabled($department->name)
+            && !$this->isNonRoutable($department->name);
+    }
+
+    /**
+     * ticket_assignments.assigned_by must reference a real employee (foreign key), but a system
+     * actor (the leave handover safety net) has no employee id. Rows it creates are attributed to
+     * the lowest emp_id, the same stand in ticket-service uses for system escalation steps.
+     */
+    private function assignerId(int $actorId): int
+    {
+        if ($actorId > 0) {
+            return $actorId;
+        }
+
+        return (int) (DB::table('employees')->orderBy('emp_id')->value('emp_id') ?? 1);
+    }
+
+    public function isOnHold(?object $ticket): bool
+    {
+        return $ticket !== null && (int) $ticket->ticket_status_ID === $this->onHoldStatusId();
+    }
+
+    public function onHoldStatusId(): int
+    {
+        return $this->statusId('on hold', TicketStateMachine::STATUS_ID_ON_HOLD);
+    }
+
+    /**
+     * Queue a ticket to a department for a leave handover.
+     *
+     * Runs inside the caller's transaction, after the caller locked the leave row and then the
+     * ticket row, so the handover lock order holds. Every open row on the ticket closes (the
+     * leaver's, plus any pending or on leave co-assignee), each available manager gets a pending
+     * row, and a department_assigned event is written so the queue, claim, delegate and the orphan
+     * sweep all treat it as a normal waiting route.
+     *
+     * Pending Assignment and In Progress tickets become Pending Assignment. An On Hold ticket stays
+     * On Hold (no state machine move, SLA stays paused) with resume landing in Pending Assignment.
+     *
+     * @param  int[]  $managerIds  available managers, lowest emp_id first
+     * @return int[]  employee ids whose rows closed
+     */
+    public function queueLockedTicket(object $ticket, object $department, array $managerIds, int $actorId, string $actorName, bool $isSystem, string $note): array
+    {
+        $ticketId = (int) $ticket->ticket_ID;
+        $onHold = $this->isOnHold($ticket);
+
+        $closed = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->values()->all();
+        $this->closeRows($ticketId, $closed);
+        $this->periods->release($ticketId, AssignmentPeriodRecorder::REASON_REASSIGNED, $closed);
+
+        foreach ($managerIds as $managerId) {
+            DB::table('ticket_assignments')->insert([
+                'ticket_ID' => $ticketId,
+                'employee_ID' => (int) $managerId,
+                'assigned_by' => $this->assignerId($actorId),
+                'assignment_status' => 'assigned',
+                'assigned_at' => now(),
+                'completed_at' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        $update = [
+            'assigned_to' => (int) $managerIds[0],
+            'assigned_department_id' => (int) $department->id,
+            'updated_at' => now(),
+        ];
+        if ($onHold) {
+            $update['held_from_status_ID'] = $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT);
+        } else {
+            $update['ticket_status_ID'] = $this->statusId('pending assignment', TicketStateMachine::STATUS_ID_PENDING_ASSIGNMENT);
+            // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+            $update['custom_status_id'] = null;
+            $update['in_progress_owner'] = null;
+        }
+        DB::table('tickets')->where('ticket_ID', $ticketId)->update($update);
+
+        DB::table('reassignment_requests')
+            ->where('ticket_id', $ticketId)
+            ->where('status', 'pending')
+            ->update(['status' => 'approved', 'reviewed_at' => now(), 'updated_at' => now()]);
+
+        $this->audit($ticketId, self::ACTION_ASSIGNED, $actorId, [
+            'department_id' => (int) $department->id,
+            'department' => (string) $department->name,
+            'manager_ids' => array_map('intval', $managerIds),
+            'note' => $note,
+            'actor_name' => $actorName,
+            'on_hold' => $onHold,
+        ], $isSystem);
+
+        return $closed;
+    }
+
+    /**
+     * Send a ticket back to CS for a leave handover when its department cannot take it. Same end
+     * state as a manager return or the orphan sweep: Open and unassigned. An On Hold ticket stays
+     * On Hold (SLA paused), only unassigned. Runs inside the caller's locked transaction.
+     *
+     * @return int[]  employee ids whose rows closed
+     */
+    public function returnLockedTicketToCs(object $ticket, int $actorId, string $actorName, bool $isSystem, string $reason): array
+    {
+        $ticketId = (int) $ticket->ticket_ID;
+        $previous = $this->waitingRoute($ticket);
+
+        $closed = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->values()->all();
+        $this->closeRows($ticketId, $closed);
+        $this->periods->release($ticketId, AssignmentPeriodRecorder::REASON_RETURNED_TO_CS, $closed);
+
+        if ($this->isOnHold($ticket)) {
+            DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                'assigned_to' => null,
+                'assigned_department_id' => null,
+                'updated_at' => now(),
+            ]);
+        } else {
+            DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                'ticket_status_ID' => $this->statusId('open', TicketStateMachine::STATUS_ID_OPEN),
+                // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                'custom_status_id' => null,
+                'assigned_to' => null,
+                'assigned_department_id' => null,
+                'in_progress_owner' => null,
+                'updated_at' => now(),
+            ]);
+        }
+
+        if ($previous) {
+            $this->audit($ticketId, self::ACTION_RETURNED, $actorId, [
+                'department_id' => (int) $previous->department_id,
+                'department' => $previous->department,
+                'reason' => $reason,
+                'closed_manager_ids' => $closed,
+                'actor_name' => $actorName,
+                'automatic' => $isSystem,
+            ], $isSystem);
+        }
+
+        return $closed;
+    }
+
+    /**
+     * The existing routing notice (bell and email) to each manager who received a queued ticket.
+     *
+     * @param  int[]  $managerIds
+     */
+    public function notifyQueuedManagers(int $ticketId, object $department, array $managerIds, string $actorName): void
+    {
+        $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        if (!$ticket) {
+            return;
+        }
+        $context = $this->ticketContext($ticket);
+
+        foreach ($managerIds as $managerId) {
+            $message = "Ticket {$context['ref']}: \"{$ticket->title}\" was routed to {$department->name} by {$actorName}. Accept it, assign it to your team" . ($this->isOnHold($ticket) ? '. It is On Hold.' : ', or return it to CS.');
+            $this->notifications->notifyRecipient((int) $managerId, 'employee', 'Ticket Routed to Department', $message, $ticketId, $context['data'] + [
+                'type' => 'ticket_department_routed',
+                'department_id' => (int) $department->id,
+                'department' => (string) $department->name,
+            ], 'escalation_delegation');
+
+            $this->notifications->sendTicketEmail(
+                (int) $managerId,
+                'Ticket Routed to Department',
+                $message,
+                $ticketId,
+                (string) $ticket->title,
+                $context['category'],
+                $context['priority'],
+                'ticket_department_routed',
+                ['department_name' => (string) $department->name, 'routed_by' => $actorName, 'ticket_number' => $context['ref']]
+            );
+        }
+    }
+
+    /**
+     * Pending assignment rows for people who do not already hold an open row on the ticket.
+     * Each new holder's assignment period opens (paused when the ticket is On Hold).
+     *
+     * @param  int[]  $employeeIds
+     * @return int[]  the ids that got a new row
+     */
+    public function addPendingAssignees(int $ticketId, array $employeeIds, int $assignedBy): array
+    {
+        $existing = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->all();
+        $added = [];
+
+        foreach (array_values(array_unique(array_map('intval', $employeeIds))) as $employeeId) {
+            if (in_array($employeeId, $existing, true)) {
+                continue;
+            }
+            DB::table('ticket_assignments')->insert([
+                'ticket_ID' => $ticketId,
+                'employee_ID' => $employeeId,
+                'assigned_by' => $this->assignerId($assignedBy),
+                'assignment_status' => 'assigned',
+                'assigned_at' => now(),
+                'completed_at' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $this->periods->open($ticketId, $employeeId, $assignedBy ?: null);
+            $added[] = $employeeId;
+        }
+
+        return $added;
+    }
+
+    /**
+     * The usual "Ticket Assigned" bell and email to each new assignee.
+     *
+     * @param  int[]  $employeeIds
+     */
+    public function notifyNewAssignees(?object $ticket, array $employeeIds): void
+    {
+        if (!$ticket) {
+            return;
+        }
+        $context = $this->ticketContext($ticket);
+        $ticketId = (int) $ticket->ticket_ID;
+
+        foreach ($employeeIds as $employeeId) {
+            $message = "Ticket {$context['ref']}: \"{$ticket->title}\" has been assigned to you.";
+            $this->notifications->notifyRecipient((int) $employeeId, 'employee', 'Ticket Assigned', $message, $ticketId, $context['data'] + ['type' => 'ticket_assigned']);
+            $this->notifications->sendTicketEmail((int) $employeeId, 'Ticket Assigned', $message, $ticketId, (string) $ticket->title, $context['category'], $context['priority']);
+        }
     }
 
     /**
@@ -625,20 +950,29 @@ class DepartmentRoutingService
                 $closed = $this->openRows($ticketId)->pluck('employee_ID')->map(fn ($id) => (int) $id)->values()->all();
                 $this->closeRows($ticketId, $closed);
 
-                DB::table('tickets')->where('ticket_ID', $ticketId)->update([
-                    'ticket_status_ID' => $this->statusId('open', TicketStateMachine::STATUS_ID_OPEN),
-                    // Leaving the label's base: clear the custom status label (reads ignore it anyway).
-                    'custom_status_id' => null,
-                    'assigned_to' => null,
-                    'assigned_department_id' => null,
-                    'in_progress_owner' => null,
-                    'updated_at' => now(),
-                ]);
+                if ($this->isOnHold($ticket)) {
+                    // An On Hold item stays On Hold (SLA paused), only unassigned, for CS to pick up.
+                    DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                        'assigned_to' => null,
+                        'assigned_department_id' => null,
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    DB::table('tickets')->where('ticket_ID', $ticketId)->update([
+                        'ticket_status_ID' => $this->statusId('open', TicketStateMachine::STATUS_ID_OPEN),
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
+                        'assigned_to' => null,
+                        'assigned_department_id' => null,
+                        'in_progress_owner' => null,
+                        'updated_at' => now(),
+                    ]);
+                }
 
                 $this->audit($ticketId, self::ACTION_RETURNED, $route->routed_by_id, [
                     'department_id' => (int) $route->department_id,
                     'department' => $route->department,
-                    'reason' => 'Returned automatically: the department has no active manager.',
+                    'reason' => 'Returned automatically: the department has no available manager.',
                     'closed_manager_ids' => $closed,
                     'automatic' => true,
                 ], true);
@@ -655,7 +989,7 @@ class DepartmentRoutingService
             $context = $this->ticketContext($ticket);
             $route = $outcome['route'];
             $routerId = (int) $route->routed_by_id;
-            $message = "Ticket {$context['ref']}: \"{$ticket->title}\" returned to CS because {$route->department} has no active manager.";
+            $message = "Ticket {$context['ref']}: \"{$ticket->title}\" returned to CS because {$route->department} has no available manager.";
             $data = $context['data'] + [
                 'type' => 'ticket_department_returned',
                 'department_id' => (int) $route->department_id,
@@ -664,7 +998,9 @@ class DepartmentRoutingService
             ];
 
             $this->notifications->notifyCS('Ticket Returned to CS', $message, $ticketId, $data, $routerId, 'reassignment', true);
-            $this->notifications->notifyRecipient($routerId, 'employee', 'Ticket Returned to CS', $message, $ticketId, $data, 'reassignment', true);
+            if ($routerId > 0) {
+                $this->notifications->notifyRecipient($routerId, 'employee', 'Ticket Returned to CS', $message, $ticketId, $data, 'reassignment', true);
+            }
             $this->broadcastDepartmentChange('department_returned', $ticketId, $routerId, [], $outcome['closed']);
         }
 
@@ -833,6 +1169,10 @@ class DepartmentRoutingService
             return $this->error(422, 'Customer-service users cannot be assignees.', 'INELIGIBLE_EMPLOYEE');
         }
 
+        if ($refusal = app(ActiveLeaveLookup::class)->assignmentRefusal($employeeIds)) {
+            return $refusal;
+        }
+
         $track = EmployeeDirectoryController::resolveCategoryTrack($ticket);
         foreach ($members as $member) {
             $eligibility = EmployeeDirectoryController::checkEligibility($member, $ticket, $track);
@@ -877,7 +1217,7 @@ class DepartmentRoutingService
         return null;
     }
 
-    private function openRows(int $ticketId): Collection
+    public function openRows(int $ticketId): Collection
     {
         return DB::table('ticket_assignments')
             ->where('ticket_ID', $ticketId)
@@ -889,7 +1229,7 @@ class DepartmentRoutingService
     /**
      * @param  array<int, int|string>  $employeeIds
      */
-    private function closeRows(int $ticketId, array $employeeIds): void
+    public function closeRows(int $ticketId, array $employeeIds): void
     {
         if (empty($employeeIds)) {
             return;
@@ -950,7 +1290,7 @@ class DepartmentRoutingService
         ]);
     }
 
-    private function ticketContext(object $ticket): array
+    public function ticketContext(object $ticket): array
     {
         $ref = $ticket->ticket_number ?? $this->ref((int) $ticket->ticket_ID);
         $category = (string) (DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '');
@@ -970,7 +1310,7 @@ class DepartmentRoutingService
         ];
     }
 
-    private function statusId(string $name, int $fallback): int
+    public function statusId(string $name, int $fallback): int
     {
         return (int) (DB::table('ticket_statuses')->whereRaw('LOWER(status_name) = ?', [$name])->value('ticket_status_ID') ?? $fallback);
     }

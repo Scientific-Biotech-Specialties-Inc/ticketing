@@ -93,7 +93,8 @@ class TicketingAccessService
             ->keyBy(fn ($row) => TicketingAccess::normalizeDepartment($row->name));
 
         $keys = $counts->keys()->merge($saved->keys())->merge($records->keys())->unique();
-        $managerCounts = $this->managers->managerCounts($keys->all());
+        // Ticketing Access shows the department's whole management, including anyone on leave.
+        $managerCounts = $this->managers->managerCounts($keys->all(), null, true);
 
         return $keys->map(function ($key) use ($counts, $saved, $records, $managerCounts) {
             $row = $saved->get($key);

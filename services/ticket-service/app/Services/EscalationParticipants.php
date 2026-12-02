@@ -165,7 +165,10 @@ class EscalationParticipants
                 }
             });
 
-        return array_values($byId);
+        // Managers on approved leave today do not hold the escalation while they are away.
+        $available = app(ActiveLeaveLookup::class)->withoutOnLeave(array_keys($byId));
+
+        return array_values(array_intersect_key($byId, array_flip($available)));
     }
 
     /**
@@ -212,7 +215,8 @@ class EscalationParticipants
                 $ids = array_merge($ids, array_map('intval', (array) ($details['manager_ids'] ?? [])));
             });
 
-        return array_values(array_unique(array_filter($ids)));
+        // Team leads on approved leave today are left out, like every other chain lookup.
+        return app(ActiveLeaveLookup::class)->withoutOnLeave(array_values(array_unique(array_filter($ids))));
     }
 
     /** @return int[] */

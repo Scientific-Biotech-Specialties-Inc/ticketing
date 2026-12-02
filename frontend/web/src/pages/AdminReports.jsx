@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { exportAdminReport, getAdminReports, getDepartments } from '@/services/ticketService';
 import { useBranch } from '@/context/BranchContext';
+import usePredictiveAnalyticsEnabled from '@/hooks/usePredictiveAnalyticsEnabled';
 import BranchSelector from '@/components/BranchSelector';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -108,7 +109,13 @@ const PAGE_SIZE = 25;
 
 export default function AdminReports() {
   const { selectedBranch, selectedBranchId, isSuperAdmin, branches = [], setSelectedBranchId } = useBranch();
+  const { enabled: predictiveEnabled } = usePredictiveAnalyticsEnabled();
   const branchName = selectedBranch?.name || (isSuperAdmin ? 'All Branches' : 'Main Branch');
+
+  const availableReportTypes = useMemo(
+    () => (predictiveEnabled ? REPORT_TYPES : REPORT_TYPES.filter((r) => r.id !== 'predictive_risk')),
+    [predictiveEnabled]
+  );
 
   // ─── Filter Configuration State (TS061 Criteria) ──────────────────────────
   const [selectedReportType, setSelectedReportType] = useState(REPORT_TYPES[0].id);
@@ -159,8 +166,14 @@ export default function AdminReports() {
 
   // Active report definition
   const currentReportDef = useMemo(() => {
-    return REPORT_TYPES.find((r) => r.id === selectedReportType) || REPORT_TYPES[0];
-  }, [selectedReportType]);
+    return availableReportTypes.find((r) => r.id === selectedReportType) || availableReportTypes[0];
+  }, [availableReportTypes, selectedReportType]);
+
+  useEffect(() => {
+    if (!predictiveEnabled && selectedReportType === 'predictive_risk') {
+      setSelectedReportType('ticket_volume');
+    }
+  }, [predictiveEnabled, selectedReportType]);
 
   const activeHeaders = useMemo(() => {
     return Array.isArray(previewHeaders) && previewHeaders.length > 0
@@ -397,7 +410,7 @@ export default function AdminReports() {
               onChange={(e) => setSelectedReportType(e.target.value)}
               className="h-10 w-full rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
             >
-              {REPORT_TYPES.map((r) => (
+              {availableReportTypes.map((r) => (
                 <option key={r.id} value={r.id}>{r.name}</option>
               ))}
             </select>

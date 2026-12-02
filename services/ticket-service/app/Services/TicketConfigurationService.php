@@ -742,6 +742,37 @@ class TicketConfigurationService
     }
 
     /**
+     * Determine whether predictive analytics features are globally enabled.
+     */
+    public static function isPredictiveAnalyticsEnabled(): bool
+    {
+        $cacheKey = 'ticket:config:predictive_analytics';
+        $fallbackKey = 'ticket:config:predictive_analytics:last_known_good';
+
+        try {
+            $cached = Cache::get($cacheKey);
+            if ($cached !== null) {
+                return (bool) (is_array($cached) ? ($cached['enabled'] ?? true) : $cached);
+            }
+
+            $configUrl = rtrim((string) env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000'), '/');
+            $response = Http::timeout(3)->get("{$configUrl}/api/ticket-configurations/predictive-analytics");
+            if ($response->successful()) {
+                $json = $response->json();
+                $enabled = (bool) ($json['enabled'] ?? $json['value']['enabled'] ?? true);
+                Cache::put($cacheKey, ['enabled' => $enabled], 60);
+                Cache::forever($fallbackKey, $enabled ? 1 : 0);
+                return $enabled;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Failed fetching predictive_analytics config: ' . $e->getMessage());
+        }
+
+        $fallback = Cache::get($fallbackKey);
+        return $fallback === null ? true : (bool) $fallback;
+    }
+
+    /**
      * Retrieve log level.
      */
     public static function getLogLevel(): string

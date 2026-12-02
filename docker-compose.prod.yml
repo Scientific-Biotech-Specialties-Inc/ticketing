@@ -340,6 +340,54 @@ services:
         aliases:
           - employee-service
 
+  # Employee Service Scheduler (leave handover safety net, internal ticket auto close)
+  employee-scheduler:
+    build:
+      context: ./services/employee-service
+    container_name: employee-scheduler-prod
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${EMPLOYEE_SERVICE_APP_KEY}
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      BROADCAST_DRIVER: reverb
+      QUEUE_CONNECTION: redis
+      SESSION_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REVERB_APP_ID: ${REVERB_APP_ID:-local}
+      REVERB_APP_KEY: ${REVERB_APP_KEY:-local}
+      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-local}
+      REVERB_HOST: reverb
+      REVERB_PORT: 6001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
+    command: php artisan schedule:work
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      employee-service:
+        condition: service_started
+    networks:
+      - default
+
   # 10. Configuration Service (Port 8000)
   configuration-service:
     build:
@@ -457,6 +505,7 @@ services:
       CACHE_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
       # Same technical department override as ticket-service (spec 0050). Empty means the departments table.
       TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
     depends_on:
@@ -492,6 +541,7 @@ services:
       CACHE_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
       TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
     command: php artisan schedule:work
     depends_on:

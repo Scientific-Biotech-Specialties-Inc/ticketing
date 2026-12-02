@@ -26,6 +26,7 @@ import {
 import NotificationModal from '@/components/NotificationModal';
 import BranchSelector from '@/components/BranchSelector';
 import EtlPipelinePanel from '@/components/superadmin/EtlPipelinePanel';
+import PredictiveAnalyticsSettingsPanel from '@/components/superadmin/PredictiveAnalyticsSettingsPanel';
 import { useBranch } from '@/context/BranchContext';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -1135,8 +1136,18 @@ export default function SuperAdminSettings() {
           </section>
         )}
 
-        {/* Data & Integrations: ETL pipeline status and manual runs */}
-        {(activeTab === 'all' || activeTab === 'data') && <EtlPipelinePanel />}
+        {/* Data & Integrations: Predictive Analytics toggle + ETL pipeline status and manual runs */}
+        {(activeTab === 'all' || activeTab === 'data') && (
+          <>
+            <PredictiveAnalyticsSettingsPanel
+              onSuccess={showSuccess}
+              onError={showError}
+              onConfirm={showConfirm}
+              onCloseConfirm={closeNotif}
+            />
+            <EtlPipelinePanel />
+          </>
+        )}
       </div>
 
       {/* Global Notification Modal */}

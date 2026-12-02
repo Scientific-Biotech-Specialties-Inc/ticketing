@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Events\LogLevelUpdated;
 use App\Events\NotificationRoutingUpdated;
+use App\Events\PredictiveAnalyticsConfigUpdated;
 use App\Events\SystemStatusUpdated;
 use App\Events\TicketWindowConfigUpdated;
 use App\Models\TicketConfiguration;
@@ -161,6 +162,9 @@ class TicketConfigurationController extends Controller
         ],
         'log_level' => [
             'level' => 'Info',
+        ],
+        'predictive_analytics' => [
+            'enabled' => true,
         ],
         'messaging' => [
             'default_participants' => 'customer_cs',
@@ -767,6 +771,31 @@ class TicketConfigurationController extends Controller
     public function updateLogLevel(Request $request): JsonResponse
     {
         return $this->update($request, 'log_level');
+    }
+
+    /**
+     * Dedicated endpoint to view predictive analytics toggle state.
+     */
+    public function showPredictiveAnalytics(): JsonResponse
+    {
+        $value = TicketConfiguration::getByKey('predictive_analytics', $this->defaults['predictive_analytics']);
+        $enabled = is_array($value)
+            ? (bool) ($value['enabled'] ?? true)
+            : (bool) $value;
+
+        return response()->json([
+            'key' => 'predictive_analytics',
+            'value' => ['enabled' => $enabled],
+            'enabled' => $enabled,
+        ]);
+    }
+
+    /**
+     * Dedicated endpoint to update predictive analytics toggle state independently.
+     */
+    public function updatePredictiveAnalytics(Request $request): JsonResponse
+    {
+        return $this->update($request, 'predictive_analytics');
     }
 
     /**
@@ -1516,6 +1545,72 @@ class TicketConfigurationController extends Controller
                     'level' => $newLevel,
                 ]);
 
+            case 'predictive_analytics':
+                $enabledInput = is_array($payload) && array_key_exists('enabled', $payload)
+                    ? $payload['enabled']
+                    : $request->input('enabled');
+
+                $validator = Validator::make(['enabled' => $enabledInput], [
+                    'enabled' => 'required|boolean',
+                ], [
+                    'enabled.required' => 'The enabled flag is required.',
+                    'enabled.boolean' => 'The enabled flag must be true or false.',
+                ]);
+
+                if ($validator->fails()) {
+                    return response()->json([
+                        'message' => 'Validation Error: Invalid predictive analytics configuration.',
+                        'errors' => $validator->errors(),
+                    ], 422);
+                }
+
+                $newEnabled = (bool) $validator->validated()['enabled'];
+                $before = TicketConfiguration::getByKey('predictive_analytics', $this->defaults['predictive_analytics']);
+                $oldEnabled = is_array($before) ? (bool) ($before['enabled'] ?? true) : (bool) $before;
+
+                $value = ['enabled' => $newEnabled];
+                $record = TicketConfiguration::setByKey('predictive_analytics', $value);
+
+                try {
+                    Cache::forever('system:config:predictive_analytics', $newEnabled ? '1' : '0');
+                    Redis::set('system:config:predictive_analytics', json_encode($value));
+                } catch (\Throwable $e) {
+                    Log::warning('Failed setting Redis predictive_analytics flag: ' . $e->getMessage());
+                }
+                $this->clearConfigCache('predictive_analytics');
+
+                $actingUserId = $request->user()?->emp_id ?? $request->user()?->id ?? null;
+                try {
+                    event(new PredictiveAnalyticsConfigUpdated($value, $actingUserId));
+                } catch (\Throwable $e) {
+                    Log::warning('Broadcasting PredictiveAnalyticsConfigUpdated failed: ' . $e->getMessage());
+                }
+
+                $oldLabel = $oldEnabled ? 'Enabled' : 'Disabled';
+                $newLabel = $newEnabled ? 'Enabled' : 'Disabled';
+                $auditText = $newEnabled
+                    ? "Enabled Predictive Analytics ({$oldLabel} -> {$newLabel}). Predictive dashboards, forecast reports, and scheduled forecast runs are active."
+                    : "Disabled Predictive Analytics ({$oldLabel} -> {$newLabel}). Predictive dashboards, forecast reports, and scheduled forecast runs are paused.";
+
+                $this->logAudit(
+                    $request,
+                    'config_update',
+                    'Data & Integrations',
+                    'Predictive Analytics',
+                    $auditText,
+                    ['enabled' => $oldEnabled],
+                    ['enabled' => $newEnabled]
+                );
+
+                return response()->json([
+                    'message' => $newEnabled
+                        ? 'Predictive analytics enabled successfully.'
+                        : 'Predictive analytics disabled successfully.',
+                    'key' => 'predictive_analytics',
+                    'value' => $record->value,
+                    'enabled' => $newEnabled,
+                ]);
+
             case 'messaging':
                 $validator = Validator::make($payload, [
                     'default_participants' => 'sometimes|string',
@@ -1732,6 +1827,15 @@ class TicketConfigurationController extends Controller
                 event(new LogLevelUpdated('Info', null));
             } catch (\Throwable $e) {}
             $this->clearConfigCache('log_level');
+        }
+
+        if ($normalizedKey === 'predictive_analytics') {
+            try {
+                Cache::forever('system:config:predictive_analytics', '1');
+                Redis::set('system:config:predictive_analytics', json_encode($defaultValue));
+                event(new PredictiveAnalyticsConfigUpdated($defaultValue, null));
+            } catch (\Throwable $e) {}
+            $this->clearConfigCache('predictive_analytics');
         }
 
         if ($normalizedKey === 'company_info') {

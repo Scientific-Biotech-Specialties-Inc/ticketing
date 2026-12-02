@@ -2,8 +2,10 @@
 
 namespace App\Console\Commands;
 
+use App\Services\PredictiveConfigService;
 use App\Services\TicketForecastService;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 class CalculateTicketForecastsCommand extends Command
 {
@@ -24,8 +26,15 @@ class CalculateTicketForecastsCommand extends Command
     /**
      * Execute the console command.
      */
-    public function handle(TicketForecastService $forecastService): int
+    public function handle(TicketForecastService $forecastService, PredictiveConfigService $predictiveConfig): int
     {
+        if (!$predictiveConfig->isEnabled()) {
+            $message = 'Predictive analytics is disabled by configuration; skipping forecast calculation.';
+            Log::info($message);
+            $this->info($message);
+            return Command::SUCCESS;
+        }
+
         $horizon = (int) $this->option('horizon');
         $this->info("Calculating ticket volume forecasts (horizon: {$horizon} days)...");
 

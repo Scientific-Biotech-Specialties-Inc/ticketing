@@ -37,6 +37,7 @@ class EscalationStepUpService
 
     public const STEP_UP_WINDOW_ELAPSED = 'window_elapsed';
     public const STEP_UP_TEAM_LEAD_INACTIVE = 'team_lead_inactive';
+    public const STEP_UP_TEAM_LEAD_ON_LEAVE = 'team_lead_on_leave';
 
     public const NOTIFY_REMINDER = 'escalation_step_up_reminder';
     public const NOTIFY_STEPPED_UP = 'escalation_stepped_up';
@@ -423,8 +424,8 @@ class EscalationStepUpService
                     continue;
                 }
 
-                if ($this->allTeamLeadsInactive($timer)) {
-                    $counts['stepped_up'] += (int) $this->stepUp($timer, $ticket, self::STEP_UP_TEAM_LEAD_INACTIVE);
+                if ($unavailable = $this->teamLeadsUnavailableReason($timer)) {
+                    $counts['stepped_up'] += (int) $this->stepUp($timer, $ticket, $unavailable);
                     continue;
                 }
 
@@ -496,9 +497,11 @@ class EscalationStepUpService
         $ticketId = (int) $ticket->ticket_ID;
         $priorityName = (string) (DB::table('ticket_priorities')->where('priority_ID', $timer->priority_ID)->value('priority_name') ?? 'this priority');
         $window = $this->formatWindow((int) $timer->window_minutes, (string) $timer->clock);
-        $text = $reason === self::STEP_UP_TEAM_LEAD_INACTIVE
-            ? 'Team lead no longer active: escalated automatically to the branch admin.'
-            : "No team lead action within {$window} ({$priorityName}): escalated automatically to the branch admin.";
+        $text = match ($reason) {
+            self::STEP_UP_TEAM_LEAD_INACTIVE => 'Team lead no longer active: escalated automatically to the branch admin.',
+            self::STEP_UP_TEAM_LEAD_ON_LEAVE => 'Team lead on leave: escalated automatically to the branch admin.',
+            default => "No team lead action within {$window} ({$priorityName}): escalated automatically to the branch admin.",
+        };
 
         $result = app(EscalationChain::class)->stepUpToBranchAdmin(
             $ticket,
@@ -521,9 +524,11 @@ class EscalationStepUpService
             'timer_id' => (int) $timer->id,
             'step_up_reason' => $reason,
             'branch_admin_ids' => $result['data']['branch_admin_ids'] ?? [],
-            'message' => $reason === self::STEP_UP_TEAM_LEAD_INACTIVE
-                ? 'Moved automatically to the branch admin: no team lead on this escalation is active anymore.'
-                : "Moved automatically to the branch admin after {$window} with no team lead action.",
+            'message' => match ($reason) {
+                self::STEP_UP_TEAM_LEAD_INACTIVE => 'Moved automatically to the branch admin: no team lead on this escalation is active anymore.',
+                self::STEP_UP_TEAM_LEAD_ON_LEAVE => 'Moved automatically to the branch admin: every team lead on this escalation is inactive or on leave.',
+                default => "Moved automatically to the branch admin after {$window} with no team lead action.",
+            },
         ]);
 
         $ref = TicketNumberGeneratorService::refFor($ticketId, $ticket->ticket_number ?? null);
@@ -665,14 +670,25 @@ class EscalationStepUpService
         return (int) floor($windowMinutes * $percent / 100);
     }
 
-    private function allTeamLeadsInactive(object $timer): bool
+    /**
+     * Why nobody on the timer can act anymore, or null when a team lead can. Every team lead
+     * inactive keeps team_lead_inactive; any mix of inactive and on leave is team_lead_on_leave.
+     * A step up is final: nothing reverts when a team lead returns.
+     */
+    private function teamLeadsUnavailableReason(object $timer): ?string
     {
         $ids = $this->decodeIds($timer->team_lead_ids);
         if (empty($ids)) {
-            return true;
+            return self::STEP_UP_TEAM_LEAD_INACTIVE;
         }
 
-        return !DB::table('employees')->whereIn('emp_id', $ids)->where('is_active', 1)->exists();
+        $active = DB::table('employees')->whereIn('emp_id', $ids)->where('is_active', 1)
+            ->pluck('emp_id')->map(fn ($id) => (int) $id)->all();
+        if (empty($active)) {
+            return self::STEP_UP_TEAM_LEAD_INACTIVE;
+        }
+
+        return empty(app(ActiveLeaveLookup::class)->withoutOnLeave($active)) ? self::STEP_UP_TEAM_LEAD_ON_LEAVE : null;
     }
 
     /** @return int[] the CS who escalated; none for system (SLA breach) escalations */
