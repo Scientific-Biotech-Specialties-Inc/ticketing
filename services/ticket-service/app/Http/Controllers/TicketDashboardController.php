@@ -221,6 +221,14 @@ class TicketDashboardController extends Controller
             ], 422);
         }
 
+        if ($reportType === 'predictive_risk' && !\App\Services\TicketConfigurationService::isPredictiveAnalyticsEnabled()) {
+            return response()->json([
+                'status' => 'disabled',
+                'code' => 'predictive_analytics_disabled',
+                'message' => 'Predictive analytics is currently disabled by the system administrator.',
+            ], 403);
+        }
+
         $data = $this->dashboardService->getAdminReports($user, $filters, $forceRefresh);
         return response()->json($data);
     }

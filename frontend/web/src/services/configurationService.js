@@ -750,3 +750,83 @@ export async function resetMessagingConfiguration() {
   return response.data?.value || response.data;
 }
 
+// ---------------------------------------------------------------------------
+// Predictive Analytics Feature Toggle
+// ---------------------------------------------------------------------------
+
+export const PREDICTIVE_ANALYTICS_CONFIG_CACHE_KEY = 'predictive_analytics_config';
+
+/**
+ * Retrieve cached predictive analytics config from localStorage, or null if absent.
+ */
+export function getCachedPredictiveAnalyticsConfig() {
+  try {
+    const raw = localStorage.getItem(PREDICTIVE_ANALYTICS_CONFIG_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.enabled === 'boolean') {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+/**
+ * Persist predictive analytics config in localStorage and notify open views.
+ */
+export function setCachedPredictiveAnalyticsConfig(config) {
+  const normalized = { enabled: Boolean(config?.enabled ?? config ?? true) };
+  try {
+    localStorage.setItem(PREDICTIVE_ANALYTICS_CONFIG_CACHE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(new CustomEvent('predictive_analytics_config_updated', { detail: normalized }));
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
+
+/**
+ * Fetch the global predictive analytics enabled configuration.
+ * @returns {Promise<{ enabled: boolean }>}
+ */
+export async function getPredictiveAnalyticsConfig() {
+  const response = await configClient.get('/ticket-configurations/predictive-analytics');
+  const val = response.data?.value || response.data;
+  const enabled = typeof val?.enabled === 'boolean'
+    ? val.enabled
+    : Boolean(response.data?.enabled ?? true);
+  return setCachedPredictiveAnalyticsConfig({ enabled });
+}
+
+/**
+ * Enable or disable predictive analytics globally.
+ * @param {boolean} enabled
+ * @returns {Promise<{ enabled: boolean }>}
+ */
+export async function updatePredictiveAnalyticsConfig(enabled) {
+  const response = await configClient.put('/ticket-configurations/predictive-analytics', {
+    enabled: Boolean(enabled),
+  });
+  const val = response.data?.value || response.data;
+  const nextEnabled = typeof val?.enabled === 'boolean'
+    ? val.enabled
+    : Boolean(response.data?.enabled ?? enabled);
+  return setCachedPredictiveAnalyticsConfig({ enabled: nextEnabled });
+}
+
+/**
+ * Reset predictive analytics configuration back to factory defaults (enabled: true).
+ * @returns {Promise<{ enabled: boolean }>}
+ */
+export async function resetPredictiveAnalyticsConfig() {
+  const response = await configClient.post('/ticket-configurations/predictive-analytics/reset');
+  const val = response.data?.value || response.data;
+  const nextEnabled = typeof val?.enabled === 'boolean'
+    ? val.enabled
+    : Boolean(response.data?.enabled ?? true);
+  return setCachedPredictiveAnalyticsConfig({ enabled: nextEnabled });
+}
+

@@ -372,6 +372,59 @@ services:
       reverb:
         condition: service_started
 
+  # Runs employee-service's scheduled jobs (the leave handover safety net and internal ticket
+  # auto close). Without this container the jobs listed by `php artisan schedule:list` never execute.
+  employee-scheduler:
+    # Shares the image already built for employee-service, so no second build is needed.
+    image: ${COMPOSE_PROJECT_NAME:-enterprise-ticketing-system}-employee-service
+    build:
+      context: ./services/employee-service
+    container_name: employee-scheduler
+    volumes:
+      - ./services/employee-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - employee-service-vendor:/var/www/vendor
+    networks:
+      - default
+      - shared-capstone-network
+    environment:
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      BROADCAST_DRIVER: reverb
+      QUEUE_CONNECTION: redis
+      SESSION_DRIVER: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REVERB_APP_ID: local
+      REVERB_APP_KEY: local
+      REVERB_APP_SECRET: local
+      REVERB_HOST: reverb
+      REVERB_PORT: 6001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
+    command: >
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan schedule:work"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      employee-service:
+        condition: service_started
+
   notification-service:
     build:
       context: ./services/notification-service
@@ -483,6 +536,7 @@ services:
       DB_DATABASE: ${MYSQL_DATABASE}
       DB_USERNAME: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
       # Same technical department override as ticket-service (spec 0050). Empty means the departments table.
       TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
     depends_on:
@@ -516,6 +570,7 @@ services:
       DB_DATABASE: ${MYSQL_DATABASE}
       DB_USERNAME: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
       TICKETING_TECHNICAL_DEPARTMENTS: ${TICKETING_TECHNICAL_DEPARTMENTS:-}
     # analytics-service installs vendor/ into the shared volume and writes .env on first start; wait for both.
     command: >

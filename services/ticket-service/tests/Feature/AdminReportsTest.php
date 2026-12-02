@@ -876,4 +876,42 @@ class AdminReportsTest extends TestCase
         $this->assertArrayHasKey('open_tickets', $vol->json('summary'));
         $this->assertArrayHasKey('unassigned_tickets', $vol->json('summary'));
     }
+
+    public function test_predictive_risk_report_and_export_return_403_when_predictive_analytics_disabled(): void
+    {
+        Cache::flush();
+
+        \Illuminate\Support\Facades\Http::fake([
+            '*/api/ticket-configurations/predictive-analytics' => \Illuminate\Support\Facades\Http::response([
+                'key' => 'predictive_analytics',
+                'enabled' => false,
+                'value' => ['enabled' => false],
+            ], 200),
+        ]);
+
+        $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/admin/reports?report_type=predictive_risk&branch_id=all')
+            ->assertStatus(403)
+            ->assertJson([
+                'status' => 'disabled',
+                'code' => 'predictive_analytics_disabled',
+            ]);
+
+        $this->actingAs($this->superAdmin, 'api')
+            ->postJson('/api/admin/reports/export', [
+                'report_type' => 'predictive_risk',
+                'format' => 'csv',
+                'filters' => ['branch_id' => 'all'],
+            ])
+            ->assertStatus(403)
+            ->assertJson([
+                'status' => 'disabled',
+                'code' => 'predictive_analytics_disabled',
+            ]);
+
+        // Other report types remain accessible.
+        $this->actingAs($this->superAdmin, 'api')
+            ->getJson('/api/admin/reports?report_type=ticket_volume&branch_id=all')
+            ->assertOk();
+    }
 }

@@ -96,8 +96,10 @@ class EscalationChain
             'first_level' => $hasLead ? self::LEVEL_TEAM_LEAD : self::LEVEL_BRANCH_ADMIN,
             'departments' => $departments,
             'branch_admins' => $admins->map(fn ($a) => $this->person($a))->values()->all(),
-            // False when the ticket's branch has no branch admin: the escalation stops at the team lead.
+            // False when the ticket's branch has no available branch admin: the escalation stops at the team lead.
             'has_branch_admin' => $admins->isNotEmpty(),
+            // True when the branch has branch admins but every one of them is on leave today.
+            'branch_admin_on_leave' => $admins->isEmpty() && !empty($this->branchAdminIds($ticket, true)),
         ];
     }
 
@@ -170,7 +172,8 @@ class EscalationChain
      */
     private function teamLeadsForDepartment(object $ticket, ?string $departmentName): \Illuminate\Support\Collection
     {
-        return $this->inBranch(DB::table('employees'), $this->sla->ticketBranchId($ticket))
+        // Team leads on approved leave today are left out, so this fallback never brings them back in.
+        return app(ActiveLeaveLookup::class)->excludeOnLeave($this->inBranch(DB::table('employees'), $this->sla->ticketBranchId($ticket)))
             ->where('is_active', 1)
             ->when($departmentName !== null, fn ($q) => $q->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [strtolower(trim($departmentName))]))
             ->when($departmentName === null, fn ($q) => \Ticketing\Auth\Access\TicketingAccess::onlyTicketingEmployees($q))
@@ -187,17 +190,26 @@ class EscalationChain
      * Active branch admins of the ticket's branch. Empty when the branch has none: there is no
      * fallback, so the escalation stays with the team lead.
      *
+     * Branch admins on approved leave today are left out, so a branch whose admins are all away
+     * behaves exactly like a branch with no branch admin. $includeOnLeave keeps them, for notices
+     * they should read on return (customer feedback).
+     *
      * @return int[]
      */
-    public function branchAdminIds(object $ticket): array
+    public function branchAdminIds(object $ticket, bool $includeOnLeave = false): array
     {
-        return $this->branchAdminIdsForBranch($this->sla->ticketBranchId($ticket));
+        return $this->branchAdminIdsForBranch($this->sla->ticketBranchId($ticket), $includeOnLeave);
     }
 
     /** @return int[] */
-    private function branchAdminIdsForBranch(int $branchId): array
+    private function branchAdminIdsForBranch(int $branchId, bool $includeOnLeave = false): array
     {
-        return $this->inBranch(DB::table('employees'), $branchId)
+        $query = $this->inBranch(DB::table('employees'), $branchId);
+        if (!$includeOnLeave) {
+            $query = app(ActiveLeaveLookup::class)->excludeOnLeave($query);
+        }
+
+        return $query
             ->where('is_active', 1)
             ->whereRaw('LOWER(TRIM(COALESCE(role, ""))) = ?', ['admin'])
             ->orderBy('emp_id')

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { triggerEtlSync } from '@/services/ticketService';
 import useEtlSyncStatus from '@/hooks/useEtlSyncStatus';
+import usePredictiveAnalyticsEnabled from '@/hooks/usePredictiveAnalyticsEnabled';
 import { formatDisplayDate } from '@/utils/dateUtils';
 
 const STATE_BADGE = {
@@ -19,8 +20,11 @@ const STATE_BADGE = {
  */
 export default function EtlPipelinePanel() {
   const { status, error: statusError, reload } = useEtlSyncStatus({ refreshMs: 0 });
+  const { enabled: predictiveEnabled } = usePredictiveAnalyticsEnabled();
   const [running, setRunning] = useState(null);
   const [message, setMessage] = useState(null);
+
+  const isPredictivePaused = !predictiveEnabled || status?.predictive_enabled === false;
 
   const run = async (fullSync) => {
     setRunning(fullSync ? 'full' : 'incremental');
@@ -52,7 +56,11 @@ export default function EtlPipelinePanel() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 id="section-data-heading" className="text-base font-bold text-slate-dark">Data Pipeline (ETL)</h2>
-              {badge && <Badge variant={badge.variant} size="sm">{badge.label}</Badge>}
+              {isPredictivePaused ? (
+                <Badge variant="medium-warning" size="sm">Paused</Badge>
+              ) : (
+                badge && <Badge variant={badge.variant} size="sm">{badge.label}</Badge>
+              )}
             </div>
             <p className="text-xs text-slate-muted">
               Refreshes the reporting data behind the dashboards. Runs automatically every {status?.expected_interval_hours ?? 24} hours.
@@ -86,6 +94,16 @@ export default function EtlPipelinePanel() {
         </div>
       )}
 
+      {isPredictivePaused && (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+          <div>
+            <p className="font-semibold">Forecasting pipeline is paused</p>
+            <p className="mt-1">Predictive Analytics is currently disabled. Enable it above to run manual or scheduled forecast ETL syncs.</p>
+          </div>
+        </div>
+      )}
+
       {message && (
         <p role="status" className={message.type === 'success' ? 'text-xs font-medium text-emerald-700' : 'text-xs font-medium text-destructive'}>
           {message.text}
@@ -93,11 +111,11 @@ export default function EtlPipelinePanel() {
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" className="text-xs gap-2" disabled={Boolean(running)} onClick={() => run(false)}>
+        <Button variant="outline" size="sm" className="text-xs gap-2" disabled={Boolean(running) || isPredictivePaused} onClick={() => run(false)}>
           {running === 'incremental' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 text-accent" />}
           Run Incremental ETL
         </Button>
-        <Button size="sm" className="text-xs gap-2" disabled={Boolean(running)} onClick={() => run(true)}>
+        <Button size="sm" className="text-xs gap-2" disabled={Boolean(running) || isPredictivePaused} onClick={() => run(true)}>
           {running === 'full' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
           Full ETL Sync
         </Button>

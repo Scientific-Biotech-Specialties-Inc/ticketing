@@ -149,6 +149,8 @@ class AuditTimelineService
             })
             // Internal notes written before the is_internal flag was set per row must stay hidden from customers.
             ->whereNotIn('tal.action_type', ['internal_note', 'internal_note_added'])
+            // Handovers while an assignee is on leave are staff only, even if a row lost its is_internal flag.
+            ->where('tal.action_type', '!=', 'leave_handover')
             // Reassignment requests, reasons and outcomes are internal handling and never shown to customers.
             ->where('tal.action_type', 'not like', '%reassign%')
             ->where(function ($sub) {
@@ -369,6 +371,9 @@ class AuditTimelineService
                 $target = ($details['to'] ?? '') === 'members' ? 'members' : ($details['to_department'] ?? 'another department');
                 return 'Rerouted from ' . ($details['from_department'] ?? 'the department') . " to {$target}"
                     . (!empty($details['actor_name']) ? ' by ' . $details['actor_name'] : '');
+            // A ticket handed over while its assignee is on leave; the sentence is stored at write time.
+            case 'leave_handover':
+                return $details['message'] ?? 'Handed over while the assignee is on leave';
             case 'manager_reassignment_acknowledged':
                 return 'Manager reassignment acknowledged by Customer Service';
             // The escalation countdown to the branch admin; the sentence is stored at write time.

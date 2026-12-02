@@ -254,6 +254,11 @@ class EmployeeReassignmentService
                         ],
                     ];
                 }
+                // A request that was pending onto someone who has since gone on leave stays pending;
+                // approving it is refused so the requester can cancel and ask again.
+                if ($refusal = app(ActiveLeaveLookup::class)->assignmentRefusal([(int) $candidateId])) {
+                    return $refusal;
+                }
                 $eligibility = \App\Http\Controllers\EmployeeDirectoryController::checkEligibility($newEmp, $ticket, $track);
                 if (!$eligibility['eligible']) {
                     $name = trim(($newEmp->first_name ?? '') . ' ' . ($newEmp->last_name ?? ''));

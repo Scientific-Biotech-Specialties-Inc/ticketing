@@ -1006,6 +1006,8 @@ export const departmentRoutingErrorMessage = (err, fallback = 'Something went wr
   const messages = {
     DEPARTMENT_NOT_ROUTABLE: 'This department no longer accepts routed tickets. Pick another one.',
     DEPARTMENT_HAS_NO_MANAGER: 'This department has no active manager right now. Pick another one.',
+    DEPARTMENT_MANAGERS_ON_LEAVE: 'Every manager of this department is on leave. Pick another one.',
+    TICKET_ON_HOLD: 'This ticket is On Hold. Accept it or assign it to your team instead of returning it to CS.',
     NEEDS_CLASSIFICATION: 'Classify this ticket before you route it.',
     INVALID_TICKET_TRANSITION: 'This ticket cannot be routed from its current status.',
     DEPARTMENT_ALREADY_CLAIMED: 'Another manager already acted on this ticket.',
@@ -2256,6 +2258,23 @@ export const cancelLeaveRequest = async (id) => {
 export const getLeaveRequestsForApproval = async (status = '') => {
   const params = status ? { status } : {};
   const response = await employeeClient.get('/leave-requests', { params });
+  return response.data;
+};
+
+/** The leaver's open tickets and the handover decision for each (handover actors only). */
+export const getLeaveHandover = async (id) => {
+  const response = await employeeClient.get(`/leave-requests/${id}/handover`);
+  return response.data;
+};
+
+/**
+ * Save several handover decisions at once. Each item succeeds or fails on its own:
+ * { ticket_id, action: 'reassign' | 'queue' | 'keep' | 'drop_escalation', employee_ids?, override_reason? }.
+ */
+export const saveLeaveHandover = async (id, items) => {
+  const response = await employeeClient.post(`/leave-requests/${id}/handover`, { items });
+  window.dispatchEvent(new Event(LEAVE_REQUESTS_CHANGED));
+  notifyCsTicketRefresh();
   return response.data;
 };
 

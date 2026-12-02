@@ -51,10 +51,14 @@ class EmployeeLeaveService
             ->orderByDesc('id')
             ->get();
 
+        $moved = $this->handovers()->movedTicketsByLeave($rows->pluck('id')->map(fn ($id) => (int) $id)->all());
+
         return [
             'status' => 200,
             'data' => [
-                'requests' => $rows->map(fn ($r) => $this->formatLeave($r, $employee, $user))->values()->all(),
+                'requests' => $rows->map(fn ($r) => $this->formatLeave($r, $employee, $user) + [
+                    'handovers' => $moved[(int) $r->id] ?? [],
+                ])->values()->all(),
                 'approver_label' => $this->approverTierLabel($this->determineApproverTier($employee, $user)),
             ],
         ];
@@ -189,8 +193,10 @@ class EmployeeLeaveService
             ->keyBy('emp_id');
 
         $openTicketCounts = $this->openTicketCountsByEmployee($rows->pluck('emp_id')->unique()->all());
+        $handoverActorEmp = $this->handovers()->employeeFor($user);
 
         $visible = [];
+        $visibleRows = [];
         $pendingCount = 0;
 
         foreach ($rows as $row) {
@@ -198,7 +204,10 @@ class EmployeeLeaveService
             if (!$requester) {
                 continue;
             }
-            if (!$this->canActorView($user, $actorEmp, $row, $requester)) {
+            // Handover actors also see leaves outside their approver tier, to hand over the tickets;
+            // approving or rejecting still follows the approver tier rules.
+            $canHandover = $this->handovers()->actorRole($user, $handoverActorEmp, $requester) !== null;
+            if (!$this->canActorView($user, $actorEmp, $row, $requester) && !$canHandover) {
                 continue;
             }
             $canAct = $row->status === self::STATUS_PENDING && $this->canActorApprove($user, $actorEmp, $row, $requester);
@@ -211,7 +220,13 @@ class EmployeeLeaveService
                 null,
                 $canAct,
                 (int) ($openTicketCounts[$row->emp_id] ?? 0)
-            );
+            ) + ['can_handover' => $canHandover];
+            $visibleRows[] = $row;
+        }
+
+        $handoverPending = $this->handovers()->pendingCounts($visibleRows);
+        foreach ($visible as $i => $request) {
+            $visible[$i]['handover_pending_count'] = $request['can_handover'] ? ($handoverPending[$request['id']] ?? 0) : 0;
         }
 
         return [
@@ -253,6 +268,21 @@ class EmployeeLeaveService
             return ['status' => 409, 'data' => ['message' => 'This leave request has already been processed.']];
         }
 
+        // A leave is approved only once nothing is left with the employee: every open ticket must be
+        // reassigned, returned to the department queue, or dropped from its escalation first.
+        // Rejecting is never blocked.
+        if ($action === 'approve') {
+            $stillOpen = $this->openTicketCountsByEmployee([(int) $leave->emp_id])[(int) $leave->emp_id] ?? 0;
+            if ($stillOpen > 0) {
+                return ['status' => 409, 'data' => [
+                    'message' => "Hand over this employee's {$stillOpen} open " . ($stillOpen === 1 ? 'ticket' : 'tickets')
+                        . ' (reassign or return to the department queue) before approving the leave.',
+                    'code' => 'HANDOVER_REQUIRED',
+                    'open_tickets_count' => $stillOpen,
+                ]];
+            }
+        }
+
         $newStatus = $action === 'approve' ? self::STATUS_APPROVED : self::STATUS_REJECTED;
         $actorName = $actorEmp
             ? trim(($actorEmp->first_name ?? '') . ' ' . ($actorEmp->last_name ?? ''))
@@ -275,10 +305,13 @@ class EmployeeLeaveService
             'data' => [
                 'message' => $newStatus === self::STATUS_APPROVED
                     ? ($openCount > 0
-                        ? "Leave request approved. Reminder: employee currently has {$openCount} active ticket(s) that may need reassignment."
+                        ? "Leave request approved. The employee has {$openCount} open ticket(s) to hand over."
                         : 'Leave request approved.')
                     : 'Leave request rejected.',
-                'request' => $this->formatLeave($leave->fresh(), $requester, null, false, $openCount),
+                'request' => $this->formatLeave($leave->fresh(), $requester, null, false, $openCount) + [
+                    'can_handover' => $this->handovers()->actorRole($user, $this->handovers()->employeeFor($user), $requester) !== null,
+                    'handover_pending_count' => $this->handovers()->pendingCounts([$leave->fresh()])[(int) $leave->id] ?? 0,
+                ],
                 'active_open_tickets_count' => $openCount,
             ],
         ];
@@ -290,35 +323,7 @@ class EmployeeLeaveService
      */
     public function activeLeavesByEmpIds(array $empIds = [], ?string $onDate = null): array
     {
-        try {
-            if (!Schema::hasTable('employee_leave_requests')) {
-                return [];
-            }
-            $today = $onDate ?: $this->todayInBusinessTz();
-            $query = EmployeeLeaveRequest::query()
-                ->where('status', self::STATUS_APPROVED)
-                ->where('start_date', '<=', $today)
-                ->where('end_date', '>=', $today);
-
-            if (!empty($empIds)) {
-                $query->whereIn('emp_id', array_map('intval', $empIds));
-            }
-
-            $map = [];
-            foreach ($query->get() as $leave) {
-                $map[(int) $leave->emp_id] = [
-                    'id' => (int) $leave->id,
-                    'leave_type' => $leave->leave_type,
-                    'start_date' => $leave->start_date->format('Y-m-d'),
-                    'end_date' => $leave->end_date->format('Y-m-d'),
-                    'reason' => $leave->reason,
-                ];
-            }
-
-            return $map;
-        } catch (\Throwable $e) {
-            return [];
-        }
+        return app(ActiveLeaveLookup::class)->activeLeavesByEmpIds($empIds, $onDate);
     }
 
     /**
@@ -479,12 +484,8 @@ class EmployeeLeaveService
                 return [];
             }
 
-            return DB::table('ticket_assignments as ta')
-                ->join('tickets as t', 'ta.ticket_ID', '=', 't.ticket_ID')
-                ->join('ticket_statuses as ts', 't.ticket_status_ID', '=', 'ts.status_ID')
-                ->whereIn('ta.employee_ID', array_map('intval', $empIds))
-                ->whereNotIn('ta.assignment_status', [DepartmentRoutingService::CLOSED_STATUS, 'reassigned', 'declined', 'rejected'])
-                ->whereNotIn(DB::raw('LOWER(TRIM(ts.status_name))'), ['closed', 'resolved', 'cancelled'])
+            // Same rule as the handover list, so the count and the list always match.
+            return LeaveHandoverService::openAssignmentsQuery($empIds)
                 ->selectRaw('ta.employee_ID as emp_id, COUNT(DISTINCT ta.ticket_ID) as total')
                 ->groupBy('ta.employee_ID')
                 ->pluck('total', 'emp_id')
@@ -608,7 +609,13 @@ class EmployeeLeaveService
             'created_at' => $leave->created_at ? $leave->created_at->toISOString() : null,
             'can_act' => $canAct,
             'active_open_tickets_count' => $activeOpenTicketsCount,
+            'handover_processed_at' => $leave->handover_processed_at ? $leave->handover_processed_at->toISOString() : null,
         ];
+    }
+
+    protected function handovers(): LeaveHandoverService
+    {
+        return app(LeaveHandoverService::class);
     }
 
     protected function approverTierLabel(string $tier): string
@@ -622,12 +629,6 @@ class EmployeeLeaveService
 
     protected function todayInBusinessTz(): string
     {
-        try {
-            $config = app(BusinessHoursCalculator::class)->config();
-            $tz = (string) ($config['timezone'] ?? 'Asia/Manila');
-            return Carbon::now($tz)->toDateString();
-        } catch (\Throwable $e) {
-            return Carbon::now('Asia/Manila')->toDateString();
-        }
+        return app(ActiveLeaveLookup::class)->today();
     }
 }

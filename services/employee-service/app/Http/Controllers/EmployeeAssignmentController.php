@@ -96,6 +96,11 @@ class EmployeeAssignmentController extends Controller
             }
         }
 
+        // Nobody on approved leave today receives new work; a leave that starts later does not block.
+        if ($refusal = app(\App\Services\ActiveLeaveLookup::class)->assignmentRefusal($this->newAssigneeIds($ticketId, $validated['employee_ids']))) {
+            return response()->json($refusal['data'], $refusal['status']);
+        }
+
         // A branch admin may only assign within their own branch.
         $branchViolation = app(\App\Services\BranchAdminAssignmentScope::class)->violation($user, $ticket, $validated['employee_ids']);
         if ($branchViolation !== null) {
@@ -172,6 +177,10 @@ class EmployeeAssignmentController extends Controller
                 }
             }
 
+            if ($refusal = app(\App\Services\ActiveLeaveLookup::class)->assignmentRefusal($this->newAssigneeIds($ticketId, $validated['employee_ids']))) {
+                return response()->json($refusal['data'], $refusal['status']);
+            }
+
             // Spec 0051 (AC-12): CS assigning members takes a department routed ticket back.
             $routing = app(\App\Services\DepartmentRoutingService::class);
             if ($ticket && !empty($ticket->assigned_department_id) && $routing->canRoute($user)) {
@@ -233,6 +242,26 @@ class EmployeeAssignmentController extends Controller
             'tickets' => $tickets,
             'department_summary' => $departmentSummary,
         ]);
+    }
+
+    /**
+     * The requested assignees who do not already hold an open row on the ticket. Someone on leave
+     * who already holds the ticket can stay on it (re-saving the same list is not new work).
+     *
+     * @param  int[]  $employeeIds
+     * @return int[]
+     */
+    private function newAssigneeIds(int $ticketId, array $employeeIds): array
+    {
+        $holding = DB::table('ticket_assignments')
+            ->where('ticket_ID', $ticketId)
+            ->whereNull('completed_at')
+            ->where('assignment_status', '!=', \App\Services\DepartmentRoutingService::CLOSED_STATUS)
+            ->pluck('employee_ID')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return array_values(array_diff(array_map('intval', $employeeIds), $holding));
     }
 
     public function internalTickets(Request $request)

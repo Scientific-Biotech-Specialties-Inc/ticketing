@@ -1802,18 +1802,22 @@ class SLAService
 
             // The configured department manager, when that employee actually exists and works in
             // the assignee's branch.
+            // Managers on approved leave today are left out at every step, so no fallback adds them back.
+            $leave = app(ActiveLeaveLookup::class);
+
             if ($configKey && !empty($configured[$configKey]['id'])) {
                 $configuredManager = DB::table('employees')->where('emp_id', (int) $configured[$configKey]['id'])->first();
                 if ($configuredManager
                     && !in_array((int) $configuredManager->emp_id, $assigneeIds, true)
-                    && $this->employeeBranchId($configuredManager) === $branchId) {
+                    && $this->employeeBranchId($configuredManager) === $branchId
+                    && $leave->onLeaveIds([(int) $configuredManager->emp_id]) === []) {
                     $managers[(int) $configuredManager->emp_id] = $configuredManager;
                 }
             }
 
             // Every active manager of the department in that branch is alerted, not only the first
             // one found: a department can have several managers and each watches its escalations/breaches.
-            $deptManagers = $this->whereEmployeeBranch(DB::table('employees'), $branchId)
+            $deptManagers = $leave->excludeOnLeave($this->whereEmployeeBranch(DB::table('employees'), $branchId))
                 ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$deptLower])
                 ->where('is_active', 1)
                 ->whereNotIn('emp_id', $assigneeIds)
@@ -1823,7 +1827,7 @@ class SLAService
 
             // Older directories mark managers by role name instead of position level.
             if ($deptManagers->isEmpty()) {
-                $deptManagers = $this->whereEmployeeBranch(DB::table('employees'), $branchId)
+                $deptManagers = $leave->excludeOnLeave($this->whereEmployeeBranch(DB::table('employees'), $branchId))
                     ->whereRaw('LOWER(TRIM(COALESCE(department, ""))) = ?', [$deptLower])
                     ->where('is_active', 1)
                     ->whereNotIn('emp_id', $assigneeIds)

@@ -4,6 +4,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import AdminDashboard from './AdminDashboard';
 import * as ticketService from '@/services/ticketService';
+import * as configurationService from '@/services/configurationService';
 import * as authContextModule from '@/context/AuthContext';
 import * as exportUtils from '@/utils/reportExportUtils';
 import { BranchProvider, GLOBAL_BRANCH } from '@/context/BranchContext';
@@ -634,5 +635,25 @@ describe('AdminDashboard (Live Data and Scoping)', () => {
 
     await waitFor(() => expect(ticketService.getAdminDashboard).toHaveBeenCalled());
     expect(screen.queryByText(/waiting on you/i)).toBeNull();
+  });
+
+  it('hides Predictive Analytics tab and shows disabled message when predictive analytics is turned off', async () => {
+    localStorage.clear();
+    vi.spyOn(configurationService, 'getPredictiveAnalyticsConfig').mockResolvedValueOnce({ enabled: false });
+    vi.spyOn(authContextModule, 'useAuth').mockReturnValue({
+      user: { id: 1, role: 'admin', email: 'admin@example.com', branch_id: 1, branch: 'Cebu Branch' },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard?tab=predictive']}>
+        <BranchProvider>
+          <AdminDashboard />
+        </BranchProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Predictive Analytics is disabled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Predictive Analytics' })).toBeNull();
+    expect(ticketService.getAdminPredictiveInsights).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,8 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { DepartmentQueuePanel } from './DepartmentQueueTab';
+import { DepartmentQueuePanel, DepartmentQueueSwitch } from './DepartmentQueueTab';
+import { getDepartmentQueue, getEligibleEmployees } from '@/services/ticketService';
 
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ user: { emp_id: 20, role: 'service_manager', department: 'Service' } }),
@@ -70,5 +71,60 @@ describe('DepartmentQueuePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /Accept/i }));
     expect(screen.queryByTestId('dept-queue-detail-modal')).toBeNull();
     expect(screen.getByText('Accept this ticket?')).toBeInTheDocument();
+  });
+
+  it('never lets the team lead pick someone on leave in Assign Members', async () => {
+    getEligibleEmployees.mockResolvedValueOnce({
+      eligible_employees: [{ id: 31, name: 'Ana Engineer', department: 'Service', role: 'Engineer' }],
+      ineligible_employees: [{ id: 32, name: 'Ben Away', department: 'Service', role: 'Engineer', on_leave: true }],
+    });
+    render(
+      <MemoryRouter>
+        <DepartmentQueuePanel queue={sampleQueue} />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Assign Members/i }));
+    const away = await screen.findByTestId('delegate-person-32');
+    expect(away).toHaveTextContent('On Leave');
+    expect(away).not.toHaveTextContent('Outside Track');
+    const box = away.querySelector('input[type="checkbox"]');
+    expect(box).toBeDisabled();
+    fireEvent.click(box);
+    expect(box).not.toBeChecked();
+    expect(screen.getByTestId('delegate-person-31').querySelector('input[type="checkbox"]')).not.toBeDisabled();
+  });
+});
+
+describe('DepartmentQueueSwitch', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('places the Department Queue tab in the center between All Tickets and extra tabs, and keeps it active when selected', async () => {
+    getDepartmentQueue.mockResolvedValue({
+      department: { id: 1, name: 'Service' },
+      tickets: sampleQueue.tickets,
+    });
+
+    render(
+      <MemoryRouter>
+        <DepartmentQueueSwitch
+          view="department"
+          extraTabs={[{ key: 'mine', label: 'My Tickets (0)', content: <div>My Tickets Content</div> }]}
+        >
+          <div>All Tickets Content</div>
+        </DepartmentQueueSwitch>
+      </MemoryRouter>
+    );
+
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.map((tab) => tab.getAttribute('data-testid'))).toEqual([
+      'queue-view-all',
+      'queue-view-department',
+      'queue-view-mine',
+    ]);
+    expect(screen.getByTestId('queue-view-department')).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('department-queue')).toBeInTheDocument();
   });
 });

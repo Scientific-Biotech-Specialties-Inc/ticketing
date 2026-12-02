@@ -179,7 +179,9 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
         <p className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-900">
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
           {admins.length === 0
-            ? 'No team lead and no branch admin for this ticket, so it cannot be escalated.'
+            ? (preview.branch_admin_on_leave
+              ? 'No available team lead, and the branch admin is on leave, so it cannot be escalated right now.'
+              : 'No team lead and no branch admin for this ticket, so it cannot be escalated.')
             : departments.length > 0
               ? `No team lead in ${departments.map((d) => d.department).join(' or ')}, so the escalation goes straight to the branch admin.`
               : 'No assigned employees with a team lead, so the escalation goes straight to the branch admin.'}
@@ -203,7 +205,9 @@ export default function EscalationChainPreview({ preview, loading, error, emptyM
         ) : (
           <p className="flex items-center gap-1 text-[11px] text-slate-muted">
             <UserCog className="h-3 w-3" aria-hidden="true" />
-            No branch admin in this branch. The escalation stays with the team lead.
+            {preview.branch_admin_on_leave
+              ? 'Branch admin on leave. The escalation stays with the team lead until they return.'
+              : 'No branch admin in this branch. The escalation stays with the team lead.'}
           </p>
         )}
       </div>

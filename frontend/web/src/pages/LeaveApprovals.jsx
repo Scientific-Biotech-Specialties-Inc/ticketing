@@ -5,6 +5,8 @@ import {
   CalendarOff,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   X,
 } from 'lucide-react';
@@ -12,6 +14,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import SkeletonLoader from '@/components/SkeletonLoader';
+import LeaveHandoverPanel from '@/components/leave/LeaveHandoverPanel';
 import {
   getLeaveRequestsForApproval,
   respondToLeaveRequest,
@@ -47,9 +50,11 @@ export default function LeaveApprovals() {
   const [banner, setBanner] = useState('');
   const [actingId, setActingId] = useState(null);
   const [noteById, setNoteById] = useState({});
+  const [expanded, setExpanded] = useState({});
+  const [focusTick, setFocusTick] = useState(0);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     setError('');
     try {
       const data = await getLeaveRequestsForApproval(statusFilter);
@@ -66,6 +71,17 @@ export default function LeaveApprovals() {
     load();
   }, [load]);
 
+  // Moves made by the safety net show up without a reload: refetch the list and any open panel
+  // when the window regains focus.
+  useEffect(() => {
+    const onFocus = () => {
+      load({ silent: true });
+      setFocusTick((n) => n + 1);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [load]);
+
   const handleDecision = async (req, action) => {
     setError('');
     setBanner('');
@@ -78,6 +94,15 @@ export default function LeaveApprovals() {
         delete next[req.id];
         return next;
       });
+      // After approving a leave with open tickets, open its handover panel straight away.
+      const approved = res?.request;
+      if (action === 'approve' && approved?.can_handover && Number(approved?.handover_pending_count || 0) > 0) {
+        setExpanded((prev) => ({ ...prev, [req.id]: true }));
+        if (statusFilter === 'pending') {
+          setStatusFilter('approved');
+          return;
+        }
+      }
       await load();
     } catch (err) {
       setError(err?.response?.data?.message || 'Failed to update leave request.');
@@ -88,9 +113,9 @@ export default function LeaveApprovals() {
 
   const subtitle = useMemo(() => {
     if (pendingCount > 0) {
-      return `${pendingCount} pending leave ${pendingCount === 1 ? 'request' : 'requests'} awaiting your review. Approved leaves keep ticket SLAs active—remember to reassign open tickets.`;
+      return `${pendingCount} pending leave ${pendingCount === 1 ? 'request' : 'requests'} awaiting your review. After approval, hand over the employee's open tickets here.`;
     }
-    return 'Review employee and manager leave requests within your scope. Approved leaves keep ticket SLAs active.';
+    return 'Review leave requests within your scope and hand over the open tickets of people going on leave.';
   }, [pendingCount]);
 
   return (
@@ -153,6 +178,12 @@ export default function LeaveApprovals() {
           {requests.map((req) => {
             const badge = STATUS_BADGES[req.status] || STATUS_BADGES.pending;
             const isActing = actingId === req.id;
+            const actionNeeded = req.status === 'approved' && Number(req.handover_pending_count || 0) > 0;
+            const showHandover = req.can_handover
+              && (Number(req.active_open_tickets_count || 0) > 0 || req.status === 'approved');
+            const isOpen = Boolean(expanded[req.id]);
+            // A leave is approved only once every open ticket is moved off the employee.
+            const ticketsBlockApproval = req.status === 'pending' && Number(req.active_open_tickets_count || 0) > 0;
 
             return (
               <div
@@ -178,6 +209,15 @@ export default function LeaveApprovals() {
                       <Badge variant="outline" className={badge.className}>
                         {badge.label}
                       </Badge>
+                      {actionNeeded && (
+                        <Badge
+                          variant="outline"
+                          className="bg-amber-50 text-amber-800 border-amber-200"
+                          data-testid={`leave-action-needed-${req.id}`}
+                        >
+                          Action Needed
+                        </Badge>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
@@ -199,7 +239,7 @@ export default function LeaveApprovals() {
                     {req.active_open_tickets_count > 0 && req.status === 'pending' && (
                       <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
                         <AlertTriangle size={13} />
-                        Currently assigned {req.active_open_tickets_count} active ticket(s) — reassign after approval so SLAs are covered.
+                        {req.active_open_tickets_count} open {req.active_open_tickets_count === 1 ? 'ticket' : 'tickets'}. Reassign or return them to the department queue before approving.
                       </div>
                     )}
 
@@ -236,17 +276,49 @@ export default function LeaveApprovals() {
                         <Button
                           type="button"
                           size="sm"
-                          disabled={isActing}
+                          disabled={isActing || ticketsBlockApproval}
+                          title={ticketsBlockApproval ? 'Hand over every open ticket first' : undefined}
                           onClick={() => handleDecision(req, 'approve')}
-                          className="flex-1 sm:flex-initial bg-[#252578] hover:bg-[#1b1b5e] text-white cursor-pointer gap-1"
+                          className="flex-1 sm:flex-initial bg-[#252578] hover:bg-[#1b1b5e] text-white cursor-pointer gap-1 disabled:cursor-not-allowed"
                         >
                           {isActing ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
                           Approve
                         </Button>
                       </div>
+                      {ticketsBlockApproval && (
+                        <p className="text-[11px] text-[#8D8B8F] text-right" data-testid={`leave-approve-blocked-${req.id}`}>
+                          Approve unlocks once no tickets are left with this employee.
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
+
+                {showHandover && (
+                  <div className="border-t border-slate-200 pt-3 space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded((prev) => ({ ...prev, [req.id]: !isOpen }))}
+                      aria-expanded={isOpen}
+                      aria-controls={`leave-handover-${req.id}`}
+                      data-testid={`leave-handover-toggle-${req.id}`}
+                      className="inline-flex items-center gap-2 text-xs font-semibold text-[#252578] hover:text-[#2E85D8] cursor-pointer"
+                    >
+                      {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      {isOpen ? 'Hide tickets' : 'Hand over tickets'}
+                      {actionNeeded ? ` (${req.handover_pending_count} without a decision)` : ''}
+                    </button>
+                    {isOpen && (
+                      <div id={`leave-handover-${req.id}`}>
+                        <LeaveHandoverPanel
+                          leaveId={req.id}
+                          refreshKey={focusTick}
+                          onSaved={() => load({ silent: true })}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}

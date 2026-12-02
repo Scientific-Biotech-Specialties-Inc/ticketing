@@ -40,6 +40,25 @@ const STATUS_BADGES = {
   cancelled: { label: 'Cancelled', className: 'bg-slate-100 text-slate-600 border-slate-200' },
 };
 
+/** What happened to one ticket handed over during a leave, and to whom. */
+function handoverSummary(h) {
+  const to = Array.isArray(h.to) && h.to.length ? h.to.join(', ') : '';
+  switch (h.action) {
+    case 'reassigned':
+      return `reassigned to ${to || 'a teammate'}`;
+    case 'queued':
+      return `returned to the ${h.department || 'department'} queue`;
+    case 'co_assignee_dropped':
+      return 'continued by a co-assignee or the department';
+    case 'escalation_dropped':
+      return 'stayed with the escalation holders';
+    case 'returned_to_cs':
+      return 'returned to Customer Service';
+    default:
+      return h.action;
+  }
+}
+
 function todayYmd() {
   const now = new Date();
   const y = now.getFullYear();
@@ -337,6 +356,21 @@ export default function LeaveRequestsCard({ role = '' }) {
                         <span className="italic text-slate-600">Note: &ldquo;{req.decision_note}&rdquo;</span>
                       )}
                     </div>
+                    {Array.isArray(req.handovers) && req.handovers.length > 0 && (
+                      <div className="pt-2 space-y-1" data-testid={`leave-handovers-${req.id}`}>
+                        <p className="text-[11px] font-semibold text-slate-700">
+                          Tickets handed over while you were away
+                        </p>
+                        <ul className="space-y-1">
+                          {req.handovers.map((h) => (
+                            <li key={h.ticket_id} className="text-[11px] text-slate-600">
+                              <span className="font-mono font-semibold text-[#252578]">{h.ticket_ref}</span>
+                              {' '}{handoverSummary(h)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
 
                   {canCancel && (

@@ -4,6 +4,7 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import SuperAdminDashboard from './SuperAdminDashboard';
 import * as ticketService from '@/services/ticketService';
+import * as configurationService from '@/services/configurationService';
 
 vi.mock('@/services/ticketService', () => ({
   getSystemDashboard: vi.fn(),
@@ -99,6 +100,8 @@ const branchRowNames = () =>
 describe('SuperAdminDashboard (Organization Overview)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    localStorage.clear();
+    vi.spyOn(configurationService, 'getPredictiveAnalyticsConfig').mockResolvedValue({ enabled: true });
     authState.user = { role: 'superadmin' };
     ticketService.getSystemDashboard.mockResolvedValue(apiPayload);
     ticketService.getAdminPredictiveInsights.mockResolvedValue({
@@ -472,5 +475,21 @@ describe('SuperAdminDashboard (Organization Overview)', () => {
 
     expect(await screen.findByText('Predictive Insights & Forecasting')).toBeInTheDocument();
     expect(ticketService.getAdminPredictiveInsights).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides the Predictive Analytics tab and shows a disabled notice on ?tab=predictive when turned off', async () => {
+    configurationService.getPredictiveAnalyticsConfig.mockResolvedValue({ enabled: false });
+    ticketService.getEtlSyncStatus.mockResolvedValue({
+      state: 'healthy',
+      predictive_enabled: false,
+      last_synced_at: new Date().toISOString(),
+    });
+
+    renderPage('/superadmin/dashboard?tab=predictive');
+
+    expect(await screen.findByText('Predictive Analytics is disabled')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Predictive Analytics' })).toBeNull();
+    expect(screen.getByText('Forecasting paused')).toBeInTheDocument();
+    expect(ticketService.getAdminPredictiveInsights).not.toHaveBeenCalled();
   });
 });

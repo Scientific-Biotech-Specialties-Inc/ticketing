@@ -26,6 +26,8 @@ import PredictiveAnalytics from './PredictiveAnalytics';
 import DepartmentPerformanceView from '@/components/admin/DepartmentPerformanceView';
 import EmployeePerformanceView from '@/components/admin/EmployeePerformanceView';
 import OperationalChartsGrid from '@/components/admin/OperationalChartsGrid';
+import PredictiveAnalyticsDisabledState from '@/components/admin/PredictiveAnalyticsDisabledState';
+import usePredictiveAnalyticsEnabled from '@/hooks/usePredictiveAnalyticsEnabled';
 import { useBranch } from '@/context/BranchContext';
 import {
   DropdownMenu,
@@ -144,6 +146,11 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
 
   const { selectedBranch, selectedBranchId, selectBranch, isSuperAdmin } = useBranch();
   const { user: authUser } = useAuth() || {};
+  const { enabled: predictiveEnabled, loading: predictiveConfigLoading } = usePredictiveAnalyticsEnabled();
+  const visibleTabs = useMemo(
+    () => (predictiveEnabled ? DASHBOARD_TABS : DASHBOARD_TABS.filter((tab) => tab.id !== 'predictive')),
+    [predictiveEnabled]
+  );
   const [branchSortBy, setBranchSortBy] = useState('total_tickets');
   const [branchSortDir, setBranchSortDir] = useState('desc');
 
@@ -253,6 +260,7 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
 
   // Decoupled predictive insights fetch (only re-runs on branch scope changes)
   const fetchPredictiveInsights = async () => {
+    if (predictiveConfigLoading || !predictiveEnabled) return;
     try {
       const predRes = await getAdminPredictiveInsights(
         isSuperAdmin ? { branch_id: selectedBranchId || 'all' } : {}
@@ -276,8 +284,9 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
   }, [globalDateFrom, globalDateTo, effectiveBranchKey, selectedPreset]);
 
   useEffect(() => {
+    if (predictiveConfigLoading || !predictiveEnabled) return;
     fetchPredictiveInsights();
-  }, [effectiveBranchKey, isSuperAdmin]);
+  }, [effectiveBranchKey, isSuperAdmin, predictiveEnabled, predictiveConfigLoading]);
 
   const handleExportPdf = async () => {
     setIsGeneratingPdf(true);
@@ -401,7 +410,7 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
               <DropdownMenuTrigger asChild>
                 <Button
                   size="sm"
-                  disabled={isGeneratingPdf}
+                  disabled={isGeneratingPdf || (activeTab === 'predictive' && !predictiveEnabled)}
                   className="text-xs gap-1.5 font-medium cursor-pointer bg-[#252578] hover:bg-[#1d1d60] text-white shadow-xs"
                 >
                   <Download className="w-3.5 h-3.5 text-white" />
@@ -433,7 +442,7 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
         {/* Tab Switcher */}
         <div className="border-b border-slate-200">
           <div className="flex items-center gap-2 sm:gap-8 overflow-x-auto no-scrollbar -mb-px">
-            {DASHBOARD_TABS.map((tab) => (
+            {visibleTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
@@ -637,6 +646,15 @@ export default function AdminDashboard({ initialTab = 'overview' }) {
           dateTo={globalDateTo}
           onSelectEmployee={() => handleSelectTab('employees')}
           onDataLoaded={setDeptExportData}
+        />
+      ) : predictiveConfigLoading ? (
+        <div className="bg-card rounded-xl border border-border p-6 text-xs text-slate-muted">
+          Loading predictive analytics settings...
+        </div>
+      ) : !predictiveEnabled ? (
+        <PredictiveAnalyticsDisabledState
+          isSuperAdmin={isSuperAdmin}
+          onBackToOverview={() => handleSelectTab('overview')}
         />
       ) : (
         <AnalyticsErrorBoundary>

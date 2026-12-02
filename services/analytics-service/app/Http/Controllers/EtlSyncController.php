@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ForecastJobRun;
+use App\Services\PredictiveConfigService;
 use App\Services\ReportCacheService;
 use App\Services\TicketForecastService;
 use Carbon\Carbon;
@@ -69,9 +70,12 @@ class EtlSyncController extends Controller
             default => 'healthy',
         };
 
+        $predictiveEnabled = app(PredictiveConfigService::class)->isEnabled();
+
         return response()->json([
             'status' => 'success',
             'state' => $state,
+            'predictive_enabled' => $predictiveEnabled,
             'last_synced_at' => $lastSyncedAt?->toIso8601String(),
             'last_failed_at' => $lastFailure?->completed_at?->toIso8601String(),
             'last_error' => $failedAfterGood ? $lastFailure->error_message : null,
@@ -108,6 +112,11 @@ class EtlSyncController extends Controller
             if ((string) $requestedBranchId !== $userBranchId && strtolower((string) $requestedBranchId) !== 'current' && strtolower((string) $requestedBranchId) !== 'assigned') {
                 return response()->json(['message' => 'Access denied: You are restricted to your assigned branch scope.'], 403);
             }
+        }
+
+        $predictiveConfig = app(PredictiveConfigService::class);
+        if (!$predictiveConfig->isEnabled()) {
+            return $predictiveConfig->disabledResponse();
         }
 
         $startTime = microtime(true);

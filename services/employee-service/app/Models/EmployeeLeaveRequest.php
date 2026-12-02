@@ -20,6 +20,7 @@ class EmployeeLeaveRequest extends Model
         'approver_name',
         'decision_note',
         'decided_at',
+        'handover_processed_at',
     ];
 
     protected $casts = [
@@ -28,5 +29,11 @@ class EmployeeLeaveRequest extends Model
         'start_date' => 'date:Y-m-d',
         'end_date' => 'date:Y-m-d',
         'decided_at' => 'datetime',
+        'handover_processed_at' => 'datetime',
     ];
+
+    public function handovers()
+    {
+        return $this->hasMany(LeaveTicketHandover::class, 'leave_request_id');
+    }
 }

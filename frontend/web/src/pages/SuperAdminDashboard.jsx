@@ -21,6 +21,7 @@ import {
 
 import { PageHeader } from '@/components/ui/page-header';
 import useEtlSyncStatus from '@/hooks/useEtlSyncStatus';
+import usePredictiveAnalyticsEnabled from '@/hooks/usePredictiveAnalyticsEnabled';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Button } from '@/components/ui/button';
 import {
@@ -56,6 +57,7 @@ import {
   getAdminPredictiveInsights,
 } from '@/services/ticketService';
 import OperationalChartsGrid from '@/components/admin/OperationalChartsGrid';
+import PredictiveAnalyticsDisabledState from '@/components/admin/PredictiveAnalyticsDisabledState';
 import PredictiveAnalytics from './PredictiveAnalytics';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -194,6 +196,7 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
   const toast = useToast();
 
   const { status: syncStatus, error: syncError, reload: reloadSyncStatus } = useEtlSyncStatus({ refreshMs: REFRESH_INTERVAL_MS });
+  const { enabled: predictiveEnabled, loading: predictiveConfigLoading } = usePredictiveAnalyticsEnabled();
 
   // Write the resolved defaults into the URL once, so the address bar always shows a shareable view.
   useEffect(() => {
@@ -263,6 +266,7 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
   const predictiveSeq = useRef(0);
 
   const loadPredictive = useCallback(async ({ forceRefresh = false } = {}) => {
+    if (predictiveConfigLoading || !predictiveEnabled) return;
     const seq = ++predictiveSeq.current;
     setPredictiveLoading(true);
     try {
@@ -284,7 +288,7 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
         setPredictiveLoading(false);
       }
     }
-  }, [canChangeScope, branchKey, horizonDays]);
+  }, [canChangeScope, branchKey, horizonDays, predictiveEnabled, predictiveConfigLoading]);
 
   // Loads real figures from the ticket service for the selected range and branch. A failed request marks
   // every section unavailable but keeps the last good data on screen.
@@ -340,14 +344,14 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
   }, [loadData]);
 
   useEffect(() => {
-    if (activeTab !== 'predictive') return;
+    if (predictiveConfigLoading || !predictiveEnabled || activeTab !== 'predictive') return;
     loadPredictive();
-  }, [activeTab, loadPredictive]);
+  }, [activeTab, predictiveEnabled, predictiveConfigLoading, loadPredictive]);
 
   const handleRefresh = () => {
     loadData();
     reloadSyncStatus();
-    if (activeTab === 'predictive') {
+    if (!predictiveConfigLoading && predictiveEnabled && activeTab === 'predictive') {
       loadPredictive();
     }
   };
@@ -450,7 +454,7 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
           className="mb-0"
           actions={
             <div className="flex flex-wrap items-center gap-2 print:hidden">
-              <DataSyncStatus status={syncStatus} error={syncError} className="mr-2" />
+              <DataSyncStatus status={syncStatus} error={syncError} predictiveEnabled={predictiveEnabled} className="mr-2" />
 
               <Button
                 variant="outline"
@@ -474,7 +478,7 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={isGeneratingPdf}
+                    disabled={isGeneratingPdf || (activeTab === 'predictive' && !predictiveEnabled)}
                     className="text-xs gap-1.5 font-medium cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5 text-accent" />
@@ -518,20 +522,22 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
             >
               Overview
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'predictive'}
-              onClick={() => setActiveTab('predictive')}
-              className={cn(
-                'px-3 py-2 sm:px-1 sm:pb-3 sm:pt-1 text-xs sm:text-sm transition-all relative cursor-pointer border-b-2 font-medium shrink-0 whitespace-nowrap',
-                activeTab === 'predictive'
-                  ? 'border-[#252578] text-[#252578] font-semibold'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
-              )}
-            >
-              Predictive Analytics
-            </button>
+            {predictiveEnabled && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'predictive'}
+                onClick={() => setActiveTab('predictive')}
+                className={cn(
+                  'px-3 py-2 sm:px-1 sm:pb-3 sm:pt-1 text-xs sm:text-sm transition-all relative cursor-pointer border-b-2 font-medium shrink-0 whitespace-nowrap',
+                  activeTab === 'predictive'
+                    ? 'border-[#252578] text-[#252578] font-semibold'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
+                )}
+              >
+                Predictive Analytics
+              </button>
+            )}
           </div>
         </div>
 
@@ -559,6 +565,17 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
       </div>
 
       {activeTab === 'predictive' ? (
+        predictiveConfigLoading ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Skeleton className="h-[300px] w-full rounded-xl" />
+            <Skeleton className="h-[300px] w-full rounded-xl" />
+          </div>
+        ) : !predictiveEnabled ? (
+          <PredictiveAnalyticsDisabledState
+            isSuperAdmin={canChangeScope}
+            onBackToOverview={() => setActiveTab('overview')}
+          />
+        ) : (
         <PredictiveErrorBoundary>
           <PredictiveAnalytics
             selectedPreset={getRangeOption(rangeId).longLabel}
@@ -572,6 +589,7 @@ export default function SuperAdminDashboard({ initialTab = 'overview' }) {
             onRetry={() => loadPredictive()}
           />
         </PredictiveErrorBoundary>
+        )
       ) : (
         <>
       {/* KPI Summary Cards */}
