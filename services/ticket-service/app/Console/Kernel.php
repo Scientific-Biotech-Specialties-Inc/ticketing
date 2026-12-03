@@ -16,17 +16,18 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule): void
     {
-        $schedule->command('tickets:auto-close-internal')->everyFiveMinutes();
-        $schedule->command('tickets:check-sla-alerts')->everyMinute();
+        // onOneServer: the service can run as several replicas, each with its own scheduler.
+        $schedule->command('tickets:auto-close-internal')->everyFiveMinutes()->onOneServer();
+        $schedule->command('tickets:check-sla-alerts')->everyMinute()->onOneServer();
         // Pauses SLA clocks while the system is Under Maintenance and resumes them afterwards.
-        $schedule->command('tickets:sync-maintenance-sla')->everyMinute()->withoutOverlapping();
+        $schedule->command('tickets:sync-maintenance-sla')->everyMinute()->withoutOverlapping()->onOneServer();
         // Spec 0031 AC-13: the only employee directory sync; request paths never call the auth module for it.
-        $schedule->command('employees:sync-directory')->everyMinute()->withoutOverlapping();
+        $schedule->command('employees:sync-directory')->everyMinute()->withoutOverlapping()->onOneServer();
         // tickets:calculate-forecasts moved to analytics-service (spec 0050 slice 1), run by analytics-scheduler.
         // Spec 3.1: CMS equipment pull. Incremental (updated_since) every 15 minutes, a full read nightly
         // to retire machines the CMS no longer lists. A dead CMS tunnel only records a warning.
-        $schedule->command('cms:sync')->everyFifteenMinutes()->withoutOverlapping()->runInBackground();
-        $schedule->command('cms:sync', ['--full'])->dailyAt('03:00')->withoutOverlapping()->runInBackground();
+        $schedule->command('cms:sync')->everyFifteenMinutes()->withoutOverlapping()->onOneServer()->runInBackground();
+        $schedule->command('cms:sync', ['--full'])->dailyAt('03:00')->withoutOverlapping()->onOneServer()->runInBackground();
 
         $purgeCron = '0 2 * * *';
         try {
@@ -40,7 +41,7 @@ class Kernel extends ConsoleKernel
             $purgeCron = '0 2 * * *';
         }
 
-        $schedule->command('tickets:purge-expired-audit-logs')->cron($purgeCron);
+        $schedule->command('tickets:purge-expired-audit-logs')->cron($purgeCron)->onOneServer();
 
         // notifications:purge moved to notification-service, which owns the notifications table.
     }
