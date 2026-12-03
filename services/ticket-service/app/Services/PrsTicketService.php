@@ -287,7 +287,7 @@ class PrsTicketService
         }
 
         try {
-            $response = $request->post('http://attachment-service:8000/api/upload', [
+            $response = $request->post(config('services.attachment.url') . '/api/upload', [
                 'is_proof' => 'false',
                 'uploaded_by_id' => (int) $uploader->emp_id,
                 'uploaded_by_type' => 'employee',

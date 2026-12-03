@@ -393,7 +393,7 @@ class TicketService
         $attachmentIds = $validated['attachments'] ?? [];
         if (!empty($attachmentIds)) {
             try {
-                Http::post('http://attachment-service:8000/api/bind', [
+                Http::post(config('services.attachment.url') . '/api/bind', [
                     'ticket_id' => $ticketId,
                     'attachment_ids' => $attachmentIds,
                     'is_proof' => false
@@ -405,7 +405,7 @@ class TicketService
 
         $storedAttachments = [];
         try {
-            $resp = Http::get("http://attachment-service:8000/api/attachments?ticket_id={$ticketId}");
+            $resp = Http::get(config('services.attachment.url') . "/api/attachments?ticket_id={$ticketId}");
             if ($resp->successful()) {
                 $storedAttachments = $resp->json('attachments') ?? [];
             }
@@ -488,7 +488,7 @@ class TicketService
         try {
             Http::withHeaders([
                 'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                 'message' => "Hi! I am the Customer Support Assistant. A representative will be with you shortly. For your reference, this chat is for your ticket: {$ticketNumber}.",
                 'sender_name' => 'Customer Support Assistant',
                 'sender_type' => 'cs',
@@ -694,7 +694,7 @@ class TicketService
         $attachmentIds = $validated['attachments'] ?? [];
         if (!empty($attachmentIds)) {
             try {
-                Http::post('http://attachment-service:8000/api/bind', [
+                Http::post(config('services.attachment.url') . '/api/bind', [
                     'ticket_id' => $ticketId,
                     'attachment_ids' => $attachmentIds,
                     'is_proof' => false
@@ -706,7 +706,7 @@ class TicketService
 
         $storedAttachments = [];
         try {
-            $resp = Http::get("http://attachment-service:8000/api/attachments?ticket_id={$ticketId}");
+            $resp = Http::get(config('services.attachment.url') . "/api/attachments?ticket_id={$ticketId}");
             if ($resp->successful()) {
                 $storedAttachments = $resp->json('attachments') ?? [];
             }
@@ -753,7 +753,7 @@ class TicketService
         try {
             Http::withHeaders([
                 'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                 'message' => "Hi! I am the Customer Support Assistant. A representative will be with you shortly. For your reference, this chat is for your ticket: {$ticketNumber}.",
                 'sender_name' => 'Customer Support Assistant',
                 'sender_type' => 'cs',
@@ -1355,7 +1355,7 @@ class TicketService
         } else {
             $attachments = [];
             try {
-                $resp = Http::timeout(5.0)->get("http://attachment-service:8000/api/attachments?ticket_id={$ticketId}");
+                $resp = Http::timeout(5.0)->get(config('services.attachment.url') . "/api/attachments?ticket_id={$ticketId}");
                 if ($resp->successful()) {
                     $attachments = $resp->json('attachments') ?? [];
                 }
@@ -1393,7 +1393,7 @@ class TicketService
 
                 foreach ($assignments as $assignmentId) {
                     try {
-                        $resp = Http::timeout(1.5)->get("http://attachment-service:8000/api/attachments?assignment_id={$assignmentId}");
+                        $resp = Http::timeout(1.5)->get(config('services.attachment.url') . "/api/attachments?assignment_id={$assignmentId}");
                         if ($resp->successful()) {
                             $assignmentAttachments = $resp->json('attachments') ?? [];
                             $proofAttachments = array_merge($proofAttachments, $assignmentAttachments);
@@ -3177,7 +3177,7 @@ class TicketService
                     $clientName = $user->client_name ?? 'Customer';
                     Http::withHeaders([
                         'X-Internal-Token' => env('INTERNAL_TOKEN'),
-                    ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+                    ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                         'message' => "Ticket reopened. Reason: {$trimmedReason}",
                         'sender_name' => $clientName,
                         'sender_type' => 'customer',
