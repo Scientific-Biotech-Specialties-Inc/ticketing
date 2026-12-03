@@ -64,6 +64,7 @@ vi.mock('@/services/ticketService', async (importOriginal) => {
     getTicketDetails: vi.fn(),
     reopenTicket: vi.fn(),
     getTicketDrafts: vi.fn().mockResolvedValue([]),
+    deleteTicketDraft: vi.fn(),
     getCustomerTickets: vi.fn().mockResolvedValue([]),
     getTicketFormOptions: vi.fn().mockResolvedValue({
       departments: [],
@@ -537,5 +538,25 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
     fireEvent.click(done);
     expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('lists staff drafts on My Tickets and deletes one after confirming', async () => {
+    ticketServiceModule.getInternalTickets.mockResolvedValue([]);
+    ticketServiceModule.getTicketDrafts.mockResolvedValue([
+      { id: 5, title: 'Office printer', equipment_name: 'HP LaserJet', last_saved_at: '2026-12-01T08:00:00+00:00' },
+    ]);
+    ticketServiceModule.deleteTicketDraft.mockResolvedValue({});
+
+    render(<EmployeeMyTickets />);
+    fireEvent.click(screen.getByRole('button', { name: /My Drafts/i }));
+
+    expect(await screen.findByText('Office printer')).toBeInTheDocument();
+    expect(screen.getByText('HP LaserJet')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Draft' }));
+
+    await waitFor(() => expect(screen.queryByText('Office printer')).toBeNull());
+    expect(ticketServiceModule.deleteTicketDraft).toHaveBeenCalledWith(5);
   });
 });

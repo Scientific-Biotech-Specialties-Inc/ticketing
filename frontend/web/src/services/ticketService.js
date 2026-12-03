@@ -569,6 +569,7 @@ export const saveTicketDraft = async (data) => {
     title: data.title ?? '',
     description: data.description ?? '',
     machine_ID: data.machine_ID || undefined,
+    equipment_name: data.equipment_name,
     problem_category_ID: data.problem_category_ID || undefined,
     priority_ID: data.priority_ID || undefined,
     attachments: uploadedAttachments,
