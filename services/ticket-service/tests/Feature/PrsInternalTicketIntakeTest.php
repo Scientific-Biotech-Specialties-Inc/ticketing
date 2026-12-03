@@ -309,6 +309,24 @@ class PrsInternalTicketIntakeTest extends TestCase
             && in_array(4242, (array) ($request->data()['attachment_ids'] ?? []), true));
     }
 
+    public function test_service_calls_use_the_configured_addresses(): void
+    {
+        config([
+            'services.attachment.url' => 'http://attachments.test',
+            'services.messaging.url' => 'http://messaging.test',
+        ]);
+
+        $this->postPush($this->push([
+            'attachment' => [$this->fakeImage()],
+        ]))->assertStatus(201);
+
+        Http::assertSent(fn ($request) => $request->url() === 'http://attachments.test/api/upload');
+        Http::assertSent(fn ($request) => str_starts_with($request->url(), 'http://attachments.test/api/attachments?ticket_id='));
+        Http::assertSent(fn ($request) => str_starts_with($request->url(), 'http://messaging.test/api/internal/tickets/'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'attachment-service:8000')
+            || str_contains($request->url(), 'messaging-service:8000'));
+    }
+
     public function test_rejects_the_whole_push_when_the_virus_scanner_flags_a_file(): void
     {
         $this->uploadBehaviour = Http::response([

@@ -32,7 +32,11 @@ return [
     ],
 
     'attachment' => [
-        'url' => env('ATTACHMENT_SERVICE_URL', 'http://attachment-service:8000'),
+        'url' => rtrim((string) env('ATTACHMENT_SERVICE_URL', 'http://attachment-service:8000'), '/'),
+    ],
+
+    'messaging' => [
+        'url' => rtrim((string) env('MESSAGING_SERVICE_URL', 'http://messaging-service:8000'), '/'),
     ],
 
 

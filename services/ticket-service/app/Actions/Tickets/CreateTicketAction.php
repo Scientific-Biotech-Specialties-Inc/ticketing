@@ -166,7 +166,7 @@ class CreateTicketAction
         $bindStartedAt = microtime(true);
         if (!empty($attachmentIds)) {
             try {
-                Http::post('http://attachment-service:8000/api/bind', [
+                Http::post(config('services.attachment.url') . '/api/bind', [
                     'ticket_id' => $result['ticket_id'],
                     'attachment_ids' => $attachmentIds,
                     'is_proof' => false
@@ -249,7 +249,7 @@ class CreateTicketAction
         try {
             Http::withHeaders([
                 'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                 'message' => "Hi! I am the Customer Support Assistant. A representative will be with you shortly. For your reference, this chat is for your ticket: {$ticketNumber}.",
                 'sender_name' => 'Customer Support Assistant',
                 'sender_type' => 'cs',
