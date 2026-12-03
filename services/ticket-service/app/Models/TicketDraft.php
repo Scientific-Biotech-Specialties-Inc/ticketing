@@ -10,6 +10,7 @@ class TicketDraft extends Model
 
     protected $fillable = [
         'client_id',
+        'emp_id',
         'title',
         'description',
         'machine_ID',
@@ -25,5 +26,6 @@ class TicketDraft extends Model
         'problem_category_ID' => 'integer',
         'priority_ID' => 'integer',
         'client_id' => 'integer',
+        'emp_id' => 'integer',
     ];
 }

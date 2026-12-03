@@ -64,6 +64,7 @@ vi.mock('@/services/ticketService', async (importOriginal) => {
     getTicketDetails: vi.fn(),
     reopenTicket: vi.fn(),
     getTicketDrafts: vi.fn().mockResolvedValue([]),
+    deleteTicketDraft: vi.fn(),
     getCustomerTickets: vi.fn().mockResolvedValue([]),
     getTicketFormOptions: vi.fn().mockResolvedValue({
       departments: [],
@@ -502,5 +503,60 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
       expect(screen.getByRole('heading', { name: /Assign Ticket/i })).toBeInTheDocument();
       expect(screen.getAllByText('TKT-0099').length).toBeGreaterThanOrEqual(2);
     });
+  });
+
+  it('confirms the assignment and stays on My Tickets after CS assigns a new ticket', async () => {
+    const technician = { id: 22, emp_id: 22, name: 'Technician Mark', department: 'Service', is_active: 1 };
+    ticketServiceModule.getInternalTickets.mockResolvedValue([]);
+    ticketServiceModule.getAssignableEmployees.mockResolvedValue([technician]);
+    ticketServiceModule.getEligibleEmployees.mockResolvedValue({
+      eligible_employees: [technician],
+      ineligible_employees: [],
+    });
+    ticketServiceModule.assignTicketToEmployees.mockResolvedValue({});
+    ticketServiceModule.createInternalTicket.mockResolvedValueOnce({
+      id: 'TKT-0099',
+      ticket: { ticket_ID: 99, title: 'New MRI Compressor Issue', description: 'Compressor oil level low' },
+    });
+    authContextModule.useAuth.mockReturnValue({
+      user: { id: 2, emp_id: 2, name: 'Alice CS', email: 'alice@cs.org', role: 'cs' },
+      isAuthenticated: true,
+    });
+
+    render(<EmployeeMyTickets roleContext="cs" />);
+    fireEvent.click(screen.getByRole('button', { name: /Create Ticket/i }));
+    fireEvent.click(await screen.findByTestId('mock-submit-ticket-btn'));
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Technician Mark/i }));
+    fireEvent.click(screen.getByTestId('assign-submit'));
+    fireEvent.click(await screen.findByRole('button', { name: /^(Yes|Confirm|Yes, .*)$/i }));
+
+    const done = await screen.findByRole('button', { name: 'Done' });
+    await waitFor(() => expect(ticketServiceModule.assignTicketToEmployees).toHaveBeenCalled());
+    expect(screen.getByText('Ticket Created & Assigned')).toBeInTheDocument();
+
+    fireEvent.click(done);
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('lists staff drafts on My Tickets and deletes one after confirming', async () => {
+    ticketServiceModule.getInternalTickets.mockResolvedValue([]);
+    ticketServiceModule.getTicketDrafts.mockResolvedValue([
+      { id: 5, title: 'Office printer', equipment_name: 'HP LaserJet', last_saved_at: '2026-12-01T08:00:00+00:00' },
+    ]);
+    ticketServiceModule.deleteTicketDraft.mockResolvedValue({});
+
+    render(<EmployeeMyTickets />);
+    fireEvent.click(screen.getByRole('button', { name: /My Drafts/i }));
+
+    expect(await screen.findByText('Office printer')).toBeInTheDocument();
+    expect(screen.getByText('HP LaserJet')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Draft' }));
+
+    await waitFor(() => expect(screen.queryByText('Office printer')).toBeNull());
+    expect(ticketServiceModule.deleteTicketDraft).toHaveBeenCalledWith(5);
   });
 });
