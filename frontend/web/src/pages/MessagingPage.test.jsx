@@ -92,6 +92,7 @@ vi.mock('@/services/configurationService', () => ({
     Promise.resolve({ allow_delegated_employee: true })
   ),
   getWindowConfiguration: vi.fn(() => Promise.resolve({ archiveOnClosureEnabled: true })),
+  getFileLimitsConfig: vi.fn(() => Promise.resolve({})),
   TS100_WINDOW_CONFIG_CACHE_KEY: 'ts100_ticket_window_config',
 }));
 

@@ -1783,20 +1783,25 @@ export const deleteSLARule = async (id) => {
   return response.data;
 };
 
+const invalidateTicketListsAfterSlaChange = () => {
+  clearIncomingTicketsCache();
+  clearCSDashboardCache();
+  clearEmployeeTicketsCache();
+  notifyCsTicketRefresh();
+};
+
 /**
  * Recalculate SLA deadlines of all open tickets with the current rules and business hours.
  */
 export const recalculateOpenTicketSlas = async () => {
   const response = await ticketClient.post('/superadmin/sla/recalculate-open-tickets');
-  clearIncomingTicketsCache();
-  clearCSDashboardCache();
-  clearEmployeeTicketsCache();
-  notifyCsTicketRefresh();
+  invalidateTicketListsAfterSlaChange();
   return response.data;
 };
 
 export const saveDepartmentSLARules = async (departmentId, rules) => {
   const response = await ticketClient.post(`/superadmin/sla-rules/department/${departmentId}`, { rules });
+  invalidateTicketListsAfterSlaChange();
   return response.data;
 };
 
@@ -1865,11 +1870,13 @@ export const getPrioritySlas = async () => {
 
 export const updatePrioritySla = async (id, payload) => {
   const response = await ticketClient.put(`/superadmin/priority-slas/${encodeURIComponent(id)}`, payload);
+  invalidateTicketListsAfterSlaChange();
   return response.data;
 };
 
 export const savePrioritySlas = async (payload) => {
   const response = await ticketClient.put('/superadmin/priority-slas', payload);
+  invalidateTicketListsAfterSlaChange();
   return response.data;
 };
 
@@ -1932,11 +1939,13 @@ export const resetBranchCategoriesToDefaults = async (branchId) => {
 
 export const saveBranchSlaPolicy = async (branchId, payload) => {
   const response = await ticketClient.post(branchSlaPolicyPath(branchId), payload);
+  invalidateTicketListsAfterSlaChange();
   return response.data;
 };
 
 export const deleteBranchSlaPolicy = async (branchId, payload) => {
   const response = await ticketClient.delete(branchSlaPolicyPath(branchId), { data: payload });
+  invalidateTicketListsAfterSlaChange();
   return response.data;
 };
 

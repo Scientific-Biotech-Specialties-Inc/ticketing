@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { Link, useNavigate } from 'react-router-dom';
-import { Inbox, Clock, CheckCircle2, Archive, Bot, ArrowRight, MessageCircle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Inbox, Clock, CheckCircle2, Archive, Bot, ArrowRight, MessageCircle, ChevronLeft, ChevronRight, XCircle } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
@@ -569,6 +569,7 @@ export default function CustomerDashboard() {
         description={`Are you sure you want to cancel ticket ${confirmDiscard?.id}? This cannot be undone.`}
         confirmLabel="Cancel Ticket"
         variant="destructive"
+        icon={<XCircle className="h-6 w-6" />}
       />
     </div>
   );

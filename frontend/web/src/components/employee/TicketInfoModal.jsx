@@ -16,6 +16,7 @@ import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import ContractInfoCard, { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 import { resolveTicketSlaDueDate, formatTicketResponseSla } from '@/components/ticket-modal/ticketModalUtils';
+import { mergeLiveTicket } from '@/hooks/useLiveTicket';
 import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 
 export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) {
@@ -27,27 +28,34 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
   useLockBodyScroll(!!ticket);
 
   useEffect(() => {
+    let isMounted = true;
     setTicketDetails(ticket);
     const numericId = Number(String(ticket?.ticket_ID || ticket?.id || '').replace(/\D/g, ''));
-    if (numericId && (!ticket?.timeline || isReassignmentDenied(ticket) || !resolveTicketSlaDueDate(ticket))) {
-      Promise.resolve(getTicketDetails(numericId))
+    if (numericId && !ticket?.isMock) {
+      Promise.resolve(getTicketDetails(numericId, { forceRefresh: true }))
         .then((full) => {
-          if (full) {
-            setTicketDetails((prev) => ({
-              ...full,
-              ...(prev || {}),
-              timeline: full.timeline || prev?.timeline,
-              reassignmentDenyReason: prev?.reassignmentDenyReason || full.reassignmentDenyReason,
-              disapprovalReason: prev?.disapprovalReason || full.disapprovalReason,
-              reassignmentStatus: prev?.reassignmentStatus || full.reassignmentStatus,
-              deniedReassignment: prev?.deniedReassignment ?? full.deniedReassignment,
-              proofRejected: prev?.proofRejected ?? full.proofRejected,
-              rejectionReason: prev?.rejectionReason ?? full.rejectionReason,
-            }));
+          if (isMounted && full) {
+            setTicketDetails((prev) => {
+              const merged = mergeLiveTicket({
+                ...full,
+                ...(prev || {}),
+                timeline: full.timeline || prev?.timeline,
+                reassignmentDenyReason: prev?.reassignmentDenyReason || full.reassignmentDenyReason,
+                disapprovalReason: prev?.disapprovalReason || full.disapprovalReason,
+                reassignmentStatus: prev?.reassignmentStatus || full.reassignmentStatus,
+                deniedReassignment: prev?.deniedReassignment ?? full.deniedReassignment,
+                proofRejected: prev?.proofRejected ?? full.proofRejected,
+                rejectionReason: prev?.rejectionReason ?? full.rejectionReason,
+              }, full);
+              return merged;
+            });
           }
         })
         .catch(() => {});
     }
+    return () => {
+      isMounted = false;
+    };
   }, [ticket]);
 
   if (!ticket) return null;
@@ -360,7 +368,7 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
           )}
 
           {/* Customer Satisfaction Feedback */}
-          {(currentTicket.status === 'Resolved' || currentTicket.status === 'Closed' || hasFeedbackBeenSubmitted(currentTicket.id || currentTicket.ticket_ID)) && (
+          {!currentTicket?.is_internal && (currentTicket.status === 'Resolved' || currentTicket.status === 'Closed' || hasFeedbackBeenSubmitted(currentTicket.id || currentTicket.ticket_ID)) && (
             <div className="pt-2">
               <TicketFeedbackSection ticket={currentTicket} readOnly={true} />
             </div>
