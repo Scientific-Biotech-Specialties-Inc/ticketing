@@ -12,17 +12,21 @@ class TicketDraftService
 {
     const MAX_DRAFTS_PER_CUSTOMER = 10;
 
+    // Customer and employee ids overlap, so each kind of owner has its own column.
+    const OWNER_CUSTOMER = 'client_id';
+    const OWNER_EMPLOYEE = 'emp_id';
+
     protected function ensureTable(): void
     {
         // Table schema is strictly governed and created by database migrations
     }
 
-    public function saveDraft(int $clientId, array $data, ?int $draftId = null): array
+    public function saveDraft(int $ownerId, array $data, ?int $draftId = null, string $ownerColumn = self::OWNER_CUSTOMER): array
     {
         $this->ensureTable();
 
         if ($draftId) {
-            $draft = TicketDraft::where('id', $draftId)->where('client_id', $clientId)->first();
+            $draft = TicketDraft::where('id', $draftId)->where($ownerColumn, $ownerId)->first();
             if (!$draft) {
                 return [
                     'success' => false,
@@ -32,7 +36,7 @@ class TicketDraftService
                 ];
             }
         } else {
-            $count = TicketDraft::where('client_id', $clientId)->count();
+            $count = TicketDraft::where($ownerColumn, $ownerId)->count();
             if ($count >= self::MAX_DRAFTS_PER_CUSTOMER) {
                 return [
                     'success' => false,
@@ -42,7 +46,7 @@ class TicketDraftService
                 ];
             }
             $draft = new TicketDraft();
-            $draft->client_id = $clientId;
+            $draft->{$ownerColumn} = $ownerId;
         }
 
         if (array_key_exists('title', $data)) {
@@ -71,9 +75,9 @@ class TicketDraftService
 
         $draft->save();
 
-        Log::info("Ticket draft saved for client {$clientId}", [
+        Log::info("Ticket draft saved for {$ownerColumn} {$ownerId}", [
             'draft_id' => $draft->id,
-            'client_id' => $clientId,
+            $ownerColumn => $ownerId,
         ]);
 
         return [
@@ -84,22 +88,22 @@ class TicketDraftService
         ];
     }
 
-    public function getDrafts(int $clientId): array
+    public function getDrafts(int $ownerId, string $ownerColumn = self::OWNER_CUSTOMER): array
     {
         $this->ensureTable();
 
-        $drafts = TicketDraft::where('client_id', $clientId)
+        $drafts = TicketDraft::where($ownerColumn, $ownerId)
             ->orderByDesc('updated_at')
             ->get();
 
         return $drafts->map(fn($d) => $this->formatDraft($d))->all();
     }
 
-    public function getDraft(int $clientId, int $draftId): ?array
+    public function getDraft(int $ownerId, int $draftId, string $ownerColumn = self::OWNER_CUSTOMER): ?array
     {
         $this->ensureTable();
 
-        $draft = TicketDraft::where('id', $draftId)->where('client_id', $clientId)->first();
+        $draft = TicketDraft::where('id', $draftId)->where($ownerColumn, $ownerId)->first();
         if (!$draft) {
             return null;
         }
@@ -107,14 +111,14 @@ class TicketDraftService
         return $this->formatDraft($draft);
     }
 
-    public function deleteDraft(int $clientId, int $draftId): bool
+    public function deleteDraft(int $ownerId, int $draftId, string $ownerColumn = self::OWNER_CUSTOMER): bool
     {
         $this->ensureTable();
 
-        $deleted = TicketDraft::where('id', $draftId)->where('client_id', $clientId)->delete();
+        $deleted = TicketDraft::where('id', $draftId)->where($ownerColumn, $ownerId)->delete();
 
         if ($deleted) {
-            Log::info("Ticket draft {$draftId} deleted by client {$clientId}");
+            Log::info("Ticket draft {$draftId} deleted by {$ownerColumn} {$ownerId}");
         }
 
         return (bool) $deleted;

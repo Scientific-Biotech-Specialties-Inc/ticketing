@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { Filter, Plus, Search, Inbox, AlertTriangle } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
+import TicketDraftsPanel from '@/components/TicketDraftsPanel';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import { AssignModal } from '@/components/CSModals';
 import { useAuth } from '@/context/AuthContext';
@@ -14,6 +15,8 @@ import {
   getCachedTicketFormOptions,
   getTicketFormOptions,
   getTicketDetails,
+  getTicketDrafts,
+  deleteTicketDraft,
   updateTicket,
   getAssignableEmployees,
   getDepartments,
@@ -49,7 +52,6 @@ const statusClass = (s) => statusColors[s] ?? (s?.includes('Discarded') ? 'bg-re
 export default function EmployeeMyTickets({ roleContext }) {
   const { user } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [tickets, setTickets] = useState([]);
@@ -84,26 +86,11 @@ export default function EmployeeMyTickets({ roleContext }) {
   const [csDepartments, setCsDepartments] = useState([]);
   const [csPriorityOptions] = useState(['Low', 'Medium', 'High', 'Critical']);
 
-  const currentUserId = useMemo(() => {
-    const uid = user?.client_ID ?? user?.client_id ?? user?.id ?? user?.emp_id;
-    if (uid) return Number(uid);
-    for (const key of ['user', 'auth_user']) {
-      for (const store of [sessionStorage, localStorage]) {
-        try {
-          const parsed = JSON.parse(store.getItem(key) || 'null');
-          const id = parsed?.client_ID ?? parsed?.client_id ?? parsed?.id ?? parsed?.emp_id;
-          if (id) return Number(id);
-        } catch { /* ignore */ }
-      }
-    }
-    return 1;
-  }, [user]);
-
   const loadDrafts = useCallback(async () => {
     if (draftsForbiddenRef.current) return;
     setLoadingDrafts(true);
     try {
-      const list = await getTicketDrafts({ client_id: currentUserId });
+      const list = await getTicketDrafts();
       setDrafts(list || []);
     } catch (err) {
       if (err?.response?.status === 403) {
@@ -117,7 +104,7 @@ export default function EmployeeMyTickets({ roleContext }) {
     } finally {
       setLoadingDrafts(false);
     }
-  }, [currentUserId]);
+  }, []);
 
   useEffect(() => {
     loadDrafts();
@@ -146,7 +133,7 @@ export default function EmployeeMyTickets({ roleContext }) {
   const handleDeleteDraft = async (draft) => {
     if (!draft?.id) return;
     try {
-      await deleteTicketDraft(draft.id, { client_id: currentUserId });
+      await deleteTicketDraft(draft.id);
       setDrafts((prev) => prev.filter((d) => d.id !== draft.id));
     } catch (err) {
       console.error('Failed to delete draft:', err);
@@ -527,6 +514,7 @@ export default function EmployeeMyTickets({ roleContext }) {
   // Spec 0051 (AC-6): a manager of any department that accepts routed tickets gets a Department queue.
   const departmentQueue = useDepartmentQueue();
   const [myTicketsView, setMyTicketsView] = useState('all');
+  const showDrafts = draftsSupported && activeTab === 'drafts';
 
   return (
     <div className="flex flex-col gap-6 font-sans text-dark-slate">
@@ -535,7 +523,7 @@ export default function EmployeeMyTickets({ roleContext }) {
         subtitle="Track and manage your submitted support tickets."
         actions={
           <Button
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => { setEditingDraft(null); setIsModalOpen(true); }}
             icon={<Plus className="h-4 w-4" />}
           >
             Create Ticket
@@ -562,7 +550,7 @@ export default function EmployeeMyTickets({ roleContext }) {
             onClick={() => { setMyTicketsView('department'); setActiveTab('tickets'); }}
             data-testid="my-tickets-department-queue"
             className={`pb-3 px-4 text-sm font-bold transition-all border-b-2 -mb-px flex items-center gap-2 cursor-pointer ${
-              myTicketsView === 'department' ? 'border-brand-primary text-brand-primary' : 'border-transparent text-muted-slate hover:text-dark-slate'
+              myTicketsView === 'department' && !showDrafts ? 'border-brand-primary text-brand-primary' : 'border-transparent text-muted-slate hover:text-dark-slate'
             }`}
           >
             Department Queue
@@ -596,9 +584,21 @@ export default function EmployeeMyTickets({ roleContext }) {
         )}
       </div>
 
-      {myTicketsView === 'department' && departmentQueue.available && <DepartmentQueuePanel queue={departmentQueue} />}
+      {showDrafts && (
+        <TicketDraftsPanel
+          drafts={drafts}
+          loading={loadingDrafts}
+          getEquipment={(draft) => draft.equipment_name || getEquipmentName(draft.machine_ID)}
+          getCategory={(draft) => getCategoryName(draft.problem_category_ID)}
+          formatDate={formatDate}
+          onContinue={handleEditDraft}
+          onDelete={handleDeleteDraft}
+        />
+      )}
 
-      {(myTicketsView !== 'department' || !departmentQueue.available) && (
+      {!showDrafts && myTicketsView === 'department' && departmentQueue.available && <DepartmentQueuePanel queue={departmentQueue} />}
+
+      {!showDrafts && (myTicketsView !== 'department' || !departmentQueue.available) && (
 
         <>
           {/* Filter toolbar: Search bar in the same row as dropdown filters */}
@@ -760,10 +760,15 @@ export default function EmployeeMyTickets({ roleContext }) {
         departmentFromCategory
         freeTextEquipment
         isOpen={isModalOpen}
-        allowDrafts={false}
-        onClose={() => setIsModalOpen(false)}
+        allowDrafts={draftsSupported}
+        initialDraft={editingDraft}
+        onClose={() => { setIsModalOpen(false); setEditingDraft(null); }}
         onSubmit={async (payload) => {
           await handleCreateTicket(payload);
+          // The modal deletes the submitted draft on the server.
+          setDrafts((prev) => prev.filter((d) => d.id !== payload.draftId));
+          setEditingDraft(null);
+          setActiveTab('tickets');
           setSearchParams({});
         }}
         openTicketsCount={openInternalTicketsCount}
@@ -801,7 +806,8 @@ export default function EmployeeMyTickets({ roleContext }) {
           onClose={() => {
             const t = csAssignTicket;
             setCsAssignTicket(null);
-            setConfirmCreated(t);
+            // The modal also closes itself after a successful save; keep the assigned confirmation if it is already set.
+            setConfirmCreated((prev) => prev ?? t);
           }}
           onSave={handleCsAssignSave}
         />
@@ -823,12 +829,7 @@ export default function EmployeeMyTickets({ roleContext }) {
             </p>
             <Button
               className="mt-6 w-full"
-              onClick={() => {
-                const ticketId = confirmCreated.ticket_ID || confirmCreated.id;
-                setConfirmCreated(null);
-                const targetPath = roleContext === 'cs' ? '/cs/messages' : roleContext === 'cs_manager' ? '/cs-manager/messages' : roleContext === 'service_manager' ? '/service-manager/messages' : roleContext === 'it_manager' ? '/it-manager/messages' : '/employee/messages';
-                navigate(targetPath, { state: { selectedTicketId: ticketId } });
-              }}
+              onClick={() => setConfirmCreated(null)}
             >
               Done
             </Button>

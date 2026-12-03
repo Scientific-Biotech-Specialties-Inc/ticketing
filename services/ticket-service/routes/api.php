@@ -85,7 +85,7 @@ Route::middleware(['internal.secret', 'throttle:120,1'])->prefix('/internal/crms
 });
 
 Route::middleware('auth.subsystem')->group(function () {
-    // ─── Customer Ticket Drafts (spec 0034: verified customer token only) ────
+    // ─── Ticket Drafts (owned by the verified customer or employee) ────
     Route::post('/tickets/draft', [TicketDraftController::class, 'saveDraft']);
     Route::get('/tickets/drafts', [TicketDraftController::class, 'listDrafts']);
     Route::get('/tickets/drafts/{id}', [TicketDraftController::class, 'getDraft']);

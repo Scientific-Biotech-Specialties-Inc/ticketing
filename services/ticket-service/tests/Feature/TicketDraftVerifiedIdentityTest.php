@@ -97,13 +97,35 @@ class TicketDraftVerifiedIdentityTest extends TestCase
         $this->assertSame('Private', TicketDraft::find($owner->id)->title);
     }
 
-    public function test_staff_token_on_draft_routes_gets_403(): void
+    public function test_employee_saves_lists_and_deletes_own_draft(): void
     {
-        $staff = $this->staff(77);
+        $staff = $this->staff(9001);
 
-        $this->actingAs($staff)->postJson('/api/tickets/draft', ['title' => 'x'])->assertStatus(403);
-        $this->actingAs($staff)->getJson('/api/tickets/drafts')->assertStatus(403);
-        $this->actingAs($staff)->getJson('/api/tickets/drafts/1')->assertStatus(403);
-        $this->actingAs($staff)->deleteJson('/api/tickets/drafts/1')->assertStatus(403);
+        $save = $this->actingAs($staff)->postJson('/api/tickets/draft', [
+            'title' => 'Office printer',
+            'equipment_name' => 'HP LaserJet',
+        ]);
+        $save->assertStatus(200)->assertJsonPath('draft.equipment_name', 'HP LaserJet');
+        $draftId = $save->json('draft.id');
+
+        $this->assertDatabaseHas('ticket_drafts', ['id' => $draftId, 'emp_id' => 9001, 'client_id' => null]);
+        $this->actingAs($staff)->getJson('/api/tickets/drafts')->assertStatus(200)->assertJsonPath('total', 1);
+        $this->actingAs($staff)->deleteJson("/api/tickets/drafts/{$draftId}")->assertStatus(200);
+        $this->assertDatabaseMissing('ticket_drafts', ['id' => $draftId]);
+    }
+
+    public function test_employee_and_customer_with_the_same_id_never_share_drafts(): void
+    {
+        $customerDraft = TicketDraft::create(['client_id' => 9001, 'title' => 'Customer draft']);
+        $staffDraft = TicketDraft::create(['emp_id' => 9001, 'title' => 'Staff draft']);
+
+        foreach ([[$this->staff(9001), $customerDraft], [$this->customer(9001), $staffDraft]] as [$caller, $foreign]) {
+            $this->actingAs($caller)->getJson('/api/tickets/drafts')->assertStatus(200)->assertJsonPath('total', 1);
+            $this->actingAs($caller)->getJson("/api/tickets/drafts/{$foreign->id}")->assertStatus(404);
+            $this->actingAs($caller)->deleteJson("/api/tickets/drafts/{$foreign->id}")->assertStatus(404);
+            $this->actingAs($caller)
+                ->postJson('/api/tickets/draft', ['draft_id' => $foreign->id, 'title' => 'hijack'])
+                ->assertStatus(404);
+        }
     }
 }

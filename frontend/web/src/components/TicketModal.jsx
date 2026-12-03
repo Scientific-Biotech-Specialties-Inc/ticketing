@@ -30,6 +30,10 @@ const allowedFileTypes = [
   'application/msword',
 ];
 
+// Files saved with a draft are already uploaded, so they come back as records instead of File objects.
+const isNewFile = (file) => file instanceof File;
+const savedAttachmentId = (file) => Number(file?.id ?? file?.attachment_id ?? file?.attachment_ID ?? file) || null;
+
 const MAX_TITLE_CHARS = 250;
 const MAX_DESCRIPTION_CHARS = 500;
 const MIN_TITLE_CHARS = 5;
@@ -49,7 +53,6 @@ export default function TicketModal({
   // Staff (CS, employees, managers) type the equipment / software name as text.
   // Customers pick one of their registered machines from a dropdown.
   freeTextEquipment = false,
-  // Customers can save drafts; internal (staff) tickets are submitted directly.
   allowDrafts = true,
 }) {
   useLockBodyScroll(isOpen);
@@ -168,13 +171,14 @@ export default function TicketModal({
     if (initialDraft) {
       setDraftId(initialDraft.id ?? null);
       setFormData({
-        title: initialDraft.title || '',
+        title: /^untitled draft$/i.test(initialDraft.title || '') ? '' : initialDraft.title || '',
         machine_ID: initialDraft.machine_ID ? String(initialDraft.machine_ID) : '',
         equipment_name: initialDraft.equipment_name || '',
         problem_category_ID: initialDraft.problem_category_ID ? String(initialDraft.problem_category_ID) : '',
         description: initialDraft.description || '',
         created_by: resolveCurrentUserId(),
       });
+      setAttachments(Array.isArray(initialDraft.attachments) ? initialDraft.attachments : []);
     }
 
     const cachedOptions = getCachedTicketFormOptions();
@@ -221,7 +225,7 @@ export default function TicketModal({
       return;
     }
 
-    let currentTotal = attachments.reduce((acc, f) => acc + (f.size || 0), 0);
+    let currentTotal = attachments.reduce((acc, f) => acc + (f.size || f.file_size || 0), 0);
     const validFiles = [];
     for (const file of files) {
       const ext = file.name.split('.').pop().toLowerCase();
@@ -306,7 +310,7 @@ export default function TicketModal({
       await onSubmit?.({
         ...buildSubmitData(),
         title: finalTitle,
-        attachments,
+        attachments: attachments.map((f) => (isNewFile(f) ? f : savedAttachmentId(f))).filter(Boolean),
         draftId,
       });
       if (draftId) {
@@ -343,7 +347,7 @@ export default function TicketModal({
       await onSubmit?.({
         ...buildSubmitData(),
         title: formatted,
-        attachments,
+        attachments: attachments.map((f) => (isNewFile(f) ? f : savedAttachmentId(f))).filter(Boolean),
         draftId,
       });
       if (draftId) {
@@ -382,7 +386,7 @@ export default function TicketModal({
         problem_category_ID: formData.problem_category_ID ? Number(formData.problem_category_ID) : null,
         description: formData.description || '',
         priority_ID: 1,
-        attachments: [],
+        attachments,
       };
       if (draftId) {
         draftPayload.id = draftId;
@@ -630,8 +634,10 @@ export default function TicketModal({
                       <svg className="h-5 w-5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
                         <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                       </svg>
-                      <span className="font-semibold truncate max-w-[200px]">{file.name}</span>
-                      <span className="text-xs text-gray-400">({(file.size / (1024 * 1024)).toFixed(2)} MB)</span>
+                      <span className="font-semibold truncate max-w-[200px]">{file.name || 'Saved attachment'}</span>
+                      {(file.size || file.file_size) > 0 && (
+                        <span className="text-xs text-gray-400">({((file.size || file.file_size) / (1024 * 1024)).toFixed(2)} MB)</span>
+                      )}
                     </div>
                     <button
                       type="button"
