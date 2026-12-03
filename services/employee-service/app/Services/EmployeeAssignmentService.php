@@ -530,7 +530,7 @@ class EmployeeAssignmentService
 
             Http::withHeaders([
                 'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                 'message' => "System: A Service Engineer ({$empNamesStr}) has been assigned to your ticket.",
                 'sender_name' => 'System',
                 'sender_type' => 'system',
@@ -764,7 +764,7 @@ class EmployeeAssignmentService
 
                 Http::withHeaders([
                     'X-Internal-Token' => env('INTERNAL_TOKEN'),
-                ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+                ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                     'message' => "System: Service Engineer {$empName} has accepted and is now working on your ticket.",
                     'sender_name' => 'System',
                     'sender_type' => 'system',
@@ -1002,7 +1002,7 @@ class EmployeeAssignmentService
 
             Http::withHeaders([
                 'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post("http://messaging-service:8000/api/internal/tickets/{$ticketId}/messages", [
+            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
                 'message' => "System: A Service Engineer ({$empNamesStr}) has been assigned to your ticket.",
                 'sender_name' => 'System',
                 'sender_type' => 'system',
@@ -1101,11 +1101,11 @@ class EmployeeAssignmentService
         DB::transaction(function () use ($ticketId, $ticket, $empId, $newStatusName, $remarksText, $internalNoteText, $isProof, $assignment, $attachmentIds, &$attachmentNames, $notifyCustomer) {
             if ($isProof) {
                 try {
-                    $resp = Http::get("http://attachment-service:8000/api/attachments?assignment_id={$assignment->assignment_ID}");
+                    $resp = Http::get(config('services.attachment.url') . "/api/attachments?assignment_id={$assignment->assignment_ID}");
                     if ($resp->successful()) {
                         $oldProofs = $resp->json('attachments') ?? [];
                         foreach ($oldProofs as $oldProof) {
-                            Http::delete("http://attachment-service:8000/api/attachments/{$oldProof['id']}?is_proof=true");
+                            Http::delete(config('services.attachment.url') . "/api/attachments/{$oldProof['id']}?is_proof=true");
                         }
                     }
                 } catch (\Exception $e) {
@@ -1115,7 +1115,7 @@ class EmployeeAssignmentService
 
             if (!empty($attachmentIds)) {
                 try {
-                    $resp = Http::post('http://attachment-service:8000/api/bind', [
+                    $resp = Http::post(config('services.attachment.url') . '/api/bind', [
                         'ticket_id' => $isProof ? null : $ticketId,
                         'assignment_id' => $isProof ? $assignment->assignment_ID : null,
                         'attachment_ids' => $attachmentIds,
