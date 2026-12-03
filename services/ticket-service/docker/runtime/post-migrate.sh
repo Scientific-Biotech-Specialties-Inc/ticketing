@@ -13,3 +13,14 @@ if [ "${RUN_QUEUE_WORKER:-false}" = "true" ]; then
     ) &
     disown
 fi
+
+# Scheduler for hosts without a separate scheduler container.
+if [ "${RUN_SCHEDULER:-false}" = "true" ]; then
+    (
+        while true; do
+            php artisan schedule:work || true
+            sleep 5
+        done
+    ) &
+    disown
+fi
