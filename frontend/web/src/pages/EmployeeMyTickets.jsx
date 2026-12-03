@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { Filter, Plus, Search, Inbox, AlertTriangle } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
@@ -49,7 +49,6 @@ const statusClass = (s) => statusColors[s] ?? (s?.includes('Discarded') ? 'bg-re
 export default function EmployeeMyTickets({ roleContext }) {
   const { user } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [tickets, setTickets] = useState([]);
@@ -801,7 +800,8 @@ export default function EmployeeMyTickets({ roleContext }) {
           onClose={() => {
             const t = csAssignTicket;
             setCsAssignTicket(null);
-            setConfirmCreated(t);
+            // The modal also closes itself after a successful save; keep the assigned confirmation if it is already set.
+            setConfirmCreated((prev) => prev ?? t);
           }}
           onSave={handleCsAssignSave}
         />
@@ -823,12 +823,7 @@ export default function EmployeeMyTickets({ roleContext }) {
             </p>
             <Button
               className="mt-6 w-full"
-              onClick={() => {
-                const ticketId = confirmCreated.ticket_ID || confirmCreated.id;
-                setConfirmCreated(null);
-                const targetPath = roleContext === 'cs' ? '/cs/messages' : roleContext === 'cs_manager' ? '/cs-manager/messages' : roleContext === 'service_manager' ? '/service-manager/messages' : roleContext === 'it_manager' ? '/it-manager/messages' : '/employee/messages';
-                navigate(targetPath, { state: { selectedTicketId: ticketId } });
-              }}
+              onClick={() => setConfirmCreated(null)}
             >
               Done
             </Button>

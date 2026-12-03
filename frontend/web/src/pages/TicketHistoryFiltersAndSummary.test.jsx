@@ -503,4 +503,39 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
       expect(screen.getAllByText('TKT-0099').length).toBeGreaterThanOrEqual(2);
     });
   });
+
+  it('confirms the assignment and stays on My Tickets after CS assigns a new ticket', async () => {
+    const technician = { id: 22, emp_id: 22, name: 'Technician Mark', department: 'Service', is_active: 1 };
+    ticketServiceModule.getInternalTickets.mockResolvedValue([]);
+    ticketServiceModule.getAssignableEmployees.mockResolvedValue([technician]);
+    ticketServiceModule.getEligibleEmployees.mockResolvedValue({
+      eligible_employees: [technician],
+      ineligible_employees: [],
+    });
+    ticketServiceModule.assignTicketToEmployees.mockResolvedValue({});
+    ticketServiceModule.createInternalTicket.mockResolvedValueOnce({
+      id: 'TKT-0099',
+      ticket: { ticket_ID: 99, title: 'New MRI Compressor Issue', description: 'Compressor oil level low' },
+    });
+    authContextModule.useAuth.mockReturnValue({
+      user: { id: 2, emp_id: 2, name: 'Alice CS', email: 'alice@cs.org', role: 'cs' },
+      isAuthenticated: true,
+    });
+
+    render(<EmployeeMyTickets roleContext="cs" />);
+    fireEvent.click(screen.getByRole('button', { name: /Create Ticket/i }));
+    fireEvent.click(await screen.findByTestId('mock-submit-ticket-btn'));
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Technician Mark/i }));
+    fireEvent.click(screen.getByTestId('assign-submit'));
+    fireEvent.click(await screen.findByRole('button', { name: /^(Yes|Confirm|Yes, .*)$/i }));
+
+    const done = await screen.findByRole('button', { name: 'Done' });
+    await waitFor(() => expect(ticketServiceModule.assignTicketToEmployees).toHaveBeenCalled());
+    expect(screen.getByText('Ticket Created & Assigned')).toBeInTheDocument();
+
+    fireEvent.click(done);
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
 });
