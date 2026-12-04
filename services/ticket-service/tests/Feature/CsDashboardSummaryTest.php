@@ -166,6 +166,22 @@ class CsDashboardSummaryTest extends TestCase
         $this->assertNotContains('TCK-CSD-DONE', $titles, 'finished tickets stay out');
     }
 
+    public function test_queue_items_carry_the_first_response_sla(): void
+    {
+        $responseDue = now()->addHour()->startOfMinute();
+        DB::table('tickets')->where('ticket_ID', $this->ids['queued'])->update([
+            'response_due_at' => $responseDue,
+            'response_sla_status' => 'PENDING',
+        ]);
+
+        $item = $this->summaryFor($this->agentA)['queued_tickets']['items'][0];
+
+        $this->assertSame('TCK-CSD-Q', $item['title']);
+        $this->assertSame($responseDue->toIso8601String(), $item['response_due_at']);
+        $this->assertNull($item['first_response_at']);
+        $this->assertSame('PENDING', $item['response_sla_status']);
+    }
+
     public function test_main_branch_agent_still_sees_tickets_saved_without_a_branch(): void
     {
         // Regression: the dashboard showed 0 because `branch_id = 1` never matches a NULL branch_id,

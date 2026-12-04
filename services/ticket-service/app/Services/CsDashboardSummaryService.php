@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Ticketing\Reporting\BranchScope;
@@ -269,6 +270,10 @@ class CsDashboardSummaryService
             'priority_color' => $row->priority_color ?? null,
             'sla_status' => $sla['status'] ?? 'On Track',
             'due_at' => $sla['due_at'] ?? null,
+            // First-response SLA, so CS can see how long they have to respond to each ticket.
+            'response_due_at' => !empty($row->response_due_at) ? Carbon::parse($row->response_due_at)->toIso8601String() : null,
+            'first_response_at' => !empty($row->first_response_at) ? Carbon::parse($row->first_response_at)->toIso8601String() : null,
+            'response_sla_status' => $row->response_sla_status ?? ($this->slaService->evaluateSlaStatusForTicket($row)['response_sla_status'] ?? null),
             'created_at' => $row->created_at,
         ];
     }

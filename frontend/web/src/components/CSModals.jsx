@@ -3388,6 +3388,11 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                       </>
                     )}
                   </div>
+                  {formatTicketResponseSla(ticket) && (
+                    <div className="mt-1 text-xs text-white/80" data-testid="assign-response-sla">
+                      Response SLA: <strong className="text-white">{formatTicketResponseSla(ticket)}</strong>
+                    </div>
+                  )}
                 </div>
                 <Badge variant="outline" className="border-white/30 text-white bg-white/10 shrink-0">
                   {ticket.sla || 'Standard SLA'}
