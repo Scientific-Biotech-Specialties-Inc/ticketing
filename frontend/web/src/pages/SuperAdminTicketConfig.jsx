@@ -394,8 +394,8 @@ export const TS094_DATE_OPTIONS = [
 // ==========================================
 // TS104: Feedback Form Configuration Constants
 // ==========================================
-// Category source is provisional — pending confirmation with PM on whether this should map to the Departments API or remain a dedicated Feedback Form category concept. Do not assume these values match items.departments.
-export const FEEDBACK_CATEGORIES = ['IT', 'Service', 'Others'];
+// Tickets with no category, or one without questions, use this set, so it must always stay editable.
+export const FEEDBACK_FALLBACK_CATEGORY = 'Others';
 
 export const TS104_RESPONSE_TYPES = ['Star Rating', 'Yes / No', 'Multiple Choice', 'Checkbox', 'Free Text'];
 
@@ -1850,14 +1850,15 @@ export default function SuperAdminTicketConfig() {
   // Feedback Form Configuration state
   // feedbackQuestions is keyed by category name from the DB (dynamic, not hardcoded)
   const [feedbackQuestions, setFeedbackQuestions] = useState(TS104_DEFAULT_QUESTIONS);
-  // feedbackCategories is derived from Ticket Categories (items.ticketCategories), NOT equipment categories!
-  const [knownFeedbackCategories, setKnownFeedbackCategories] = useState([]);
+  // Only active ticket categories get a tab. Questions saved for deleted categories are kept but not listed.
   const feedbackCategories = useMemo(() => {
-    const ticketCatNames = (items.ticketCategories || []).map((c) => c.name);
-    const all = Array.from(new Set([...ticketCatNames, ...knownFeedbackCategories, ...FEEDBACK_CATEGORIES]));
-    return all.length > 0 ? all : FEEDBACK_CATEGORIES;
-  }, [items.ticketCategories, knownFeedbackCategories]);
-  const [activeFeedbackCategory, setActiveFeedbackCategory] = useState(FEEDBACK_CATEGORIES[0]);
+    const names = (items.ticketCategories || []).filter(isActiveCategory).map((c) => c.name);
+    return Array.from(new Set([...names, FEEDBACK_FALLBACK_CATEGORY]));
+  }, [items.ticketCategories]);
+  const [selectedFeedbackCategory, setSelectedFeedbackCategory] = useState(null);
+  const activeFeedbackCategory = feedbackCategories.includes(selectedFeedbackCategory)
+    ? selectedFeedbackCategory
+    : feedbackCategories[0];
   const [editingQuestion, setEditingQuestion] = useState(null);
   const [feedbackInlineError, setFeedbackInlineError] = useState('');
 
@@ -2210,11 +2211,6 @@ export default function SuperAdminTicketConfig() {
 
       if (feedbackRes?.grouped) {
         setFeedbackQuestions(feedbackRes.grouped);
-      }
-
-      // Capture the categories list from the backend (the union of all categories that have questions)
-      if (feedbackRes?.categories?.length > 0) {
-        setKnownFeedbackCategories(feedbackRes.categories);
       }
 
       if (catTogglesRes?.categories) {
@@ -4047,16 +4043,8 @@ export default function SuperAdminTicketConfig() {
   };
 
   // TS104 Feedback Form Handlers
-  // Keep activeFeedbackCategory in sync: if the dynamic category list changes and the active one
-  // is no longer present (e.g. after adding new ticket categories), reset to first available
-  useEffect(() => {
-    if (feedbackCategories.length > 0 && !feedbackCategories.includes(activeFeedbackCategory)) {
-      setActiveFeedbackCategory(feedbackCategories[0]);
-    }
-  }, [feedbackCategories, activeFeedbackCategory]);
-
   const handleSelectFeedbackCategory = (cat) => {
-    setActiveFeedbackCategory(cat);
+    setSelectedFeedbackCategory(cat);
     setFeedbackInlineError('');
   };
 
@@ -6849,12 +6837,12 @@ export default function SuperAdminTicketConfig() {
                   type="button"
                   aria-label="Question scoping information"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:text-[#252578] hover:bg-gray-100 transition-colors cursor-help"
-                  title="Questions are scoped per category — changes to IT's questions don't affect Service or Others."
+                  title="Questions are scoped per category — changing one category's questions doesn't affect the others."
                 >
                   <Info size={16} />
                 </button>
                 <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-72 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed animate-in fade-in zoom-in-95 duration-150">
-                  Questions are scoped per category — changes to IT's questions don't affect Service or Others.
+                  Questions are scoped per category — changing one category's questions doesn't affect the others.
                   <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
                 </div>
               </div>
