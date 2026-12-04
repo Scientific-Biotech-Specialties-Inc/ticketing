@@ -52,11 +52,6 @@ class SuperAdminConfigController extends Controller
             return $err;
         }
 
-        $equipment = DB::table('machine_categories')
-            ->select('category_ID as id', 'category_name as name')
-            ->orderBy('category_ID')
-            ->get();
-
         $hasPrioritySlaCols = Schema::hasColumn('ticket_priorities', 'response_time_limit')
             && Schema::hasColumn('ticket_priorities', 'resolution_time_limit');
         $priorityCols = ['priority_ID as id', 'priority_name as name', 'color_code as color'];
@@ -90,7 +85,6 @@ class SuperAdminConfigController extends Controller
         })->values();
 
         return response()->json([
-            'equipment' => $equipment,
             'priorities' => $priorities,
             'ticket_categories' => $ticketCategories,
         ]);
@@ -286,144 +280,6 @@ class SuperAdminConfigController extends Controller
             ->where('problem_category_ID', '!=', $id)
             ->where('is_active', true)
             ->exists();
-    }
-
-    public function createSuperAdminEquipment(Request $request)
-    {
-        if ($err = $this->checkSuperAdmin($request)) {
-            return $err;
-        }
-        $user = $request->user();
-
-        $validated = $request->validate([
-            'name' => 'required|string|max:255',
-        ]);
-
-        $id = DB::table('machine_categories')->insertGetId([
-            'category_name' => $validated['name'],
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        // Keep problem_categories in sync: a global row (no visibility rows, so every branch sees it),
-        // skipped when any category already uses this name in any letter case.
-        $exists = app(CategoryVisibilityService::class)->nameTaken($validated['name']);
-        if (!$exists) {
-            DB::table('problem_categories')->insert([
-                'category_name' => $validated['name'],
-                'is_active' => true,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        }
-
-        // Audit Log entry
-        DB::table('ticket_audit_logs')->insert([
-            'ticket_ID' => null,
-            'action_type' => 'config_create',
-            'action_by_ID' => $user->emp_id,
-            'actor_type' => 'superadmin',
-            'details' => json_encode([
-                'module' => 'Equipment Configuration',
-                'target' => $validated['name'],
-                'text' => "Created equipment category '{$validated['name']}'",
-            ]),
-            'created_at' => now(),
-        ]);
-
-        event(new TicketChanged(['type' => 'config']));
-        $this->cacheService->forgetFormOptions();
-        $this->cacheService->clearTicketCaches();
-
-        return response()->json([
-            'message' => 'Equipment category created successfully.',
-            'id' => $id,
-        ], 201);
-    }
-
-    public function updateSuperAdminEquipment(Request $request, int $id)
-    {
-        if ($err = $this->checkSuperAdmin($request)) {
-            return $err;
-        }
-        $user = $request->user();
-
-        $validated = $request->validate([
-            'name' => 'required|string|max:255',
-        ]);
-
-        $category = DB::table('machine_categories')->where('category_ID', $id)->first();
-        if (!$category) {
-            return response()->json(['message' => 'Equipment category not found'], 404);
-        }
-
-        DB::table('machine_categories')
-            ->where('category_ID', $id)
-            ->update([
-                'category_name' => $validated['name'],
-                'updated_at' => now(),
-            ]);
-
-        DB::table('problem_categories')
-            ->where('category_name', $category->category_name)
-            ->update([
-                'category_name' => $validated['name'],
-                'updated_at' => now(),
-            ]);
-
-        DB::table('ticket_audit_logs')->insert([
-            'ticket_ID' => null,
-            'action_type' => 'config_update',
-            'action_by_ID' => $user->emp_id,
-            'actor_type' => 'superadmin',
-            'details' => json_encode([
-                'module' => 'Equipment Configuration',
-                'target' => $validated['name'],
-                'text' => "Updated equipment category from '{$category->category_name}' to '{$validated['name']}'",
-            ]),
-            'created_at' => now(),
-        ]);
-
-        event(new TicketChanged(['type' => 'config']));
-        $this->cacheService->forgetFormOptions();
-        $this->cacheService->clearTicketCaches();
-
-        return response()->json(['message' => 'Equipment category updated successfully.']);
-    }
-
-    public function deleteSuperAdminEquipment(Request $request, int $id)
-    {
-        if ($err = $this->checkSuperAdmin($request)) {
-            return $err;
-        }
-        $user = $request->user();
-
-        $category = DB::table('machine_categories')->where('category_ID', $id)->first();
-        if (!$category) {
-            return response()->json(['message' => 'Equipment category not found'], 404);
-        }
-
-        DB::table('machine_categories')->where('category_ID', $id)->delete();
-        DB::table('problem_categories')->where('category_name', $category->category_name)->delete();
-
-        DB::table('ticket_audit_logs')->insert([
-            'ticket_ID' => null,
-            'action_type' => 'config_delete',
-            'action_by_ID' => $user->emp_id,
-            'actor_type' => 'superadmin',
-            'details' => json_encode([
-                'module' => 'Equipment Configuration',
-                'target' => $category->category_name,
-                'text' => "Deleted equipment category '{$category->category_name}'",
-            ]),
-            'created_at' => now(),
-        ]);
-
-        event(new TicketChanged(['type' => 'config']));
-        $this->cacheService->forgetFormOptions();
-        $this->cacheService->clearTicketCaches();
-
-        return response()->json(['message' => 'Equipment category deleted successfully.']);
     }
 
     public function createSuperAdminPriority(Request $request)
