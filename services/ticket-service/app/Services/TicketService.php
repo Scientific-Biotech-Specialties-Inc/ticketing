@@ -127,6 +127,7 @@ class TicketService
                 'c.client_name',
                 'c.email as client_email',
                 'req.email as requester_employee_email',
+                DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name"),
                 'm.machine_name',
                 'm.serial_number',
                 'mc.category_name as equipment_type',
@@ -172,7 +173,9 @@ class TicketService
             'id' => $displayNumber,
             'ticket_number' => $displayNumber,
             'ticket_ID' => (int) $row->ticket_ID,
-            'customer' => $row->client_name ?: 'Unknown Customer',
+            'customer' => (bool) $row->is_internal
+                ? ($row->requester_employee_name ?: 'Internal Requester')
+                : ($row->client_name ?: 'Unknown Customer'),
             // The requester's email (customer, or the employee for internal tickets), when on file.
             'customer_email' => (bool) $row->is_internal
                 ? ($row->requester_employee_email ?: null)

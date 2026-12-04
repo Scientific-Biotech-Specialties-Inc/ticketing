@@ -339,6 +339,10 @@ export default function EmployeeMyTickets({ roleContext }) {
         type: 'Internal',
         can_discard: true,
         requested_by: user?.id ?? user?.emp_id,
+        // The assign window opens on this object, before the list reloads, and shows who raised the ticket.
+        customer: user?.name || [user?.first_name, user?.last_name].filter(Boolean).join(' '),
+        customer_email: user?.email || null,
+        branch: user?.branch || null,
       };
 
       setTickets((prev) => [
