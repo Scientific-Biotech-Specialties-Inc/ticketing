@@ -30,6 +30,12 @@ class EmployeeDirectorySyncService
     /** Roles requested from the auth module; Admin accounts are not part of this list. */
     private const SYNCED_ROLES = 'Engineer,Manager,Employee,Supervisor';
 
+    /** Roles that are not synced, requested only so that staff who hold them are not taken for leavers. */
+    private const OTHER_ROLES = 'Sales,Finance,CEO,Accountant,Admin,Branch Admin,IT Admin,Super Admin';
+
+    /** Emails the previous successful sync found under the synced roles. */
+    public const LAST_SEEN_KEY = 'employee_directory:last_seen_emails';
+
     /**
      * Sync unless another sync ran in the last 60 s. Pass $force to ignore the lock (the scheduled command does).
      *
@@ -49,12 +55,16 @@ class EmployeeDirectorySyncService
         }
 
         try {
-            $authUrl = rtrim((string) env('AUTH_SERVICE_INTERNAL_URL', 'http://auth-service:8000'), '/');
-            $secret = (string) env('CMS_INTERNAL_SECRET', 'cms-internal-secret-key-2026');
+            [$authUrl, $secret] = self::resolveAuthEndpoint(
+                env('AUTH_SERVICE_INTERNAL_URL'),
+                env('CMS_INTERNAL_SECRET'),
+                env('AUTH_SERVICE_URL'),
+                env('INTERNAL_SERVICE_SECRET')
+            );
 
             $resp = Http::timeout(5)
                 ->withHeaders(['X-Internal-Secret' => $secret])
-                ->get("{$authUrl}/api/internal/users-by-roles", ['roles' => self::SYNCED_ROLES]);
+                ->get("{$authUrl}/api/internal/users-by-roles", ['roles' => self::SYNCED_ROLES . ',' . self::OTHER_ROLES]);
 
             if (!$resp->successful()) {
                 Log::warning('EmployeeDirectorySyncService: auth module answered HTTP ' . $resp->status());
@@ -66,24 +76,32 @@ class EmployeeDirectorySyncService
                 return ['status' => 'empty', 'synced' => 0, 'deactivated' => 0];
             }
 
+            $syncedRoles = explode(',', strtolower(self::SYNCED_ROLES));
+            $presentEmails = [];
             $authEmails = [];
             foreach ($authUsers as $u) {
                 $email = strtolower(trim((string) ($u['email'] ?? '')));
                 if ($email === '') {
                     continue;
                 }
+                $presentEmails[] = $email;
+                if (!in_array(strtolower(trim((string) ($u['role'] ?? ''))), $syncedRoles, true)) {
+                    continue;
+                }
                 $authEmails[] = $email;
                 $this->upsertEmployee($email, $u);
             }
 
-            // Staff who left the auth directory are deactivated. Admin rows are never part of the
-            // requested role list, so they are left alone.
-            $deactivated = DB::table('employees')
-                ->whereNotIn(DB::raw('LOWER(email)'), $authEmails)
+            // Only staff an earlier sync found, and who are now gone from the auth directory, have left.
+            // Absence alone proves nothing: it is also how a role this sync does not know looks.
+            $leavers = array_values(array_diff((array) Cache::get(self::LAST_SEEN_KEY, []), $presentEmails));
+            $deactivated = $leavers === [] ? 0 : DB::table('employees')
+                ->whereIn(DB::raw('LOWER(email)'), $leavers)
                 ->whereRaw("LOWER(COALESCE(position_level, '')) <> 'admin'")
                 ->whereRaw("LOWER(COALESCE(role, '')) NOT IN ('admin', 'superadmin', 'super admin', 'it admin')")
                 ->where('is_active', 1)
                 ->update(['is_active' => 0]);
+            Cache::forever(self::LAST_SEEN_KEY, $authEmails);
 
             Cache::forget('department_managers:cache');
 
@@ -92,6 +110,26 @@ class EmployeeDirectorySyncService
             Log::warning('EmployeeDirectorySyncService: sync failed: ' . $e->getMessage());
             return ['status' => 'failed', 'synced' => 0, 'deactivated' => 0];
         }
+    }
+
+    /**
+     * Where the auth module answers, and the secret it expects there. Hosts without the internal
+     * address (Azure) use the public one that login verification already uses, with its own secret.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public static function resolveAuthEndpoint(?string $internalUrl, ?string $internalSecret, ?string $publicUrl, ?string $publicSecret): array
+    {
+        $default = 'http://auth-service:8000';
+        $publicUrl = rtrim((string) $publicUrl, '/');
+        if (!$internalUrl && $publicSecret && $publicUrl !== '' && $publicUrl !== $default) {
+            return [$publicUrl, $publicSecret];
+        }
+
+        return [
+            rtrim($internalUrl ?: $default, '/'),
+            $internalSecret ?: 'cms-internal-secret-key-2026',
+        ];
     }
 
     /**
@@ -166,12 +204,11 @@ class EmployeeDirectorySyncService
         $roleName = trim((string) ($u['role'] ?? 'Employee'));
         $mapped = self::mapRole($roleName, $dept);
 
-        [$branchId, $branchName] = $this->resolveBranch($u);
-
         $firstName = trim((string) ($u['first_name'] ?? ''));
         $lastName = trim((string) ($u['last_name'] ?? ''));
 
         $existing = DB::table('employees')->whereRaw('LOWER(email) = ?', [$email])->first();
+        [$branchId, $branchName] = $this->resolveBranch($u, $existing);
 
         $payload = [
             'department' => $dept,
@@ -211,11 +248,12 @@ class EmployeeDirectorySyncService
 
     /**
      * Maps the Auth Module branch to the local branch by name (Auth and local ids are numbered
-     * independently). Unknown or missing names keep the original default, main branch 1.
+     * independently). For an unknown or missing name, existing staff keep their branch and new staff get
+     * the default, main branch 1.
      *
      * @return array{0: int, 1: string}
      */
-    protected function resolveBranch(array $u): array
+    protected function resolveBranch(array $u, ?object $existing = null): array
     {
         $branchName = trim((string) ($u['branch'] ?? ($u['branch_details']['name'] ?? '')));
         if ($branchName !== '') {
@@ -223,6 +261,10 @@ class EmployeeDirectorySyncService
             if ($local) {
                 return [(int) $local->id, $local->name];
             }
+        }
+
+        if ($existing && !empty($existing->branch_id)) {
+            return [(int) $existing->branch_id, (string) $existing->branch];
         }
 
         return [1, 'Main Branch'];
