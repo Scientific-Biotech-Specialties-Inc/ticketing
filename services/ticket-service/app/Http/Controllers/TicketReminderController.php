@@ -188,7 +188,7 @@ class TicketReminderController extends Controller
                 Http::timeout(5)->withHeaders(['X-Internal-Token' => (string) env('INTERNAL_TOKEN', '')])->post("{$configServiceUrl}/api/email/dispatch", [
                     'to' => $assignedEmp->email,
                     'subject' => "[Reminder] Action Pending: Ticket #{$ticketId} - {$ticketTitle}",
-                    'html' => "<p>Hello {$assignedEmp->first_name},</p><p>Customer Service has sent a reminder regarding <strong>Ticket #{$ticketId}: {$ticketTitle}</strong>.</p><p><strong>Current SLA Status:</strong> {$slaStatus}</p>" . ($dueAt ? "<p><strong>Due Date:</strong> {$dueAt}</p>" : "") . ($customMessage !== '' ? "<p><strong>Message:</strong> \"{$customMessage}\"</p>" : "") . "<p><a href=\"" . env('APP_URL', 'http://localhost:5006') . "/employee/history/{$ticketId}\">Click here to view the ticket</a>.</p>",
+                    'html' => "<p>Hello {$assignedEmp->first_name},</p><p>Customer Service has sent a reminder regarding <strong>Ticket #{$ticketId}: {$ticketTitle}</strong>.</p><p><strong>Current SLA Status:</strong> {$slaStatus}</p>" . ($dueAt ? "<p><strong>Due Date:</strong> {$dueAt}</p>" : "") . ($customMessage !== '' ? "<p><strong>Message:</strong> \"{$customMessage}\"</p>" : "") . "<p><a href=\"" . rtrim((string) env('EMPLOYEE_PORTAL_URL', env('EMPLOYEE_FRONTEND_URL', 'http://localhost:5006/ticketing')), '/') . "/employee/history/{$ticketId}\">Click here to view the ticket</a>.</p>",
                 ]);
             }
         } catch (\Throwable $e) {
