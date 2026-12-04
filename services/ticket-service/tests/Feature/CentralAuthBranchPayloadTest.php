@@ -258,8 +258,8 @@ class CentralAuthBranchPayloadTest extends TestCase
         $this->assertEquals(200, $response->getStatusCode());
         $employee = Employee::where('email', 'admin@example.com')->first();
         $this->assertNotNull($employee);
-        $defaultBranch = Branch::where('is_active', true)->orderBy('id')->first();
-        $this->assertSame($defaultBranch->name, $employee->branch);
+        [$defaultName] = VerifyEmployeeJwt::defaultBranch();
+        $this->assertSame($defaultName, $employee->branch);
     }
 
     public function test_verify_employee_jwt_allows_existing_operational_staff_with_null_branch(): void
@@ -325,8 +325,29 @@ class CentralAuthBranchPayloadTest extends TestCase
         $this->assertEquals(200, $response->getStatusCode());
         $employee = Employee::where('email', 'new_agent_no_branch@example.com')->first();
         $this->assertNotNull($employee);
-        $defaultBranch = Branch::where('is_active', true)->orderBy('id')->first();
-        $this->assertSame($defaultBranch->name, $employee->branch);
+        [$defaultName] = VerifyEmployeeJwt::defaultBranch();
+        $this->assertSame($defaultName, $employee->branch);
+    }
+
+    /** Staff saved under a "Main Branch" that does not exist could not see any ticket of the default branch. */
+    public function test_login_moves_staff_off_the_placeholder_branch_to_the_ticket_default_branch(): void
+    {
+        DB::table('branches')->whereRaw('LOWER(name) = ?', ['main branch'])->update(['is_active' => 0]);
+        config(['services.tickets.default_branch' => 'test-ceb']);
+        DB::table('employees')->insert([
+            'email' => 'legacy_agent@example.com', 'first_name' => 'Legacy', 'last_name' => 'Agent', 'role' => 'service',
+            'department' => 'Service', 'password_hash' => '', 'is_active' => 1, 'branch' => 'Main Branch', 'branch_id' => 1,
+        ]);
+        $token = $this->generateJwt(['sub' => 99987, 'email' => 'legacy_agent@example.com', 'role' => 'Engineer', 'department' => 'Service']);
+        $request = Request::create('/api/employee/tickets', 'GET');
+        $request->headers->set('Authorization', "Bearer {$token}");
+
+        $response = (new VerifyEmployeeJwt())->handle($request, fn () => new Response('OK', 200));
+
+        $this->assertEquals(200, $response->getStatusCode());
+        $employee = Employee::where('email', 'legacy_agent@example.com')->first();
+        $this->assertSame('Cebu Testing Branch', $employee->branch);
+        $this->assertEquals(Branch::where('code', 'TEST_CEB')->value('id'), $employee->branch_id);
     }
 
     public function test_verify_employee_jwt_accepts_new_operational_staff_with_valid_branch(): void

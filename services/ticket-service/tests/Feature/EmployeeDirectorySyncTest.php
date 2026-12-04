@@ -96,6 +96,39 @@ class EmployeeDirectorySyncTest extends TestCase
         $this->assertEquals($branchId, $this->row('sync.lead@example.com')->branch_id);
     }
 
+    public function test_moves_staff_off_the_placeholder_branch_to_the_ticket_default_branch(): void
+    {
+        DB::table('branches')->whereRaw('LOWER(name) = ?', ['main branch'])->update(['is_active' => 0]);
+        $defaultId = DB::table('branches')->insertGetId([
+            'slug' => 'sync-default', 'name' => 'Sync Default Branch', 'code' => 'SYNC_DEF', 'is_active' => 1,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        config(['services.tickets.default_branch' => 'sync-default']);
+        $this->employee('sync.placeholder@example.com', ['branch' => 'Main Branch', 'branch_id' => 1]);
+        $this->directory = [$this->person('sync.placeholder@example.com', 'Engineer'), $this->person('sync.new@example.com', 'Engineer')];
+
+        $this->sync();
+
+        foreach (['sync.placeholder@example.com', 'sync.new@example.com'] as $email) {
+            $this->assertEquals($defaultId, $this->row($email)->branch_id, $email);
+            $this->assertSame('Sync Default Branch', $this->row($email)->branch, $email);
+        }
+    }
+
+    public function test_corrects_an_outdated_branch_id_from_the_saved_branch_name(): void
+    {
+        $branchId = DB::table('branches')->insertGetId([
+            'slug' => 'sync-named', 'name' => 'Sync Named Branch', 'code' => 'SYNC_NAM', 'is_active' => 1,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->employee('sync.stale@example.com', ['branch' => 'Sync Named Branch', 'branch_id' => 1]);
+        $this->directory = [$this->person('sync.stale@example.com', 'Engineer')];
+
+        $this->sync();
+
+        $this->assertEquals($branchId, $this->row('sync.stale@example.com')->branch_id);
+    }
+
     public function test_uses_the_login_address_when_no_internal_address_is_set(): void
     {
         $resolve = [EmployeeDirectorySyncService::class, 'resolveAuthEndpoint'];
