@@ -2,12 +2,34 @@ import React, { useState, useEffect } from 'react';
 import { Pencil, X, Clock, CheckCircle2, Star, HelpCircle } from 'lucide-react';
 import EmployeeFeedbackCard from './EmployeeFeedbackCard';
 import { getTicketFeedback, getTicketEmployees, fetchFeedbackForTicket, feedbackTicketId } from '@/data/mockFeedbackData';
+import { feedbackCategoryFor, isFeedbackOpenFromConfig } from '@/utils/feedbackAvailability';
+import { getCategoryFeedbackQuestions } from '@/services/configurationService';
 
 export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditFeedback, readOnly = false }) {
   const isInternalTicket = Boolean(ticket?.is_internal);
   const ticketId = feedbackTicketId(ticket);
   const [feedback, setFeedback] = useState(() => (isInternalTicket ? null : getTicketFeedback(ticketId)));
   const [isDismissed, setIsDismissed] = useState(false);
+  // Starts open so the prompt renders immediately; it closes once the configuration service
+  // reports the Super Admin master switch or this category's switch as off.
+  const [feedbackOpen, setFeedbackOpen] = useState(true);
+  const canGiveFeedback = !readOnly && Boolean(onLeaveFeedback);
+  const feedbackCategory = feedbackCategoryFor(ticket);
+
+  // Only the requestor view can leave or edit feedback, so only it needs the switch state.
+  useEffect(() => {
+    if (isInternalTicket || !canGiveFeedback) return undefined;
+    let isMounted = true;
+    Promise.resolve()
+      .then(() => getCategoryFeedbackQuestions(feedbackCategory))
+      .then((res) => {
+        if (isMounted) setFeedbackOpen(isFeedbackOpenFromConfig(res));
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [feedbackCategory, isInternalTicket, canGiveFeedback]);
 
   // Sync feedback on prop change, backend fetch, or custom events
   useEffect(() => {
@@ -48,6 +70,12 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
   }, [ticketId, isInternalTicket]);
 
   if (isInternalTicket) {
+    return null;
+  }
+
+  // Feedback switched off: no prompt to leave new feedback. Feedback already submitted still
+  // shows below, without its edit controls.
+  if (canGiveFeedback && !feedbackOpen && (!feedback || !feedback.submitted)) {
     return null;
   }
 
@@ -162,7 +190,7 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
         </div>
 
         <div className="flex items-center gap-2">
-          {!readOnly && isWithinEditWindow && (
+          {!readOnly && feedbackOpen && isWithinEditWindow && (
             <>
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
                 <Clock className="w-3 h-3 text-amber-600" />
@@ -178,7 +206,7 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
               </button>
             </>
           )}
-          {!readOnly && !isWithinEditWindow && (
+          {!readOnly && feedbackOpen && !isWithinEditWindow && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-muted bg-card border border-border px-2.5 py-1 rounded-lg">
               Feedback locked (48h edit window closed)
             </span>

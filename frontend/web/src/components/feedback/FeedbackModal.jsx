@@ -3,6 +3,7 @@ import EmployeeFeedbackCard from './EmployeeFeedbackCard';
 import StarRating from './StarRating';
 import ThankYouScreen from './ThankYouScreen';
 import { getEmployeeById, getTicketEmployees, saveFeedback, updateFeedback, feedbackTicketId } from '@/data/mockFeedbackData';
+import { feedbackCategoryFor, isFeedbackOpenFromConfig } from '@/utils/feedbackAvailability';
 import { getCategoryFeedbackQuestions } from '@/services/configurationService';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 
@@ -17,10 +18,12 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
   const [questionsSnapshot, setQuestionsSnapshot] = useState(existingFeedback?.categoryQuestionsSnapshot || []);
   const [questionsLoading, setQuestionsLoading] = useState(!existingFeedback?.categoryQuestionsSnapshot?.length);
   const [validationError, setValidationError] = useState('');
+  // True once the configuration service reports the master or category switch as off.
+  const [feedbackClosed, setFeedbackClosed] = useState(false);
   const modalRef = useRef(null);
 
   // Derive ticket category
-  const ticketCategory = ticket?.category || ticket?.department?.name || ticket?.department || 'IT';
+  const ticketCategory = feedbackCategoryFor(ticket);
 
   // Fetch enabled questions for category at form open time and freeze snapshot in state
   useEffect(() => {
@@ -34,6 +37,11 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
       try {
         setQuestionsLoading(true);
         const res = await getCategoryFeedbackQuestions(ticketCategory);
+        if (isMounted && !isFeedbackOpenFromConfig(res)) {
+          // A disabled form comes back with no questions; it must not fall back to the defaults.
+          setFeedbackClosed(true);
+          return;
+        }
         if (isMounted && res?.questions && Array.isArray(res.questions)) {
           // Freeze snapshot for this session
           setQuestionsSnapshot(Object.freeze([...res.questions]));
@@ -115,6 +123,33 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
     setIsSubmitting(false);
     setStep('thankyou');
   };
+
+  if (feedbackClosed) {
+    return (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 sm:p-6 backdrop-blur-[1.5px]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="feedback-closed-title"
+          className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200"
+        >
+          <h2 id="feedback-closed-title" className="text-lg font-bold text-slate-dark">Feedback Unavailable</h2>
+          <p className="mt-2 text-sm text-slate-muted leading-relaxed">
+            Customer feedback is not being collected at this time.
+          </p>
+          <div className="mt-6 flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl bg-primary px-6 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary/90 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (step === 'thankyou') {
     return (
