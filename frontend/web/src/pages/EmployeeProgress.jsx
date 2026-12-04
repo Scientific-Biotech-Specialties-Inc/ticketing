@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Search } from 'lucide-react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { Search, X } from 'lucide-react';
 import {
   getEmployeeAssignedTickets,
   getInternalTickets,
+  getMachineTicketHistory,
   clearEmployeeTicketsCache,
 } from '@/services/ticketService';
 import { useAuth } from '@/context/AuthContext';
@@ -25,14 +26,60 @@ const isClosedOrResolved = (status) => {
 
 const getDisplayStatus = (ticket) => ticket.status;
 
+const normalizeMachineFilter = (raw) => {
+  if (!raw) return null;
+  if (typeof raw === 'object') {
+    const ticketId = raw.ticketId ?? raw.ticket_id ?? null;
+    const machineId = raw.machineId ?? raw.machine_id ?? raw.machine_ID ?? null;
+    const machineName = String(raw.machineName ?? raw.machine_name ?? '').trim();
+    const serialNumber = String(raw.serialNumber ?? raw.serial_number ?? '').trim();
+    if (!ticketId && !machineId && !machineName && !serialNumber) return null;
+    return { ticketId, machineId, machineName, serialNumber };
+  }
+  return { ticketId: null, machineId: raw, machineName: '', serialNumber: '' };
+};
+
+const matchesMachineFilter = (ticket, filter) => {
+  if (!filter) return true;
+
+  const ticketMachineId = ticket.machine_ID ?? ticket.machine_id ?? null;
+  if (filter.machineId && ticketMachineId) {
+    return Number(ticketMachineId) === Number(filter.machineId);
+  }
+
+  const serial = filter.serialNumber && filter.serialNumber !== 'N/A' ? filter.serialNumber.toLowerCase() : '';
+  const ticketSerial = String(ticket.serial_number || '').trim().toLowerCase();
+  const ticketEquipment = String(ticket.equipment || '').trim().toLowerCase();
+
+  if (serial) {
+    if (ticketSerial && ticketSerial === serial) return true;
+    if (ticketEquipment && ticketEquipment.includes(serial)) return true;
+    return false;
+  }
+
+  const name = filter.machineName ? filter.machineName.toLowerCase() : '';
+  if (name) {
+    const ticketMachineName = String(ticket.machine_name || '').trim().toLowerCase();
+    if (ticketMachineName && ticketMachineName === name) return true;
+    if (ticketEquipment && (ticketEquipment === name || ticketEquipment.startsWith(`${name} -`))) return true;
+    return false;
+  }
+
+  return false;
+};
+
 export default function EmployeeProgress() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
+  const [activeMachineFilter, setActiveMachineFilter] = useState(() =>
+    normalizeMachineFilter(location.state?.machineFilter)
+  );
   const [typeScope, setTypeScope] = useState('all'); // 'all' | 'external' | 'internal'
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All Status');
@@ -47,6 +94,16 @@ export default function EmployeeProgress() {
     setLoading(true);
     setLoadError('');
     try {
+      if (activeMachineFilter?.ticketId && typeof getMachineTicketHistory === 'function') {
+        try {
+          const machineTickets = await getMachineTicketHistory(activeMachineFilter.ticketId);
+          setTickets(Array.isArray(machineTickets) ? machineTickets : []);
+          return;
+        } catch {
+          // Fall back to filtering employee-accessible tickets if machine history fetch fails
+        }
+      }
+
       const [assignedRes, internalRes] = await Promise.allSettled([
         getEmployeeAssignedTickets({ employeeEmail: email, forceRefresh }),
         getInternalTickets(),
@@ -96,7 +153,14 @@ export default function EmployeeProgress() {
     } finally {
       setLoading(false);
     }
-  }, [user?.email, user?.name]);
+  }, [user?.email, user?.name, activeMachineFilter?.ticketId]);
+
+  useEffect(() => {
+    const next = normalizeMachineFilter(location.state?.machineFilter);
+    if (next) {
+      setActiveMachineFilter(next);
+    }
+  }, [location.state?.machineFilter]);
 
   useEffect(() => {
     loadHistory({ forceRefresh: true });
@@ -132,8 +196,11 @@ export default function EmployeeProgress() {
       if (scope === 'external' && isInternalTicket(t)) return false;
       if (scope === 'internal' && !isInternalTicket(t)) return false;
 
-      // Only Closed and Resolved tickets belong in Ticket History
-      if (!isClosedOrResolved(t.status)) return false;
+      // Only Closed and Resolved tickets belong in standard Ticket History;
+      // machine-scoped history includes all prior tickets counted in past_ticket_count.
+      if (!activeMachineFilter?.ticketId && !isClosedOrResolved(t.status)) return false;
+
+      if (activeMachineFilter && !matchesMachineFilter(t, activeMachineFilter)) return false;
 
       if (statusFilter !== 'All Status' && displayStatus !== statusFilter) return false;
       if (categoryFilter !== 'All Category' && t.category !== categoryFilter) return false;
@@ -159,11 +226,11 @@ export default function EmployeeProgress() {
       }
       return true;
     });
-  }, [tickets, search, statusFilter, categoryFilter, priorityFilter, dateFilter, typeScope]);
+  }, [tickets, search, statusFilter, categoryFilter, priorityFilter, dateFilter, typeScope, activeMachineFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [search, statusFilter, categoryFilter, priorityFilter, dateFilter, typeScope]);
+  }, [search, statusFilter, categoryFilter, priorityFilter, dateFilter, typeScope, activeMachineFilter]);
 
   const paged = useMemo(() => {
     const start = (page - 1) * itemsPerPage;
@@ -190,6 +257,30 @@ export default function EmployeeProgress() {
       {loadError && (
         <div className="rounded-lg bg-destructive/10 text-destructive border border-destructive/20 px-4 py-3 text-sm">
           {loadError}
+        </div>
+      )}
+
+      {activeMachineFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-[#252578]">
+          <span>
+            Showing history for machine:{' '}
+            <strong className="font-semibold">
+              {activeMachineFilter.machineName || `Machine #${activeMachineFilter.machineId}`}
+            </strong>
+            {activeMachineFilter.serialNumber && activeMachineFilter.serialNumber !== 'N/A' && (
+              <span className="ml-1.5 font-mono text-[11px] text-gray-600">
+                (SN: {activeMachineFilter.serialNumber})
+              </span>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveMachineFilter(null)}
+            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 font-semibold text-[#252578] hover:bg-blue-50 transition cursor-pointer"
+          >
+            <X size={12} />
+            Clear machine filter
+          </button>
         </div>
       )}
 
@@ -284,7 +375,9 @@ export default function EmployeeProgress() {
               <DataTableEmptyState
                 colSpan={7}
                 message={
-                  (typeScope || 'all').toLowerCase() === 'external'
+                  activeMachineFilter
+                    ? 'No closed or resolved history tickets assigned to you were found for this machine.'
+                    : (typeScope || 'all').toLowerCase() === 'external'
                     ? 'No external customer history tickets found.'
                     : (typeScope || 'all').toLowerCase() === 'internal'
                     ? 'No internal tickets found where you are the requestor.'

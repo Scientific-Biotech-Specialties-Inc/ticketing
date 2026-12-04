@@ -325,4 +325,127 @@ class CustomerContextTest extends TestCase
             ],
         ]);
     }
+
+    /**
+     * Test: Machine history endpoint returns all prior tickets for the machine regardless of assignee or status.
+     */
+    public function test_assigned_employee_can_view_full_machine_service_history(): void
+    {
+        $uniqueSuffix = uniqid();
+        $clientId = DB::table('clients')->insertGetId([
+            'client_name' => 'St. Luke Medical',
+            'email' => "stluke_{$uniqueSuffix}@example.org",
+            'contact_number' => '+63 917 000 0000',
+            'address' => '100 Medical Ave, QC',
+            'status' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $assignedTech = Employee::firstOrCreate(
+            ['email' => 'tech_mh_assigned@example.com'],
+            [
+                'first_name' => 'Alex',
+                'last_name' => 'Tech',
+                'role' => 'technician',
+                'department' => 'Service',
+                'is_active' => true,
+            ]
+        );
+
+        $otherTech = Employee::firstOrCreate(
+            ['email' => 'tech_mh_other@example.com'],
+            [
+                'first_name' => 'Sam',
+                'last_name' => 'Tech',
+                'role' => 'technician',
+                'department' => 'Service',
+                'is_active' => true,
+            ]
+        );
+
+        $machineId = DB::table('machines')->insertGetId([
+            'category_ID' => 1,
+            'client_ID' => $clientId,
+            'machine_name' => 'Ultrasound X1',
+            'brand' => 'Philips',
+            'model' => 'EPIQ',
+            'serial_number' => 'US-X1-' . $uniqueSuffix,
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $otherMachineId = DB::table('machines')->insertGetId([
+            'category_ID' => 1,
+            'client_ID' => $clientId,
+            'machine_name' => 'Other Device',
+            'brand' => 'GE',
+            'model' => 'V1',
+            'serial_number' => 'OTH-' . $uniqueSuffix,
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $currentTicketId = DB::table('tickets')->insertGetId([
+            'title' => 'Current Probe Fault',
+            'description' => 'Probe signal dropping.',
+            'created_by' => $clientId,
+            'assigned_to' => $assignedTech->emp_id,
+            'machine_ID' => $machineId,
+            'problem_category_ID' => 1,
+            'ticket_type_ID' => 2,
+            'ticket_status_ID' => 2,
+            'is_internal' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Prior ticket handled by a DIFFERENT technician
+        $priorByOtherTechId = DB::table('tickets')->insertGetId([
+            'title' => 'Prior Power Supply Swap',
+            'description' => 'Replaced PSU.',
+            'created_by' => $clientId,
+            'assigned_to' => $otherTech->emp_id,
+            'machine_ID' => $machineId,
+            'problem_category_ID' => 1,
+            'ticket_type_ID' => 2,
+            'ticket_status_ID' => 3,
+            'resolved_at' => now()->subDays(10),
+            'is_internal' => false,
+            'created_at' => now()->subDays(12),
+            'updated_at' => now()->subDays(10),
+        ]);
+
+        // Unrelated machine ticket
+        DB::table('tickets')->insert([
+            'title' => 'Unrelated Machine Ticket',
+            'description' => 'Different serial.',
+            'created_by' => $clientId,
+            'assigned_to' => $assignedTech->emp_id,
+            'machine_ID' => $otherMachineId,
+            'problem_category_ID' => 1,
+            'ticket_type_ID' => 2,
+            'ticket_status_ID' => 3,
+            'is_internal' => false,
+            'created_at' => now()->subDays(5),
+            'updated_at' => now()->subDays(4),
+        ]);
+
+        $response = $this->actingAs($assignedTech, 'api')
+            ->getJson("/api/tickets/{$currentTicketId}/machine-history");
+
+        $response->assertOk();
+        $response->assertJson([
+            'success' => true,
+            'ticket_id' => $currentTicketId,
+            'machine_id' => $machineId,
+        ]);
+
+        $tickets = $response->json('tickets');
+        $this->assertCount(1, $tickets);
+        $this->assertSame($priorByOtherTechId, $tickets[0]['ticket_ID']);
+        $this->assertSame('Prior Power Supply Swap', $tickets[0]['title']);
+    }
 }

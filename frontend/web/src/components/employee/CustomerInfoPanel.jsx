@@ -335,7 +335,7 @@ export default function CustomerInfoPanel({
         {historySummary && Number(historySummary.past_ticket_count) > 0 && typeof onViewRelatedTicket === 'function' && (
           <button
             type="button"
-            onClick={() => onViewRelatedTicket(machineData?.machine_id || ticket.machine_ID)}
+            onClick={() => onViewRelatedTicket(machineData?.machine_id || ticket.machine_ID, machineData)}
             className="px-3.5 py-1.5 bg-white border border-blue-200 text-[#252578] hover:bg-blue-50 rounded-xl font-semibold transition shrink-0 cursor-pointer text-xs"
           >
             View History ({historySummary.past_ticket_count})

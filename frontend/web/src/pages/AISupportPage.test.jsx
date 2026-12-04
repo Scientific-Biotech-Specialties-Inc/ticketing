@@ -174,4 +174,94 @@ Step 2: Restart the machine`;
       expect(screen.queryByTitle(/attach file/i)).toBeNull();
     });
   });
+
+  describe('Conversation deletion confirmation modal', () => {
+    const sampleConversations = [
+      {
+        id: 'conv-1',
+        title: 'Printer Ink Cartridge Error',
+        updated_at: '2026-12-04T10:00:00Z',
+        message_count: 3,
+      },
+      {
+        id: 'conv-2',
+        title: 'Scanner Calibration Help',
+        updated_at: '2026-12-04T09:00:00Z',
+        message_count: 2,
+      },
+    ];
+
+    it('opens a confirmation modal instead of deleting immediately when clicking the delete button', async () => {
+      axiosInstance.get.mockImplementation((url) => {
+        if (url.includes('/conversations/conv-1')) {
+          return Promise.resolve({ data: { success: true, messages: [] } });
+        }
+        return Promise.resolve({ data: { success: true, conversations: sampleConversations } });
+      });
+
+      render(<AISupportPage />);
+
+      const convTitle = await screen.findByText('Printer Ink Cartridge Error');
+      const deleteButton = convTitle.closest('.group').querySelector('button[title="Delete conversation"]');
+      fireEvent.click(deleteButton);
+
+      expect(await screen.findByText('Delete this conversation?')).toBeDefined();
+      expect(screen.getByText(/"Printer Ink Cartridge Error" will be permanently deleted\./i)).toBeDefined();
+      expect(axiosInstance.delete).not.toHaveBeenCalled();
+      expect(screen.getByText('Printer Ink Cartridge Error')).toBeDefined();
+    });
+
+    it('closes the confirmation modal without deleting when Cancel is clicked', async () => {
+      axiosInstance.get.mockImplementation((url) => {
+        if (url.includes('/conversations/conv-1')) {
+          return Promise.resolve({ data: { success: true, messages: [] } });
+        }
+        return Promise.resolve({ data: { success: true, conversations: sampleConversations } });
+      });
+
+      render(<AISupportPage />);
+
+      const convTitle = await screen.findByText('Printer Ink Cartridge Error');
+      const deleteButton = convTitle.closest('.group').querySelector('button[title="Delete conversation"]');
+      fireEvent.click(deleteButton);
+
+      await screen.findByText('Delete this conversation?');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() => {
+        expect(screen.queryByText('Delete this conversation?')).toBeNull();
+      });
+      expect(axiosInstance.delete).not.toHaveBeenCalled();
+      expect(screen.getByText('Printer Ink Cartridge Error')).toBeDefined();
+    });
+
+    it('deletes the conversation only after confirming in the modal', async () => {
+      axiosInstance.get.mockImplementation((url) => {
+        if (url.includes('/conversations/')) {
+          return Promise.resolve({ data: { success: true, messages: [] } });
+        }
+        return Promise.resolve({ data: { success: true, conversations: sampleConversations } });
+      });
+
+      render(<AISupportPage />);
+
+      const convTitle = await screen.findByText('Printer Ink Cartridge Error');
+      const deleteButton = convTitle.closest('.group').querySelector('button[title="Delete conversation"]');
+      fireEvent.click(deleteButton);
+
+      await screen.findByText('Delete this conversation?');
+      fireEvent.click(screen.getByRole('button', { name: 'Delete Conversation' }));
+
+      await waitFor(() => {
+        expect(axiosInstance.delete).toHaveBeenCalledWith(
+          expect.stringContaining('/conversations/conv-1'),
+          expect.objectContaining({ params: { user_id: 1 } }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText('Delete this conversation?')).toBeNull();
+      });
+    });
+  });
 });

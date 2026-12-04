@@ -12,6 +12,7 @@ import * as authContextModule from '@/context/AuthContext';
 import * as ticketServiceModule from '@/services/ticketService';
 
 const mockNavigate = vi.fn();
+let mockLocation = { state: null, pathname: '/employee/progress' };
 
 vi.mock('@/components/TicketModal', () => ({
   default: ({ isOpen, onSubmit }) =>
@@ -47,7 +48,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useNavigate: () => mockNavigate,
-    useLocation: () => ({ state: null, pathname: '/employee/progress' }),
+    useLocation: () => mockLocation,
     useSearchParams: () => [new URLSearchParams(), vi.fn()],
   };
 });
@@ -58,6 +59,7 @@ vi.mock('@/services/ticketService', async (importOriginal) => {
     ...actual,
     getEmployeeAssignedTickets: vi.fn(),
     getInternalTickets: vi.fn(),
+    getMachineTicketHistory: vi.fn(),
     getCSIncomingTickets: vi.fn(),
     getDepartments: vi.fn().mockResolvedValue([]),
     getAssignableEmployees: vi.fn().mockResolvedValue([]),
@@ -89,6 +91,7 @@ vi.mock('@/context/AuthContext', () => ({
 describe('Ticket History Filters & Internal Summary Modal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockLocation = { state: null, pathname: '/employee/progress' };
     sessionStorage.clear();
     localStorage.clear();
 
@@ -558,5 +561,61 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
 
     await waitFor(() => expect(screen.queryByText('Office printer')).toBeNull());
     expect(ticketServiceModule.deleteTicketDraft).toHaveBeenCalledWith(5);
+  });
+
+  it('filters EmployeeProgress by machineFilter from navigation state and clears it on click', async () => {
+    mockLocation = {
+      state: {
+        machineFilter: {
+          ticketId: 100,
+          machineId: 42,
+          machineName: 'CT Scanner Pro',
+          serialNumber: 'SN-CT-042',
+        },
+      },
+      pathname: '/employee/progress',
+    };
+
+    ticketServiceModule.getMachineTicketHistory.mockResolvedValue([
+      {
+        id: 'TKT-0010',
+        ticket_ID: 10,
+        machine_ID: 42,
+        title: 'CT Scanner Calibration',
+        status: 'Resolved',
+        priority: 'High',
+        category: 'CT Scan',
+        customer: 'Metro General',
+        equipment: 'CT Scanner Pro - SN-CT-042',
+        serial_number: 'SN-CT-042',
+        is_internal: false,
+      },
+    ]);
+
+    ticketServiceModule.getEmployeeAssignedTickets.mockResolvedValue([
+      {
+        id: 'TKT-0011',
+        ticket_ID: 11,
+        title: 'Unrelated X-Ray Tube Issue',
+        status: 'Closed',
+        priority: 'Medium',
+        category: 'X-Ray',
+        customer: 'City Clinic',
+        equipment: 'X-Ray Unit - SN-XR-999',
+        serial_number: 'SN-XR-999',
+        is_internal: false,
+      },
+    ]);
+    ticketServiceModule.getInternalTickets.mockResolvedValue([]);
+
+    render(<EmployeeProgress />);
+
+    expect(await screen.findByText('CT Scanner Calibration')).toBeInTheDocument();
+    expect(ticketServiceModule.getMachineTicketHistory).toHaveBeenCalledWith(100);
+    expect(screen.queryByText('Unrelated X-Ray Tube Issue')).toBeNull();
+    expect(screen.getByText(/CT Scanner Pro/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear machine filter/i }));
+    expect(await screen.findByText('Unrelated X-Ray Tube Issue')).toBeInTheDocument();
   });
 });
