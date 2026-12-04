@@ -1111,7 +1111,6 @@ function renderPredictivePdf(builder, analyticsData, containerId) {
       'predictive-volume',
       'predictive-recurring',
       'predictive-equipment',
-      'predictive-escalation',
     ])
   );
 }
