@@ -38,12 +38,9 @@ class EmployeeDirectoryController extends Controller
                 return;
             }
 
-            $authEmails = [];
-
             foreach ($authUsers as $u) {
                 $email = strtolower(trim((string) ($u['email'] ?? '')));
                 if (empty($email)) continue;
-                $authEmails[] = $email;
 
                 $dept = trim((string) ($u['department'] ?? 'Service'));
                 $roleName = trim((string) ($u['role'] ?? 'Employee'));
@@ -143,7 +140,8 @@ class EmployeeDirectoryController extends Controller
                 }
             }
 
-            DB::table('employees')->whereNotIn('email', $authEmails)->update(['is_active' => 0]);
+            // Leavers are deactivated by the ticket-service directory sync. This list covers only some
+            // roles, so deactivating everyone missing from it would lock out superadmins and others.
         } catch (\Throwable $e) {
             // Silently fallback so normal operation is never disrupted
         }
