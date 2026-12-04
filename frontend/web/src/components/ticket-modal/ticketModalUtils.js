@@ -561,4 +561,15 @@ export const formatTicketResponseSla = (ticket) => {
   return statusLabel ? `${dueText} (${statusLabel})` : dueText;
 };
 
+/** True when the signed in employee is the one who raised this internal ticket. */
+export const isOwnInternalRequest = (ticket, user) => {
+  const isInternal = Boolean(ticket?.is_internal || ticket?.ticket_type === 'Internal' || ticket?.type === 'Internal');
+  const myId = Number(user?.emp_id ?? user?.id);
+  return isInternal && Boolean(myId) && Number(ticket?.requested_by) === myId;
+};
 
+/** True when someone other than the signed in employee is assigned, so a message has a recipient. */
+export const hasOtherAssignee = (ticket, user) => {
+  const myId = Number(user?.emp_id ?? user?.id);
+  return getAllAssignees(ticket).some((a) => !a.id || Number(a.id) !== myId);
+};

@@ -182,11 +182,11 @@ describe('TicketModal internal ticket: department follows the category', () => {
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('department_id');
   });
 
-  it('requires equipment for a Service category and says where it is routed', async () => {
+  it('requires equipment for a Service category without showing where it is routed', async () => {
     renderModal({ departmentFromCategory: true });
     await fillBasics({ title: 'Printer Not Working' });
 
-    expect(screen.getByTestId('derived-department')).toHaveTextContent('Service department');
+    expect(screen.queryByText(/Routed to the/)).toBeNull();
     expect(field('machine_ID')).toBeRequired();
     expect(screen.getByRole('button', { name: 'Submit Ticket' })).toBeDisabled();
   });
@@ -196,7 +196,6 @@ describe('TicketModal internal ticket: department follows the category', () => {
     await fillBasics({ title: 'Printer Not Working' });
     choose('problem_category_ID', 4);
 
-    expect(screen.getByTestId('derived-department')).toHaveTextContent('IT department');
     expect(screen.getByText('(Optional for IT)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
 

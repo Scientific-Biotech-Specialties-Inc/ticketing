@@ -105,19 +105,14 @@ export default function ProofCompletionModal({
     validateFilesAgainstLimits(incomingFiles, currentFiles, { ...fileLimits, maxFileCount });
 
   // Leave for the list that now holds the ticket. Callers (e.g. the manager queue) can choose the
-  // destination with onAfterSubmit; employees go to Pending Evaluation (external proof awaits CS)
-  // or to Ticket History (an internal ticket is Resolved right away).
+  // destination with onAfterSubmit; employees always go to Assigned, Pending Evaluation tab.
   const goToQueue = (targetStatus = isInternal ? 'Resolved' : 'Pending Evaluation') => {
     onClose();
     if (typeof onAfterSubmit === 'function') {
       onAfterSubmit(targetStatus);
       return;
     }
-    if (targetStatus === 'Resolved') {
-      navigate('/employee/progress');
-    } else {
-      navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
-    }
+    navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
   };
 
   const handleProofSubmit = (e) => {

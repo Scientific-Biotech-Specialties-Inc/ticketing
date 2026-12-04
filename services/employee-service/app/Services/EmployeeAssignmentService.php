@@ -283,6 +283,28 @@ class EmployeeAssignmentService
                 ]);
             }
 
+            // Reopening a ticket ends its assignments but keeps the rows. Picking the same employee
+            // again starts a fresh assignment for them to accept.
+            $returning = $existing
+                ->filter(fn ($row) => $row->assignment_status === 'reopened_unassigned')
+                ->keys()
+                ->intersect($newEmpIds);
+            if ($returning->isNotEmpty()) {
+                DB::table('ticket_assignments')
+                    ->where('ticket_ID', $ticketId)
+                    ->whereIn('employee_ID', $returning)
+                    ->where('assignment_status', 'reopened_unassigned')
+                    ->update([
+                        'assigned_by' => $assignedBy,
+                        'assignment_status' => 'assigned',
+                        'assigned_at' => now(),
+                        'accepted_at' => null,
+                        'completed_at' => null,
+                        'updated_at' => now(),
+                    ]);
+                $toAdd = $toAdd->merge($returning);
+            }
+
             $this->recordAssignmentChange($ticketId, $toRemove->values()->all(), $toAdd->values()->all(), $assignedBy);
 
             if ($actingManager && ($toRemove->isNotEmpty() || $toAdd->isNotEmpty())) {

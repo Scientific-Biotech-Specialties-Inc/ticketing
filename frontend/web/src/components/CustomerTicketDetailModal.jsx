@@ -35,6 +35,8 @@ import {
   formatRelativePHT,
   getAssigneeInfo,
   getAllAssignees,
+  isOwnInternalRequest,
+  hasOtherAssignee,
   getFileName,
   getFileUrl,
   getMessagesPath,
@@ -227,6 +229,8 @@ export default function CustomerTicketDetailModal({
   const isRequestorView = isRequestor && (!isCSUser || (typeof window !== 'undefined' && window.location.pathname.toLowerCase().includes('/my-tickets')));
   const isStaffView = isCSSide && !isRequestorView;
   const canAssign = typeof onAssign === 'function' && isStaffView;
+  // CS is the support side of the thread, so on their own ticket only an assignee can answer them.
+  const isOwnCsRequest = isCSUser && isOwnInternalRequest(effectiveTicket, user);
 
   const isAssignedToMe = useMemo(() => {
     if (!user || !effectiveTicket) return false;
@@ -599,7 +603,7 @@ export default function CustomerTicketDetailModal({
         footer={
           <ModalFooter
             leftContent={
-              hideMessageButton ? null : hasInlineMessagesTab ? (
+              hideMessageButton || (isOwnCsRequest && !hasOtherAssignee(effectiveTicket, user) && unreadMessageCount === 0) ? null : hasInlineMessagesTab ? (
                 <button
                   type="button"
                   onClick={handleRedirectToMessages}
@@ -641,7 +645,7 @@ export default function CustomerTicketDetailModal({
                   onClick={handleRedirectToMessages}
                   className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
                   title={
-                    effectiveTicket?.is_internal ||
+                    isOwnCsRequest ? 'Message the assigned employee' : effectiveTicket?.is_internal ||
                     effectiveTicket?.ticket_type === 'Internal' ||
                     effectiveTicket?.type === 'Internal' ||
                     String(effectiveTicket?.title || '').startsWith('[Internal]')
@@ -651,7 +655,7 @@ export default function CustomerTicketDetailModal({
                 >
                   <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
                   <span>
-                    {effectiveTicket?.is_internal ||
+                    {isOwnCsRequest ? 'Message assignee' : effectiveTicket?.is_internal ||
                     effectiveTicket?.ticket_type === 'Internal' ||
                     effectiveTicket?.type === 'Internal' ||
                     String(effectiveTicket?.title || '').startsWith('[Internal]')
@@ -673,7 +677,7 @@ export default function CustomerTicketDetailModal({
                   onClick={handleRedirectToMessages}
                   className="h-9 px-3.5 rounded-lg border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] transition-colors cursor-pointer inline-flex items-center gap-1.5"
                   title={
-                    effectiveTicket?.is_internal ||
+                    isOwnCsRequest ? 'Message the assigned employee' : effectiveTicket?.is_internal ||
                     effectiveTicket?.ticket_type === 'Internal' ||
                     effectiveTicket?.type === 'Internal' ||
                     String(effectiveTicket?.title || '').startsWith('[Internal]') ||
@@ -684,7 +688,7 @@ export default function CustomerTicketDetailModal({
                 >
                   <MessageSquare className="w-3.5 h-3.5 text-[#1E2A78]" />
                   <span>
-                    {effectiveTicket?.is_internal ||
+                    {isOwnCsRequest ? 'Message assignee' : effectiveTicket?.is_internal ||
                     effectiveTicket?.ticket_type === 'Internal' ||
                     effectiveTicket?.type === 'Internal' ||
                     String(effectiveTicket?.title || '').startsWith('[Internal]') ||
@@ -1090,11 +1094,6 @@ export default function CustomerTicketDetailModal({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {reopenError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-semibold">
-                {reopenError}
-              </div>
-            )}
             <div>
               <label htmlFor="reopen-reason" className="block text-[11px] font-bold text-[#5A6178] uppercase mb-1">
                 Reason for Reopening <span className="text-rose-500">*</span>
@@ -1106,12 +1105,18 @@ export default function CustomerTicketDetailModal({
                 onChange={(e) => {
                   setReopenReason(e.target.value);
                   if (reopenValidationError) setReopenValidationError('');
+                  if (reopenError) setReopenError('');
                 }}
+                aria-invalid={Boolean(reopenValidationError || reopenError)}
                 placeholder="Explain why this ticket needs further assistance..."
-                className="w-full rounded-xl border border-[#D5D9E4] p-3 text-xs outline-none focus:ring-2 focus:ring-[#1E2A78] focus:border-transparent resize-none"
+                className={`w-full rounded-xl border p-3 text-xs outline-none focus:ring-2 resize-none ${
+                  reopenValidationError || reopenError
+                    ? 'border-rose-500 bg-rose-50 focus:ring-rose-500'
+                    : 'border-[#D5D9E4] focus:ring-[#1E2A78] focus:border-transparent'
+                }`}
               />
-              {reopenValidationError && (
-                <p className="mt-1 text-xs text-rose-600 font-semibold">{reopenValidationError}</p>
+              {(reopenValidationError || reopenError) && (
+                <p role="alert" className="mt-1 text-xs text-rose-600 font-semibold">{reopenValidationError || reopenError}</p>
               )}
             </div>
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#D5D9E4]">

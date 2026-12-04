@@ -506,11 +506,6 @@ export default function TicketModal({
               {categoryUnavailable
                 ? <p className="mt-1.5 text-xs text-red-500">{CATEGORY_UNAVAILABLE_MESSAGE}</p>
                 : touched.category && categoryError && <p className="mt-1.5 text-xs text-red-500">{categoryError}</p>}
-              {departmentFromCategory && formData.problem_category_ID && selectedCategoryTrack && (
-                <p className="mt-1.5 text-xs text-muted-slate" data-testid="derived-department">
-                  Routed to the {selectedCategoryTrack === 'it' ? 'IT' : 'Service'} department based on this category.
-                </p>
-              )}
             </div>
 
             <div className="min-w-0">
