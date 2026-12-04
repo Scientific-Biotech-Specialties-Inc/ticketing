@@ -159,11 +159,18 @@ class AiChatController extends Controller
         $storedAssetId = $conversation && isset($conversation->asset_machine_id) ? (int) $conversation->asset_machine_id : null;
         $knownAsset = $gate->identify($assets, $selectedAssetId, $storedAssetId, $incomingMessages);
 
-        // Call Gemini Service
-        $result = $this->geminiService->generateResponse($incomingMessages, $convId, $assets ?? [], $knownAsset);
+        // "What are my machines?" is answered from the customer's own item list. It skips the
+        // knowledge base and Gemini, and the intake gate, which would otherwise ask them to pick one.
+        $assetListResponder = app(\App\Services\CustomerAssetListResponder::class);
+        if (!$isInternal && $assetListResponder->matches($this->latestUserMessage($incomingMessages))) {
+            $result = $assetListResponder->respond($assets);
+        } else {
+            // Call Gemini Service
+            $result = $this->geminiService->generateResponse($incomingMessages, $convId, $assets ?? [], $knownAsset);
 
-        // Only offer a ticket once one owned item is identified.
-        $result = $gate->apply($result, $assets, $selectedAssetId, $storedAssetId, $incomingMessages);
+            // Only offer a ticket once one owned item is identified.
+            $result = $gate->apply($result, $assets, $selectedAssetId, $storedAssetId, $incomingMessages);
+        }
 
         // Retrieve or initialize conversation record and persist
         try {
@@ -549,6 +556,20 @@ class AiChatController extends Controller
                 'conversation_id' => $conversation->id,
             ],
         ]);
+    }
+
+    /**
+     * The customer's most recent non-empty message, or '' when there is none.
+     */
+    protected function latestUserMessage(array $messages): string
+    {
+        foreach (array_reverse($messages) as $message) {
+            if (($message['role'] ?? '') === 'user' && trim((string) ($message['content'] ?? '')) !== '') {
+                return trim((string) $message['content']);
+            }
+        }
+
+        return '';
     }
 
     /**
