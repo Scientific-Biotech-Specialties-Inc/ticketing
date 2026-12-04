@@ -1287,7 +1287,7 @@ class TicketDashboardService
         $recurringEquipment = $this->computeRecurringEquipment($branch, $dateFrom, $dateTo, $totalTickets);
 
         // 8. Trend series buckets matching preset
-        $trendBuckets = $this->generateTrendBuckets($preset, $dateFrom, $dateTo, $tickets, $slaTickets);
+        $trendBuckets = $this->generateTrendBuckets($preset, $dateFrom, $dateTo, $tickets, $slaTickets, $csatData['ticket_ratings'] ?? []);
 
         // 9. Cross-branch comparison table when viewing global All Branches scope
         $branchComparisons = [];
@@ -1658,7 +1658,8 @@ class TicketDashboardService
         Carbon $dateFrom,
         Carbon $dateTo,
         $tickets,
-        $slaTickets = null
+        $slaTickets = null,
+        array $ticketRatings = []
     ): array {
         $buckets = $this->buildTrendBuckets($dateFrom, $dateTo);
         $slaOutcomes = app(SlaOutcomeService::class);
@@ -1717,8 +1718,9 @@ class TicketDashboardService
             $slaBreachesSeries[] = $breached;
             $slaComplianceSeries[] = $slaOutcomes->rate($met, $breached);
             $resTimeSeries[] = count($hours) > 0 ? round(array_sum($hours) / count($hours), 1) : null;
-            // Customer ratings are not stored per day in this service, so there is no honest per bucket value.
-            $csatSeries[] = null;
+            // Average customer rating of the tickets resolved in this bucket; a bucket with no ratings is a gap.
+            $ratings = array_intersect_key($ticketRatings, $resolvedHere->keyBy('ticket_ID')->all());
+            $csatSeries[] = $ratings !== [] ? round(array_sum($ratings) / count($ratings), 2) : null;
         }
 
         return [
