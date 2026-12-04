@@ -202,9 +202,6 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::put('/superadmin/ticket-limit', [SuperAdminConfigController::class, 'updateTicketLimit']);
     Route::patch('/superadmin/ticket-limit', [SuperAdminConfigController::class, 'updateTicketLimit']);
     Route::post('/superadmin/ticket-limit/reset', [SuperAdminConfigController::class, 'resetTicketLimit']);
-    Route::post('/superadmin/equipment', [SuperAdminConfigController::class, 'createSuperAdminEquipment']);
-    Route::put('/superadmin/equipment/{id}', [SuperAdminConfigController::class, 'updateSuperAdminEquipment']);
-    Route::delete('/superadmin/equipment/{id}', [SuperAdminConfigController::class, 'deleteSuperAdminEquipment']);
     Route::post('/superadmin/ticket-categories', [SuperAdminConfigController::class, 'createSuperAdminTicketCategory']);
     Route::put('/superadmin/ticket-categories/{id}', [SuperAdminConfigController::class, 'updateSuperAdminTicketCategory']);
     Route::delete('/superadmin/ticket-categories/{id}', [SuperAdminConfigController::class, 'deleteSuperAdminTicketCategory']);

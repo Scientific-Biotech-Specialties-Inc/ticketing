@@ -54,10 +54,7 @@ vi.mock('react-router-dom', () => ({
 
 // Mock ticketService
 vi.mock('@/services/ticketService', () => ({
-  getSuperAdminConfig: vi.fn(() => Promise.resolve({ equipment: [], categories: [], priorities: [] })),
-  createSuperAdminEquipment: vi.fn(() => Promise.resolve({ id: 5 })),
-  updateSuperAdminEquipment: vi.fn(() => Promise.resolve({})),
-  deleteSuperAdminEquipment: vi.fn(() => Promise.resolve({})),
+  getSuperAdminConfig: vi.fn(() => Promise.resolve({ categories: [], priorities: [] })),
   createSuperAdminPriority: vi.fn(() => Promise.resolve({ id: 5 })),
   updateSuperAdminPriority: vi.fn(() => Promise.resolve({})),
   deleteSuperAdminPriority: vi.fn(() => Promise.resolve({})),
@@ -215,7 +212,6 @@ describe('SuperAdminTicketConfig - SLA business hours', () => {
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/sla' });
     ticketService.getDepartments.mockResolvedValue({ departments: [{ id: 1, name: 'Service' }] });
     ticketService.getSuperAdminConfig.mockResolvedValue({
-      equipment: [],
       ticket_categories: [],
       priorities: [{ id: 1, name: 'Low' }, { id: 2, name: 'Medium' }, { id: 3, name: 'High' }],
     });
@@ -321,7 +317,6 @@ describe('SuperAdminTicketConfig - Ticket Defaults tab', () => {
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/defaults' });
     ticketService.getDepartments.mockResolvedValue({ departments: [] });
     ticketService.getSuperAdminConfig.mockResolvedValue({
-      equipment: [],
       ticket_categories: [],
       priorities: [
         { id: 1, name: 'Low' },
@@ -367,7 +362,6 @@ describe('SuperAdminTicketConfig - Notification Recipients tab', () => {
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/recipients' });
     ticketService.getDepartments.mockResolvedValue({ departments: [] });
     ticketService.getSuperAdminConfig.mockResolvedValue({
-      equipment: [],
       ticket_categories: [],
       priorities: [],
     });
@@ -414,7 +408,6 @@ describe('SuperAdminTicketConfig - Notification Channels tab', () => {
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/channels' });
     ticketService.getDepartments.mockResolvedValue({ departments: [] });
     ticketService.getSuperAdminConfig.mockResolvedValue({
-      equipment: [],
       ticket_categories: [],
       priorities: [],
     });
@@ -460,7 +453,6 @@ describe('SuperAdminTicketConfig - Priority SLAs tab & cross-tab sync', () => {
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/priority-sla' });
     ticketService.getDepartments.mockResolvedValue({ departments: [{ id: 1, name: 'Service' }] });
     ticketService.getSuperAdminConfig.mockResolvedValue({
-      equipment: [],
       ticket_categories: [],
       priorities: [
         { id: 4, name: 'Critical', color: 'bg-red-100 text-red-700', response_time_limit: 15, resolution_time_limit: 240 },
@@ -624,7 +616,7 @@ describe('SuperAdminTicketConfig - Access tab', () => {
     router.useParams.mockReturnValue({ subtab: 'ticketing-access' });
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/ticketing-access' });
     ticketService.getDepartments.mockResolvedValue({ departments: [] });
-    ticketService.getSuperAdminConfig.mockResolvedValue({ equipment: [], ticket_categories: [], priorities: [] });
+    ticketService.getSuperAdminConfig.mockResolvedValue({ ticket_categories: [], priorities: [] });
     ticketService.getSLARules.mockResolvedValue({ sla_rules: [] });
     ticketService.getTicketingDepartments.mockResolvedValue([
       { department_name: 'IT', is_enabled: true, active_staff_count: 2, designated_count: 2, manager_count: 1, department_id: 1, code: 'IT' },
@@ -651,7 +643,6 @@ describe('SuperAdminTicketConfig - Priority Levels color picker', () => {
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/priority' });
     ticketService.getDepartments.mockResolvedValue({ departments: [] });
     ticketService.getSuperAdminConfig.mockResolvedValue({
-      equipment: [],
       ticket_categories: [],
       priorities: [
         { id: 1, name: 'Low', color: '#22c55e' },
@@ -711,53 +702,26 @@ describe('SuperAdminTicketConfig - Priority Levels color picker', () => {
   });
 });
 
-describe('SuperAdminTicketConfig - Equipment Categories ordering and highlight', () => {
+describe('SuperAdminTicketConfig - removed Equipment Categories tab', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    localStorage.clear();
     const router = await import('react-router-dom');
     router.useParams.mockReturnValue({ subtab: 'equipment' });
     router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/equipment' });
     ticketService.getDepartments.mockResolvedValue({ departments: [] });
-    ticketService.getSuperAdminConfig
-      .mockResolvedValueOnce({
-        equipment: [
-          { id: 1, name: 'Imaging Equipment' },
-          { id: 2, name: 'Patient Monitoring' },
-        ],
-        ticket_categories: [],
-        priorities: [],
-      })
-      .mockResolvedValue({
-        equipment: [
-          { id: 1, name: 'Imaging Equipment' },
-          { id: 2, name: 'Patient Monitoring' },
-          { id: 5, name: 'Alpha Analyzer' },
-        ],
-        ticket_categories: [],
-        priorities: [],
-      });
+    ticketService.getSuperAdminConfig.mockResolvedValue({
+      ticket_categories: [{ id: 1, name: 'Service', is_active: true, branch_ids: [] }],
+      priorities: [],
+    });
     ticketService.getSLARules.mockResolvedValue({ sla_rules: [] });
-    ticketService.createSuperAdminEquipment.mockResolvedValue({ id: 5, message: 'Equipment category created successfully.' });
     configurationService.getMessagingConfiguration.mockResolvedValue({});
   });
 
-  it('places newly created equipment category at the bottom and highlights it for a few seconds', async () => {
+  it('sends an old equipment link to Ticket Categories and no longer offers the tab', async () => {
     render(<SuperAdminTicketConfig />);
 
-    expect(await screen.findByText('Imaging Equipment')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Add Category/i }));
-
-    const input = screen.getByPlaceholderText(/Enter category name/i);
-    fireEvent.change(input, { target: { value: 'Alpha Analyzer' } });
-    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
-
-    await waitFor(() => {
-      expect(ticketService.createSuperAdminEquipment).toHaveBeenCalledWith({ name: 'Alpha Analyzer' });
-    });
-
-    const newRow = (await screen.findByText('Alpha Analyzer')).closest('tr');
-    const allRows = Array.from(document.querySelectorAll('tbody tr'));
-    expect(allRows[allRows.length - 1]).toBe(newRow);
-    expect(newRow).toHaveAttribute('aria-current', 'true');
+    expect(await screen.findByTestId('ticket-category-table')).toBeInTheDocument();
+    expect(screen.queryByText('Equipment Categories')).not.toBeInTheDocument();
   });
 });

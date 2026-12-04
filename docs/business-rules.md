@@ -74,11 +74,12 @@ The system enforces granular permissions based on four primary user personas:
 ## Service Level Agreement (SLA) Engine
 
 ### 1. SLA Calculation Parameters
-SLAs are calculated dynamically upon ticket ingestion based on four dimensional attributes:
+SLAs are calculated dynamically upon ticket ingestion based on three dimensional attributes:
 1. **Department**: (e.g., Hardware, Software, Network, Facilities).
-2. **Machine / Equipment Category**: Critical enterprise servers vs. peripheral workstations.
-3. **Problem Category**: Complete outage, degraded performance, general inquiry.
-4. **Ticket Priority**: `Critical`, `High`, `Medium`, `Low`.
+2. **Problem Category**: Complete outage, degraded performance, general inquiry.
+3. **Ticket Priority**: `Critical`, `High`, `Medium`, `Low`.
+
+The machine category on a ticket's equipment is assigned automatically (CRMS sync or software seeding) and does not affect SLA.
 
 ### 2. SLA Metrics Tracked
 * **Response Time Target (MTTR - Response)**: Maximum time allowed from ticket creation to initial technician assignment and acknowledgement (`first_response_at`).

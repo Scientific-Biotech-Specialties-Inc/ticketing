@@ -57,7 +57,7 @@ const categoriesFor = (branchId) => ({
 });
 
 vi.mock('@/services/ticketService', () => ({
-  getSuperAdminConfig: vi.fn(() => Promise.resolve({ equipment: [], ticket_categories: [], priorities: [] })),
+  getSuperAdminConfig: vi.fn(() => Promise.resolve({ ticket_categories: [], priorities: [] })),
   getDepartments: vi.fn(() => Promise.resolve([{ id: 1, name: 'Service', code: 'SVC' }, { id: 9, name: 'Ops' }])),
   getSLARules: vi.fn(() => Promise.resolve([])),
   getWorkflowStatuses: vi.fn(() => Promise.resolve([])),
