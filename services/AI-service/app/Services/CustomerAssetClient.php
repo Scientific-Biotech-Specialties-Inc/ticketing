@@ -24,12 +24,15 @@ class CustomerAssetClient
             return $cached;
         }
 
+        // TICKET_SERVICE_URL is set with and without the /api prefix, depending on the environment.
+        $baseUrl = preg_replace('#/api$#', '', rtrim((string) config('services.ticket_service.url'), '/'));
+
         try {
             $response = Http::withHeaders(['X-Internal-Token' => (string) config('services.internal.token', '')])
                 ->acceptJson()
                 ->connectTimeout(2)
                 ->timeout(4)
-                ->get(rtrim((string) config('services.ticket_service.url'), '/') . "/internal/customers/{$clientId}/assets");
+                ->get("{$baseUrl}/api/internal/customers/{$clientId}/assets");
 
             if (!$response->successful()) {
                 Log::warning("Customer asset list returned HTTP {$response->status()} for client {$clientId}.");
