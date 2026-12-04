@@ -115,8 +115,35 @@ class DashboardTrendBucketsTest extends TestCase
         $this->assertNull($out['resolution_time'][1]);
         $this->assertSame(2.0, $out['resolution_time'][2]);
 
-        // No per day customer ratings exist, so the series is empty rather than invented.
+        // No customer ratings were given, so the series is empty rather than invented.
         $this->assertSame([null, null, null, null, null, null, null], $out['csat']);
         $this->assertSame(array_fill(0, 7, null), array_map(fn ($v) => $v === null ? null : $v, array_slice($out['csat'], 0, 7)));
+    }
+
+    public function test_csat_series_averages_ratings_by_the_day_the_ticket_was_resolved(): void
+    {
+        $ticket = fn (int $id, string $resolved) => (object) [
+            'ticket_ID' => $id,
+            'created_at' => '2026-11-02 08:00:00',
+            'resolved_at' => $resolved,
+            'closed_at' => null,
+            'status_name' => 'Closed',
+        ];
+
+        $out = $this->invoke('generateTrendBuckets', [
+            'This Week',
+            Carbon::parse('2026-11-02')->startOfDay(),
+            Carbon::parse('2026-11-08')->endOfDay(),
+            collect([
+                $ticket(1, '2026-11-02 12:00:00'),
+                $ticket(2, '2026-11-02 15:00:00'),
+                $ticket(3, '2026-11-04 10:00:00'),
+                $ticket(4, '2026-11-05 10:00:00'), // resolved but never rated
+            ]),
+            collect(),
+            [1 => 5.0, 2 => 4.0, 3 => 3.0],
+        ]);
+
+        $this->assertSame([4.5, null, 3.0, null, null, null, null], $out['csat']);
     }
 }
