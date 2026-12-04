@@ -158,11 +158,22 @@ jobs:
 
       - name: Roll customer-ticketing-web in Azure
         if: vars.AZURE_DEPLOY_ENABLED == 'true'
+        # The image's default notification address uses port 8000, which only works in Docker Compose.
         run: |
+          NOTIFICATION_HOST=$(az containerapp show \
+            --name notification-service \
+            --resource-group "${{ env.RG }}" \
+            --query properties.configuration.ingress.fqdn \
+            --output tsv)
+          if [ -z "$NOTIFICATION_HOST" ]; then
+            echo "::error::notification-service has no address, so customer-ticketing-web was not updated."
+            exit 1
+          fi
           az containerapp update \
             --name customer-ticketing-web \
             --resource-group "${{ env.RG }}" \
-            --image "${{ env.REGISTRY_ORG }}/customer-ticketing-web:${{ github.sha }}"
+            --image "${{ env.REGISTRY_ORG }}/customer-ticketing-web:${{ github.sha }}" \
+            --set-env-vars "NOTIFICATION_SERVICE_URL=http://${NOTIFICATION_HOST}"
 
   deploy-services:
     name: Build & Deploy Microservice
