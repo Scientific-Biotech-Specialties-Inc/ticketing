@@ -330,4 +330,50 @@ class Spec0038TicketFixesTest extends TestCase
         $this->actingAs($other, 'api')->getJson("/api/tickets/{$ticketId}/ownership")->assertStatus(404);
         $this->actingAs($cs)->getJson("/api/tickets/{$ticketId}/ownership")->assertStatus(200);
     }
+
+    public function test_proof_gate_only_requires_viewing_new_proofs_uploaded_after_rejection(): void
+    {
+        $client = $this->client('ProofCompare');
+        $cs = $this->employee('customer service', 'Customer Service');
+        $tech = $this->employee('service engineer');
+        $ticketId = $this->ticket($client, 6, ['assigned_to' => $tech->emp_id]);
+        $this->assign($ticketId, $tech, 'accepted');
+
+        // CS rejected an earlier proof 10 minutes ago
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => $ticketId,
+            'action_type' => 'status_change',
+            'action_by_ID' => $cs->emp_id,
+            'actor_type' => 'employee',
+            'details' => json_encode([
+                'status' => 'In Progress',
+                'changes' => [['field' => 'proof_rejected', 'old' => false, 'new' => true]],
+            ]),
+            'created_at' => now()->subMinutes(10),
+        ]);
+
+        // Employee re-submitted 1 minute ago
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => $ticketId,
+            'action_type' => 'proof_uploaded',
+            'action_by_ID' => $tech->emp_id,
+            'actor_type' => 'employee',
+            'details' => json_encode(['status' => 'Pending Evaluation']),
+            'created_at' => now()->subMinute(),
+        ]);
+
+        Http::fake([
+            '*/api/attachments*' => Http::response([
+                'attachments' => [
+                    ['id' => 801, 'name' => 'old-proof.pdf', 'uploaded_at' => now()->subMinutes(20)->toIso8601String()],
+                    ['id' => 802, 'name' => 'new-proof.pdf', 'uploaded_at' => now()->subMinutes(2)->toIso8601String()],
+                ],
+            ], 200),
+        ]);
+
+        $gate = app(ProofReviewService::class);
+        $files = $gate->proofFiles($ticketId);
+
+        $this->assertSame([802 => 'new-proof.pdf'], $files);
+    }
 }

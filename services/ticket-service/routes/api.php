@@ -167,6 +167,7 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::patch('/tickets/{ticketId}/classification', [TicketController::class, 'reclassifyTicket']);
     Route::get('/tickets/{ticketId}/customer-context', [TicketController::class, 'customerContext']);
     Route::get('/tickets/{ticketId}/customer-info', [TicketController::class, 'customerContext']);
+    Route::get('/tickets/{ticketId}/machine-history', [TicketController::class, 'machineHistory'])->whereNumber('ticketId');
     Route::get('/tickets/escalate-handoff/{conversationId}', [TicketController::class, 'escalateHandoff']);
     Route::get('/tickets/{id}/timeline', [TicketTimelineController::class, 'timeline'])->middleware('no-cache');
     Route::post('/tickets/{ticketId}/manager-reassignment/acknowledge', [\App\Http\Controllers\ManagerReassignmentController::class, 'acknowledge'])->whereNumber('ticketId');

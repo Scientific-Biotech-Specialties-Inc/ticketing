@@ -1121,20 +1121,6 @@ class EmployeeAssignmentService
         }
 
         DB::transaction(function () use ($ticketId, $ticket, $empId, $newStatusName, $remarksText, $internalNoteText, $isProof, $assignment, $attachmentIds, &$attachmentNames, $notifyCustomer) {
-            if ($isProof) {
-                try {
-                    $resp = Http::get(config('services.attachment.url') . "/api/attachments?assignment_id={$assignment->assignment_ID}");
-                    if ($resp->successful()) {
-                        $oldProofs = $resp->json('attachments') ?? [];
-                        foreach ($oldProofs as $oldProof) {
-                            Http::delete(config('services.attachment.url') . "/api/attachments/{$oldProof['id']}?is_proof=true");
-                        }
-                    }
-                } catch (\Exception $e) {
-                    Log::error("Failed to delete old proofs in employeeUpdate: " . $e->getMessage());
-                }
-            }
-
             if (!empty($attachmentIds)) {
                 try {
                     $resp = Http::post(config('services.attachment.url') . '/api/bind', [
