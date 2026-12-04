@@ -1422,6 +1422,22 @@ class TicketService
                 Log::warning("Failed to fetch proof attachments for ticket {$ticketId}: " . $e->getMessage());
             }
 
+            $latestRejectionAt = app(ProofReviewService::class)->latestRejectionAt($ticketId);
+            if (!empty($proofAttachments)) {
+                $proofAttachments = array_map(function ($att) use ($latestRejectionAt) {
+                    $isPrevious = false;
+                    if ($latestRejectionAt && !empty($att['uploaded_at'])) {
+                        try {
+                            $isPrevious = Carbon::parse($att['uploaded_at'])->lt($latestRejectionAt);
+                        } catch (\Throwable $e) {
+                            $isPrevious = false;
+                        }
+                    }
+                    $att['is_previous'] = $isPrevious;
+                    return $att;
+                }, $proofAttachments);
+            }
+
             try {
                 Cache::put($attachmentCacheKey, [
                     'attachments' => $attachments,
@@ -3521,19 +3537,15 @@ class TicketService
         return $result;
     }
 
-    /**
-     * View customer and machine context for assigned employee, CS, or Admin (TS029).
-     * Server-side access control guarantees this context is only returned to the
-     * assigned employee or privileged support roles, with sensitive customer billing
-     * data strictly excluded.
-     */
-    public function getCustomerContext(int $ticketId, $user): array
+    private function authorizeContextAccess(int $ticketId, $user): array
     {
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
         if (!$ticket) {
             return [
-                'status' => 404,
-                'data' => ['message' => 'Ticket not found.', 'code' => 'TICKET_NOT_FOUND'],
+                'error' => [
+                    'status' => 404,
+                    'data' => ['message' => 'Ticket not found.', 'code' => 'TICKET_NOT_FOUND'],
+                ],
             ];
         }
 
@@ -3541,15 +3553,16 @@ class TicketService
         if ($user instanceof \App\Models\Client) {
             if ((int) $ticket->is_internal !== 0 || !app(\App\Services\HospitalScope::class)->sharesHospital((int) $user->id, (int) $ticket->created_by)) {
                 return [
-                    'status' => 403,
-                    'data' => [
-                        'message' => 'Access denied. You do not have permission to view context for this ticket.',
-                        'code' => 'UNAUTHORIZED_CONTEXT_ACCESS',
+                    'error' => [
+                        'status' => 403,
+                        'data' => [
+                            'message' => 'Access denied. You do not have permission to view context for this ticket.',
+                            'code' => 'UNAUTHORIZED_CONTEXT_ACCESS',
+                        ],
                     ],
                 ];
             }
         } else {
-            $role = strtolower(trim((string) ($user->role ?? '')));
             $isCSOrAdmin = RoleHelper::isCsOrAdmin($user);
 
             $empId = $user->emp_id ?? $user->id ?? null;
@@ -3564,14 +3577,33 @@ class TicketService
 
             if (!$isAssigned && !$isCSOrAdmin) {
                 return [
-                    'status' => 403,
-                    'data' => [
-                        'message' => 'Access denied. Only the currently assigned employee or support administrators can view customer and machine context for this ticket.',
-                        'code' => 'UNAUTHORIZED_CONTEXT_ACCESS',
+                    'error' => [
+                        'status' => 403,
+                        'data' => [
+                            'message' => 'Access denied. Only the currently assigned employee or support administrators can view customer and machine context for this ticket.',
+                            'code' => 'UNAUTHORIZED_CONTEXT_ACCESS',
+                        ],
                     ],
                 ];
             }
         }
+
+        return ['ticket' => $ticket];
+    }
+
+    /**
+     * View customer and machine context for assigned employee, CS, or Admin (TS029).
+     * Server-side access control guarantees this context is only returned to the
+     * assigned employee or privileged support roles, with sensitive customer billing
+     * data strictly excluded.
+     */
+    public function getCustomerContext(int $ticketId, $user): array
+    {
+        $auth = $this->authorizeContextAccess($ticketId, $user);
+        if (isset($auth['error'])) {
+            return $auth['error'];
+        }
+        $ticket = $auth['ticket'];
 
         // 2. Customer Contact Details (Sanitized, excluding billing/financial info)
         $customerContext = [];
@@ -3681,6 +3713,109 @@ class TicketService
                 'customer' => $customerContext,
                 'machine' => $machineContext,
                 'machine_message' => $machineContext ? null : 'No machine details linked',
+            ],
+        ];
+    }
+
+    /**
+     * List all related service tickets for the machine linked to the given ticket.
+     * Matches the scope of history_summary.past_ticket_count regardless of assignee or status.
+     */
+    public function getMachineHistory(int $ticketId, $user): array
+    {
+        $auth = $this->authorizeContextAccess($ticketId, $user);
+        if (isset($auth['error'])) {
+            return $auth['error'];
+        }
+        $ticket = $auth['ticket'];
+
+        if (empty($ticket->machine_ID)) {
+            return [
+                'status' => 200,
+                'data' => [
+                    'success' => true,
+                    'ticket_id' => (int) $ticketId,
+                    'machine_id' => null,
+                    'tickets' => [],
+                ],
+            ];
+        }
+
+        $rows = DB::table('tickets as t')
+            ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
+            ->leftJoin('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
+            ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
+            ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
+            ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
+            ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
+            ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
+            ->where('t.machine_ID', $ticket->machine_ID)
+            ->where('t.ticket_ID', '!=', $ticketId)
+            ->orderByDesc(DB::raw('COALESCE(t.resolved_at, t.closed_at, t.updated_at, t.created_at)'))
+            ->select(
+                't.ticket_ID',
+                't.machine_ID',
+                't.title',
+                't.is_internal',
+                't.requested_by',
+                't.created_at',
+                't.updated_at',
+                't.resolved_at',
+                't.closed_at',
+                'pc.category_name',
+                'ts.status_name',
+                'tp.priority_name',
+                'm.machine_name',
+                'm.serial_number',
+                'c.client_name',
+                'c.address as client_address',
+                'tt.type_name as ticket_type',
+                DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name")
+            )
+            ->get();
+
+        $tickets = $rows->map(function ($row) {
+            $isInternal = (bool) ($row->is_internal ?? false) || ($row->ticket_type ?? '') === 'Internal';
+            $customerName = $isInternal
+                ? (($row->requester_employee_name ?? '') !== ''
+                    ? $row->requester_employee_name
+                    : ($row->requested_by ? 'Employee #' . $row->requested_by : 'Internal Requester'))
+                : ($row->client_name ?: 'Unknown Customer');
+
+            $lastTs = $row->resolved_at ?? $row->closed_at ?? $row->updated_at ?? $row->created_at;
+
+            return [
+                'id' => 'TKT-' . str_pad((string) $row->ticket_ID, 4, '0', STR_PAD_LEFT),
+                'ticket_ID' => (int) $row->ticket_ID,
+                'machine_ID' => $row->machine_ID ? (int) $row->machine_ID : null,
+                'title' => $row->title,
+                'customer' => $customerName,
+                'facility' => $isInternal ? null : ($row->client_address ?? null),
+                'equipment' => ($row->machine_name || $row->serial_number)
+                    ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : ''))
+                    : 'Unspecified Equipment',
+                'machine_name' => $row->machine_name ?? null,
+                'serial_number' => $isInternal ? null : ($row->serial_number ?: null),
+                'category' => $row->category_name ?? 'General',
+                'priority' => $row->priority_name ?? 'Low',
+                'status' => $row->status_name ?? 'Open',
+                'created_at' => $row->created_at ? \Carbon\Carbon::parse($row->created_at)->toIso8601String() : null,
+                'updated_at' => $row->updated_at ? \Carbon\Carbon::parse($row->updated_at)->toIso8601String() : null,
+                'resolved_at' => $row->resolved_at ? \Carbon\Carbon::parse($row->resolved_at)->toIso8601String() : null,
+                'closed_at' => $row->closed_at ? \Carbon\Carbon::parse($row->closed_at)->toIso8601String() : null,
+                'lastUpdate' => $lastTs ? \Carbon\Carbon::parse($lastTs)->toIso8601String() : null,
+                'is_internal' => $isInternal,
+                'ticket_type' => $row->ticket_type ?? ($isInternal ? 'Internal' : 'External'),
+            ];
+        })->values()->all();
+
+        return [
+            'status' => 200,
+            'data' => [
+                'success' => true,
+                'ticket_id' => (int) $ticketId,
+                'machine_id' => (int) $ticket->machine_ID,
+                'tickets' => $tickets,
             ],
         ];
     }

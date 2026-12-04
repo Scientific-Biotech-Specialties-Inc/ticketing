@@ -41,6 +41,8 @@ class ProofReviewService
             ->pluck('assignment_ID')
             ->all();
 
+        $latestRejectionAt = $this->latestRejectionAt($ticketId);
+
         $files = [];
         $baseUrl = rtrim((string) config('services.attachment.url', 'http://attachment-service:8000'), '/');
         foreach ($assignmentIds as $assignmentId) {
@@ -54,13 +56,54 @@ class ProofReviewService
                 return null;
             }
             foreach ((array) ($resp->json('attachments') ?? []) as $att) {
-                if (isset($att['id'])) {
-                    $files[(int) $att['id']] = (string) ($att['name'] ?? ('File #' . $att['id']));
+                if (!isset($att['id'])) {
+                    continue;
                 }
+                if ($latestRejectionAt && !empty($att['uploaded_at'])) {
+                    try {
+                        if (Carbon::parse($att['uploaded_at'])->lt($latestRejectionAt)) {
+                            continue;
+                        }
+                    } catch (\Throwable $e) {
+                        // Keep file in gate if timestamp cannot be parsed
+                    }
+                }
+                $files[(int) $att['id']] = (string) ($att['name'] ?? ('File #' . $att['id']));
             }
         }
 
         return $files;
+    }
+
+    /**
+     * Timestamp of the latest CS proof rejection for this ticket, if any.
+     */
+    public function latestRejectionAt(int $ticketId): ?Carbon
+    {
+        $rows = DB::table('ticket_audit_logs')
+            ->where('ticket_ID', $ticketId)
+            ->whereIn('action_type', ['status_change', 'proof_rejected', 'update'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('log_ID')
+            ->limit(50)
+            ->get(['action_type', 'details', 'created_at']);
+
+        foreach ($rows as $row) {
+            if ($row->action_type === 'proof_rejected') {
+                return Carbon::parse($row->created_at);
+            }
+            $details = json_decode((string) $row->details, true) ?: [];
+            if (!empty($details['proof_rejected'])) {
+                return Carbon::parse($row->created_at);
+            }
+            foreach ((array) ($details['changes'] ?? []) as $change) {
+                if (($change['field'] ?? null) === 'proof_rejected' && !empty($change['new'])) {
+                    return Carbon::parse($row->created_at);
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -595,6 +595,20 @@ class TicketController extends Controller
     }
 
     /**
+     * List all prior service tickets for the machine linked to the given ticket.
+     */
+    public function machineHistory(Request $request, int $ticketId)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $result = $this->ticketService->getMachineHistory($ticketId, $user);
+        return response()->json($result['data'], $result['status']);
+    }
+
+    /**
      * Get AI Chatbot escalation handoff pre-fill data (TS027).
      * Validates machine against customer CMS records and category. Falls back gracefully on failure.
      */

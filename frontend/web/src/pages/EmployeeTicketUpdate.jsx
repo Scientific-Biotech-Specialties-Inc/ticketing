@@ -757,8 +757,17 @@ export default function EmployeeTicketUpdate() {
               ticketId={numericId}
               ticket={ticket}
               user={user}
-              onViewRelatedTicket={managerRouteBase ? undefined : (machineId) => {
-                navigate('/employee/progress', { state: { machineFilter: machineId } });
+              onViewRelatedTicket={managerRouteBase ? undefined : (machineId, machineData) => {
+                navigate('/employee/progress', {
+                  state: {
+                    machineFilter: {
+                      ticketId: numericId,
+                      machineId: machineId || null,
+                      machineName: machineData?.machine_name || ticket.machine_name || ticket.equipment || '',
+                      serialNumber: machineData?.serial_number || ticket.serial_number || '',
+                    },
+                  },
+                });
               }}
             />
 
