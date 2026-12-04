@@ -33,6 +33,7 @@ vi.mock('@/services/configurationService', () => ({
     allow_delegated_employee: true,
     internal: { mode: 'requestor_cs_delegated', allow_direct_assigned: true },
   })),
+  getFileLimitsConfig: vi.fn(() => Promise.resolve({})),
 }));
 
 // Mock messaging Echo

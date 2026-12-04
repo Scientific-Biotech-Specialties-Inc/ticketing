@@ -105,8 +105,8 @@ export default function TicketDetailModal({
         })
         .catch(() => {});
     }
-    if (detailId && !ticket?.isMock && !resolveTicketSlaDueDate(ticket)) {
-      Promise.resolve(getTicketDetails(detailId))
+    if (detailId && !ticket?.isMock) {
+      Promise.resolve(getTicketDetails(detailId, { forceRefresh: true }))
         .then((full) => {
           if (isMounted && full) {
             setLocalTicket((prev) => mergeLiveTicket(prev, full));

@@ -918,7 +918,7 @@ export default function TicketCreation() {
                   id="ticket-creation-file-upload"
                   className="hidden"
                   onChange={handleFileChange}
-                  accept=".pdf,.png,.docx,.doc,.jpg,.jpeg"
+                  accept={fileLimits.allowedFileTypes.map((t) => `.${t.toLowerCase()}`).join(',')}
                   multiple
                 />
                 <label htmlFor="ticket-creation-file-upload" className="cursor-pointer flex flex-col items-center">

@@ -8,6 +8,7 @@ import {
   Trash2,
   AlertCircle,
   Clock,
+  FileText,
   XCircle,
   RotateCcw,
 } from 'lucide-react';
@@ -268,6 +269,36 @@ export default function SermsReimbursementModal({
                   <div className="pt-2 border-t border-black/5 text-xs">
                     <span className={`block ${tone.sub}`}>Business Purpose:</span>
                     <p className={`mt-0.5 italic ${tone.title}`}>&quot;{claim.description}&quot;</p>
+                  </div>
+                )}
+
+                {Array.isArray(claim.receipts) && claim.receipts.length > 0 && (
+                  <div className="pt-2 border-t border-black/5 text-xs space-y-1.5">
+                    <span className={`block ${tone.sub}`}>Attached Files:</span>
+                    <div className="flex flex-wrap gap-2">
+                      {claim.receipts.map((file, idx) => (
+                        file.url ? (
+                          <a
+                            key={`${file.name}-${idx}`}
+                            href={file.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/80 border border-black/10 text-xs font-medium text-slate-800 hover:bg-white transition-colors"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span className="truncate max-w-[200px]">{file.name}</span>
+                          </a>
+                        ) : (
+                          <span
+                            key={`${file.name}-${idx}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/80 border border-black/10 text-xs font-medium text-slate-800"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span className="truncate max-w-[200px]">{file.name}</span>
+                          </span>
+                        )
+                      ))}
+                    </div>
                   </div>
                 )}
 

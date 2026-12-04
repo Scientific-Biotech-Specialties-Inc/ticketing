@@ -23,6 +23,7 @@ import {
   ReceiptText,
   PauseCircle,
   PlayCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { formatDisplayDate, getManilaDateString } from '@/utils/dateUtils';
 import { getTicketDetails, updateEmployeeTicket, saveWorkLog, getAssignableEmployees, acceptTicket, getInternalNotes, cancelHoldRequest, resumeTicket } from '@/services/ticketService';
@@ -38,6 +39,7 @@ import ReassignmentDisapprovalBanner from '@/components/employee/ReassignmentDis
 import { isReassignmentDenied, hasPendingReassignment } from '@/utils/reassignmentUtils';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import useMaxFileCount from '@/hooks/useMaxFileCount';
+import useFileLimits, { validateFilesAgainstLimits } from '@/hooks/useFileLimits';
 import { useAuth, checkIsTeamLead } from '@/context/AuthContext';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import InternalNotesSection from '@/components/InternalNotesSection';
@@ -87,6 +89,7 @@ export default function EmployeeTicketUpdate() {
   const [remarks, setRemarks] = useState('');
   const [attachedFiles, setAttachedFiles] = useState([]);
   const maxFileCount = useMaxFileCount();
+  const fileLimits = useFileLimits();
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [showStatusConfirm, setShowStatusConfirm] = useState(false);
@@ -392,29 +395,7 @@ export default function EmployeeTicketUpdate() {
     return isMentionedInTimelineReassign || (isTechRole && isDifferentFromCurrent);
   };
 
-  const validateFiles = (files) => {
-    const ALLOWED = ['pdf', 'png', 'docx', 'doc'];
-    const MAX_FILE_SIZE = 15 * 1024 * 1024;
-    const MAX_TOTAL_SIZE = 45 * 1024 * 1024;
-
-    let totalSize = 0;
-    for (const file of files) {
-      const ext = file.name.split('.').pop().toLowerCase();
-      if (!ALLOWED.includes(ext)) {
-        return `Invalid file type: "${file.name}". Allowed formats: PDF, PNG, Word (.docx, .doc).`;
-      }
-      if (file.size > MAX_FILE_SIZE) {
-        return `File too large: "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB). Maximum allowed is 15MB per file.`;
-      }
-      totalSize += file.size || 0;
-    }
-
-    if (totalSize > MAX_TOTAL_SIZE) {
-      return `Total attachments size exceeds 45MB limit (${(totalSize / (1024 * 1024)).toFixed(2)} MB). Please remove some files.`;
-    }
-
-    return null;
-  };
+  const validateFiles = (files) => validateFilesAgainstLimits(files, [], { ...fileLimits, maxFileCount });
 
   const handleFileChange = (e) => {
     const selected = Array.from(e.target.files);
@@ -1134,7 +1115,7 @@ export default function EmployeeTicketUpdate() {
                               <input
                                 type="file"
                                 multiple
-                                accept=".pdf,.png,.docx,.doc"
+                                accept={fileLimits.accept}
                                 disabled={isSaving}
                                 onChange={handleFileChange}
                                 className="w-full text-sm text-muted-foreground file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20 file:cursor-pointer disabled:opacity-50"
@@ -1584,12 +1565,13 @@ export default function EmployeeTicketUpdate() {
         isOpen={showStatusConfirm}
         onClose={() => setShowStatusConfirm(false)}
         loading={isSaving}
+        variant="primary"
+        icon={<RefreshCw className="h-6 w-6" />}
         title="Confirm Status Change"
         description={`Are you sure you want to change the status from "${ticket.status}" to "${statusDraft}"?`}
         confirmLabel={isSaving ? 'Saving...' : 'Yes, Save Changes'}
         cancelLabel="Cancel"
         onConfirm={handleStatusSave}
-        isDestructive={false}
       />
 
       {showProofModal && (

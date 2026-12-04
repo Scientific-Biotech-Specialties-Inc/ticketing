@@ -1147,10 +1147,21 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   // Reflect live SLA updates fetched by useLiveTicket or broadcast events.
   useEffect(() => {
     const nextDue = resolveTicketSlaDueDate(ticket);
-    if (nextDue) setCurrentSlaDueDate(nextDue);
+    if (nextDue !== undefined) setCurrentSlaDueDate(nextDue);
     const nextStatus = ticket?.sla_status || ticket?.slaStatus || ticket?.sla?.resolution?.status || (ticket?.status === 'On Hold' ? 'Paused' : null);
     if (nextStatus) setCurrentSlaStatus(nextStatus);
-  }, [ticket?.resolution_due_at, ticket?.due_at, ticket?.sla_due_date, ticket?.sla_due_at, ticket?.sla_status, ticket?.slaStatus, ticket?.status]);
+  }, [
+    ticket?.resolution_due_at,
+    ticket?.due_at,
+    ticket?.sla_due_date,
+    ticket?.sla_due_at,
+    ticket?.sla?.resolution?.target,
+    ticket?.sla_metrics?.due_at,
+    ticket?.sla_status,
+    ticket?.slaStatus,
+    ticket?.sla?.resolution?.status,
+    ticket?.status,
+  ]);
 
   // Live label changes arrive with the ticket changed broadcast (custom_status on the ticket).
   useEffect(() => {
@@ -2528,7 +2539,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
             )}
 
             {/* Customer Feedback */}
-            {(currentStatus === 'Resolved' || currentStatus === 'Closed' || hasFeedbackBeenSubmitted(ticket.id || ticket.ticket_ID)) && (
+            {!ticket?.is_internal && (currentStatus === 'Resolved' || currentStatus === 'Closed' || hasFeedbackBeenSubmitted(ticket.id || ticket.ticket_ID)) && (
               <div className="pt-2 border-t border-[#D5D9E4]">
                 <TicketFeedbackSection ticket={ticket} readOnly={true} />
               </div>

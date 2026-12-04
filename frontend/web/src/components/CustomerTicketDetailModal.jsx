@@ -1056,8 +1056,8 @@ export default function CustomerTicketDetailModal({
           </div>
         )}
 
-        {/* Feedback Section (only for requestor when closed/resolved) */}
-        {(effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') && isRequestor && (
+        {/* Feedback Section (only for customer requestor when closed/resolved; internal tickets have no feedback) */}
+        {(effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') && isRequestor && !effectiveTicket?.is_internal && (
           <div className="pt-2 border-t border-[#D5D9E4]">
             <TicketFeedbackSection
               key={feedbackSubmitted ? 'submitted' : 'pending'}
@@ -1144,7 +1144,7 @@ export default function CustomerTicketDetailModal({
       )}
 
       {/* ─── Feedback Modal ─── */}
-      {showFeedbackModal && (
+      {showFeedbackModal && !effectiveTicket?.is_internal && (
         <FeedbackModal
           ticket={effectiveTicket}
           existingFeedback={editingFeedback}

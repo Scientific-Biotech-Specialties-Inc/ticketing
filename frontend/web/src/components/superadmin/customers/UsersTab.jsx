@@ -158,6 +158,7 @@ export default function UsersTab({ organizationId, organizationName, reloadKey =
         confirmLabel={pending?.activate ? 'Reactivate' : 'Deactivate'}
         cancelLabel="Cancel"
         variant={pending?.activate ? 'primary' : 'destructive'}
+        icon={pending?.activate ? <UserCheck className="h-6 w-6" /> : <UserX className="h-6 w-6" />}
         loading={saving}
       />
     </>

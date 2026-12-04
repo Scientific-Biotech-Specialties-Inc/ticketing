@@ -19,6 +19,7 @@ import { getMessagingConfiguration } from '@/services/configurationService';
 import { getMessagingEcho } from '@/services/messagingEcho';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { useAuth } from '@/context/AuthContext';
+import useFileLimits, { validateFilesAgainstLimits } from '@/hooks/useFileLimits';
 import { Skeleton } from '@/components/ui/skeleton';
 
 const checkIsCSUser = (user) => {
@@ -94,6 +95,9 @@ export default function InternalTicketMessageThread({
   subtitle = null,
   isCustomerThread = false,
 }) {
+  const fileLimits = useFileLimits({
+    defaultAllowedTypes: ['PDF', 'DOCX', 'DOC', 'JPG', 'JPEG', 'PNG', 'TXT', 'LOG', 'CSV', 'XLSX'],
+  });
   const { user } = useAuth();
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -257,7 +261,15 @@ export default function InternalTicketMessageThread({
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
-    // Filter file types and enforce reasonable limits
+    const validationError = validateFilesAgainstLimits(files, selectedFiles, fileLimits);
+    if (validationError) {
+      setValidationError(validationError);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      return;
+    }
+
     setSelectedFiles((prev) => [...prev, ...files]);
     setValidationError('');
     setSendError(null);
@@ -654,6 +666,7 @@ export default function InternalTicketMessageThread({
                   ref={fileInputRef}
                   type="file"
                   multiple
+                  accept={fileLimits.accept}
                   onChange={handleFileChange}
                   className="hidden"
                   id={`internal-thread-file-input-${numericTicketId}`}
