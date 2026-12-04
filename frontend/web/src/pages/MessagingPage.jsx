@@ -400,6 +400,12 @@ export default function MessagingPage() {
       if (isCS) {
         contactName = rawCustomer || 'Client';
         contactRole = isInternalTicket(t) ? 'Employee' : 'Customer';
+        // On a ticket this CS raised, the other person is the assignee, never themself.
+        if (isInternalTicket(t) && t.requested_by != null && Number(t.requested_by) === Number(userId)) {
+          const names = t.assigned_employee_name || t.assigned_employee;
+          contactName = (Array.isArray(names) ? names.join(', ') : names) || 'No one assigned yet';
+          contactRole = 'Assigned Employee';
+        }
         type = isInternalTicket(t) ? 'internal' : 'external';
       } else if (isEmployee) {
         const isDelegatedToMe = !t.is_internal || (t.requested_by != user?.emp_id && t.requested_by != user?.id);
@@ -460,7 +466,7 @@ export default function MessagingPage() {
         escalatedToMe: Boolean(t.escalated_to_me || t.can_join_conversation),
       };
     });
-  }, [tickets, isCS, isEmployee, archiveOnClosureEnabled, user?.id]);
+  }, [tickets, isCS, isEmployee, archiveOnClosureEnabled, user?.id, userId]);
 
   // 3. Separate Active and Archived contact lists
   const activeContacts = useMemo(() => {

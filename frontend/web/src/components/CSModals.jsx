@@ -89,6 +89,8 @@ import {
   formatRelativePHT,
   getAssigneeInfo,
   getAllAssignees,
+  isOwnInternalRequest,
+  hasOtherAssignee,
   resolveTicketSlaDueDate,
   formatTicketResponseSla,
 } from './ticket-modal';
@@ -1845,6 +1847,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
 
   // Proof documents Handling (External tickets)
   const isExternal = !ticket.is_internal && ticket.ticket_type !== 'Internal' && ticket.type !== 'Internal';
+  const isOwnRequest = isOwnInternalRequest(ticket, user);
   const hasProof = proofFiles.length > 0;
   const proofKeyOf = (file, idx) => String(file?.id || getFileName(file) || `proof-${idx}`);
   const viewedProofCount = proofFiles.filter((f, i) => viewedProofKeys.has(proofKeyOf(f, i))).length;
@@ -2024,24 +2027,30 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                   </button>
                 )}
 
-                {/* Secondary: Message the Customer / Requestor */}
+                {/* Secondary: Message the Customer / Requestor (or the assignee, on the viewer's own ticket) */}
+                {(!isOwnRequest || hasOtherAssignee(ticket, user)) && (
                 <button
                   type="button"
                   onClick={handleOpenMessages}
                   className="h-9 px-3.5 border border-[#D5D9E4] hover:bg-[#F5F6FA] text-xs font-semibold text-[#1B2033] rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                   title={
-                    !isExternal || String(ticket.title || '').startsWith('[Internal]')
+                    isOwnRequest
+                      ? 'Communicate directly with the assigned employee regarding this ticket'
+                      : !isExternal || String(ticket.title || '').startsWith('[Internal]')
                       ? 'Communicate directly with the requestor regarding this ticket'
                       : 'Communicate directly with the customer regarding this ticket'
                   }
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-[#1E2A78]" />
                   <span>
-                    {!isExternal || String(ticket.title || '').startsWith('[Internal]')
+                    {isOwnRequest
+                      ? 'Message assignee'
+                      : !isExternal || String(ticket.title || '').startsWith('[Internal]')
                       ? 'Message requestor'
                       : 'Message customer'}
                   </span>
                 </button>
+                )}
               </div>
             }
             primaryAction={
@@ -3395,9 +3404,11 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                       )}
                     </div>
                   </div>
-                  <Button type="button" variant="outline" size="sm" onClick={openConversation} className="shrink-0">
-                    <MessageCircle className="w-4 h-4 mr-2" /> Message
-                  </Button>
+                  {!isOwnInternalRequest(ticket, user) && (
+                    <Button type="button" variant="outline" size="sm" onClick={openConversation} className="shrink-0">
+                      <MessageCircle className="w-4 h-4 mr-2" /> Message
+                    </Button>
+                  )}
                 </div>
               );
             })()}
