@@ -1086,7 +1086,12 @@ export default function EmployeeHistoryDetail() {
                     if (reopenValidationError) setReopenValidationError('');
                   }}
                   placeholder="Please detail why this issue persists or why further assistance is required..."
-                  className="w-full rounded-xl border border-border bg-card p-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent resize-none"
+                  aria-invalid={Boolean(reopenValidationError)}
+                  className={`w-full rounded-xl border p-3 text-sm text-foreground focus:outline-none focus:ring-2 resize-none ${
+                    reopenValidationError
+                      ? 'border-rose-500 bg-rose-50 focus:ring-rose-500'
+                      : 'border-border bg-card focus:ring-primary focus:border-transparent'
+                  }`}
                 />
                 <p className="text-[11px] text-muted-foreground mt-1">Minimum 3 characters required.</p>
               </div>

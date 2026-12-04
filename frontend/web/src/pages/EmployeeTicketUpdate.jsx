@@ -438,7 +438,7 @@ export default function EmployeeTicketUpdate() {
       await updateEmployeeTicket(numericId, formData);
       setShowStatusConfirm(false);
       if (statusDraft === 'Resolved') {
-        goToListAfterResolve('Resolved');
+        goToListAfterResolve();
         return;
       }
       setSuccessMessage('Status updated successfully!');
@@ -456,13 +456,10 @@ export default function EmployeeTicketUpdate() {
     }
   };
 
-  // After a resolve, open the list that now holds the ticket: the manager's My Tickets, the
-  // employee's Pending Evaluation tab (external proof awaits CS), or Ticket History (Resolved).
-  const goToListAfterResolve = (targetStatus) => {
+  // After a resolve, managers return to My Tickets and employees to Assigned, Pending Evaluation tab.
+  const goToListAfterResolve = () => {
     if (managerRouteBase) {
       navigate(`${managerRouteBase}/tickets`, { state: { view: 'mine' } });
-    } else if (targetStatus === 'Resolved') {
-      navigate('/employee/progress');
     } else {
       navigate('/employee/machine', { state: { tab: 'pending_evaluation' } });
     }

@@ -392,8 +392,8 @@ export default function EmployeeMyTickets({ roleContext }) {
       });
       return true;
     } catch (err) {
+      // AssignModal shows the reason inline.
       console.error('Failed to assign ticket:', err);
-      window.alert(err?.response?.data?.message || 'Failed to assign ticket.');
       throw err;
     }
   };
@@ -492,23 +492,28 @@ export default function EmployeeMyTickets({ roleContext }) {
   };
 
   const handleReopenTicket = async (ticketId, reason) => {
-    setLoadingText('Reopening ticket...');
-    setModalLoading(true);
-    try {
-      const numericId = Number(String(ticketId).replace(/\D/g, ''));
-      await updateTicket({
-        ticketId: numericId,
-        statusId: 8, // Reopened
-      });
-      setSelectedTicket(null);
-      window.alert('Ticket reopened successfully.');
-      loadTickets({ forceRefresh: true });
-    } catch (err) {
-      console.error('Failed to reopen ticket:', err);
-      window.alert(err?.response?.data?.message || 'Failed to reopen ticket.');
-    } finally {
-      setModalLoading(false);
-    }
+    // A failure is thrown back to the reopen dialog, which shows it on the reason field.
+    const source = selectedTicket;
+    const result = await reopenTicket(ticketId, reason);
+    loadTickets({ forceRefresh: true, source: 'poll' });
+
+    if (!isCsRole || !source) return;
+
+    // CS assigns the ticket again, starting from who and what it had before it was reopened.
+    const previousIds = Array.isArray(source.assigned) ? source.assigned : [];
+    const fallbackId = result?.previous_assigned_to;
+    setSelectedTicket(null);
+    setCsAssignTicket({
+      ...source,
+      status: 'In Progress',
+      assigned: previousIds.length > 0 ? previousIds : (fallbackId ? [Number(fallbackId)] : []),
+      reassignmentStatus: 'Approved',
+      reopened: true,
+      // Reopening changed the ticket, so the old timestamps would be rejected as a stale edit.
+      updated_at: null,
+      last_updated: null,
+      lastUpdate: null,
+    });
   };
 
   // Spec 0051 (AC-6): a manager of any department that accepts routed tickets gets a Department queue.
@@ -808,7 +813,7 @@ export default function EmployeeMyTickets({ roleContext }) {
             const t = csAssignTicket;
             setCsAssignTicket(null);
             // The modal also closes itself after a successful save; keep the assigned confirmation if it is already set.
-            setConfirmCreated((prev) => prev ?? t);
+            if (!t?.reopened) setConfirmCreated((prev) => prev ?? t);
           }}
           onSave={handleCsAssignSave}
         />
@@ -823,10 +828,10 @@ export default function EmployeeMyTickets({ roleContext }) {
               </svg>
             </div>
             <h2 className="mt-4 text-lg font-bold text-dark-slate">
-              {confirmCreated.assignedSuccess ? 'Ticket Created & Assigned' : 'Ticket Submitted'}
+              {confirmCreated.reopened ? 'Ticket Reopened & Reassigned' : confirmCreated.assignedSuccess ? 'Ticket Created & Assigned' : 'Ticket Submitted'}
             </h2>
             <p className="mt-1.5 text-xs text-muted-slate">
-              {confirmCreated.id || (confirmCreated.ticket_ID ? `TKT-${String(confirmCreated.ticket_ID).padStart(4, '0')}` : 'Ticket')} has been created {confirmCreated.assignedSuccess ? 'and assigned to the technician' : 'successfully'}.
+              {confirmCreated.id || (confirmCreated.ticket_ID ? `TKT-${String(confirmCreated.ticket_ID).padStart(4, '0')}` : 'Ticket')} has been {confirmCreated.reopened ? 'reopened' : 'created'} {confirmCreated.assignedSuccess ? 'and assigned to the technician' : 'successfully'}.
             </p>
             <Button
               className="mt-6 w-full"

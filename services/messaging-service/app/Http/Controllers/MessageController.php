@@ -119,6 +119,41 @@ class MessageController extends Controller
     }
 
     /**
+     * True when a CS agent raised this internal ticket and nobody else is on the thread: no other
+     * assignee, no joined manager, and no message from another person. A message would reach only them.
+     */
+    protected function isCsMessagingThemself(int $empId, object $ticketRecord): bool
+    {
+        if (empty($ticketRecord->is_internal) || (int) $ticketRecord->requested_by !== $empId) {
+            return false;
+        }
+
+        $assignedTo = (int) $ticketRecord->assigned_to;
+        if ($assignedTo > 0 && $assignedTo !== $empId) {
+            return false;
+        }
+
+        $ticketId = (int) $ticketRecord->ticket_ID;
+        $hasOtherAssignee = \Illuminate\Support\Facades\DB::connection('mysql')
+            ->table('ticket_assignments')
+            ->where('ticket_ID', $ticketId)
+            ->where('employee_ID', '!=', $empId)
+            ->exists();
+        if ($hasOtherAssignee) {
+            return false;
+        }
+
+        return !Message::where('ticket_id', $ticketId)
+            ->where(function ($q) use ($empId) {
+                $q->where('event', EscalationAccess::JOIN_EVENT)
+                    ->orWhere(function ($other) use ($empId) {
+                        $other->whereIn('sender_type', ['cs', 'employee'])->where('sender_id', '!=', $empId);
+                    });
+            })
+            ->exists();
+    }
+
+    /**
      * Returns the read-only reason when system policy prevents an assigned employee from replying, or null if allowed.
      */
     protected function assignedEmployeePolicyReadOnlyReason(object $ticketRecord, array $messagingConfig): ?string
@@ -229,6 +264,9 @@ class MessageController extends Controller
             if ($isCS && !$isInternal && $isRequester) {
                 $canReply = false;
                 $readOnlyReason = 'You cannot send messages on an external ticket you created.';
+            } elseif ($isCS && $this->isCsMessagingThemself($empId, $ticketRecord)) {
+                $canReply = false;
+                $readOnlyReason = 'You created this ticket. You can send messages once it is assigned to someone.';
             } elseif (!$isCS && !$isAdmin && !$isRequester) {
                 $isAssigned = $this->isEmployeeAssignedToTicket($empId, $ticketRecord);
                 if ($isAssigned) {
@@ -510,6 +548,9 @@ class MessageController extends Controller
             }
 
             if ($isInternalTicket) {
+                if ($isCS && $this->isCsMessagingThemself((int) $senderId, $ticketRecord)) {
+                    return response()->json(['message' => 'You created this ticket. You can send messages once it is assigned to someone.'], 403);
+                }
                 if ($isRequester) {
                     $senderType = 'employee';
                     $senderRole = 'Requestor';
