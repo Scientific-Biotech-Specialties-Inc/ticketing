@@ -39,6 +39,11 @@ return [
         // Seconds to wait for the TCP/TLS connection to Google. Slow networks can take 7 to 10s
         // just to connect, so 5s made every chat fail. Kept below the request timeout.
         'connect_timeout' => (int) env('GEMINI_CONNECT_TIMEOUT_SECONDS', 12),
+        // Google refuses Gemini API calls from some regions (HTTP 400 "User location is not
+        // supported"). Point this at a relay in a supported region to route around that.
+        'base_url' => rtrim((string) (env('GEMINI_BASE_URL') ?: 'https://generativelanguage.googleapis.com/v1beta/models'), '/'),
+        // Shared secret the relay requires in the X-Relay-Token header. Empty = no header sent.
+        'relay_token' => (string) env('GEMINI_RELAY_TOKEN', ''),
     ],
 
     // Shared secret for service to service calls (X-Internal-Token). Read through config so it still

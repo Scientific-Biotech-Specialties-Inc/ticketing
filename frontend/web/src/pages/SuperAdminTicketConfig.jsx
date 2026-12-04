@@ -33,9 +33,6 @@ import {
 import { DataTableSkeleton } from '@/components/ui/skeleton';
 import {
   getSuperAdminConfig,
-  createSuperAdminEquipment,
-  updateSuperAdminEquipment,
-  deleteSuperAdminEquipment,
   createSuperAdminTicketCategory,
   updateSuperAdminTicketCategory,
   deleteSuperAdminTicketCategory,
@@ -138,7 +135,6 @@ export const GROUP_SECURITY = 'security';
 export const GROUP_ACCESS = 'access';
 
 export const TAB_TICKET_CATEGORIES = 'ticket-categories';
-export const TAB_EQUIPMENT = 'equipment';
 export const TAB_PRIORITY = 'priority';
 export const TAB_DEFAULTS = 'defaults';
 export const TAB_NUMBER_FORMAT = 'number-format';
@@ -168,7 +164,6 @@ export const GROUPS_CONFIG = [
     defaultSubTab: TAB_TICKET_CATEGORIES,
     subTabs: [
       { id: TAB_TICKET_CATEGORIES, label: 'Ticket Categories' },
-      { id: TAB_EQUIPMENT, label: 'Equipment Categories' },
       { id: TAB_PRIORITY, label: 'Priority Levels' },
       { id: TAB_DEFAULTS, label: 'Ticket Defaults' },
       { id: TAB_NUMBER_FORMAT, label: 'Ticket Number Format' },
@@ -231,10 +226,6 @@ export const SUBTAB_METADATA = {
   [TAB_TICKET_CATEGORIES]: {
     icon: Tag,
     subtitle: 'Problem categories & default classifications',
-  },
-  [TAB_EQUIPMENT]: {
-    icon: HardDrive,
-    subtitle: 'Hardware, equipment, and device categories',
   },
   [TAB_PRIORITY]: {
     icon: AlertCircle,
@@ -1095,7 +1086,6 @@ const apiErrorMessage = (err, fallback) => {
 function TicketConfigTabSkeleton({ currentSubTab }) {
   const isTableLayout = [
     TAB_TICKET_CATEGORIES,
-    TAB_EQUIPMENT,
     TAB_PRIORITY,
   ].includes(currentSubTab);
 
@@ -1418,7 +1408,7 @@ export default function SuperAdminTicketConfig() {
   }, [activeGroup, currentGroup.defaultSubTab, normalizeSubTabId, navigate, confirmNavigation]);
 
   const setNotifSubtab = handleSelectSubTab;
-  const [items, setItems] = useState({ ticketCategories: [], equipment: [], priorities: [], slaRules: [], departments: [], slas: [] });
+  const [items, setItems] = useState({ ticketCategories: [], priorities: [], slaRules: [], departments: [], slas: [] });
   // SLA priorities always mirror the real ticket_priorities table.
   const priorityList = useMemo(() => buildSlaPriorityList(items.priorities), [items.priorities]);
 
@@ -1524,7 +1514,7 @@ export default function SuperAdminTicketConfig() {
   const tabContentRef = useRef(null);
   const isInitialMount = useRef(true);
 
-  // Equipment / Priority / Ticket Categories Edit state
+  // Priority / Ticket Categories Edit state
   const [editingItem, setEditingItem] = useState(null);
   const [editName, setEditName] = useState('');
   const [ticketCategorySaving, setTicketCategorySaving] = useState(false);
@@ -1532,31 +1522,6 @@ export default function SuperAdminTicketConfig() {
   const [ticketCategoryError, setTicketCategoryError] = useState('');
   const [editColor, setEditColor] = useState(SOLID_PRIORITY_COLOR_OPTIONS[0].value);
   const [customHexInput, setCustomHexInput] = useState(SOLID_PRIORITY_COLOR_OPTIONS[0].value);
-  const [highlightedEquipmentId, setHighlightedEquipmentId] = useState(null);
-  const equipmentHighlightTimerRef = useRef(null);
-  const equipmentHighlightScrolledRef = useRef(false);
-
-  const flashEquipmentHighlight = useCallback((equipmentId) => {
-    const numericId = Number(equipmentId);
-    if (!numericId) return;
-    clearTimeout(equipmentHighlightTimerRef.current);
-    equipmentHighlightScrolledRef.current = false;
-    setHighlightedEquipmentId(numericId);
-    equipmentHighlightTimerRef.current = setTimeout(() => {
-      setHighlightedEquipmentId(null);
-    }, 5000);
-  }, []);
-
-  useEffect(() => () => clearTimeout(equipmentHighlightTimerRef.current), []);
-
-  useEffect(() => {
-    if (!highlightedEquipmentId || equipmentHighlightScrolledRef.current) return;
-    const row = document.querySelector(`[data-equipment-row="${highlightedEquipmentId}"]`);
-    if (row) {
-      equipmentHighlightScrolledRef.current = true;
-      row.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-    }
-  }, [highlightedEquipmentId, items.equipment]);
 
   // SLA Selected Department for detailed rule view (null = Department List view)
   const [selectedDeptId, setSelectedDeptId] = useState(null);
@@ -2154,7 +2119,7 @@ export default function SuperAdminTicketConfig() {
     }
     try {
       const [configData, slaData, deptsData, formOptionsData, emailRes, tplRes, channelsRes, feedbackRes, feedbackStatusRes, catTogglesRes, windowRes, routingRes, limitRes, numberFormatRes, defaultsRes] = await Promise.all([
-        getSuperAdminConfig().catch(() => ({ equipment: [], priorities: [] })),
+        getSuperAdminConfig().catch(() => ({ priorities: [] })),
         getSLARules().catch(() => ({ sla_rules: [] })),
         getDepartments().catch(() => ({ departments: [] })),
         getTicketFormOptions().catch(() => ({ slas: [] })),
@@ -2180,10 +2145,8 @@ export default function SuperAdminTicketConfig() {
           { sla_ID: 2, sla_name: 'Critical SLA', response_time_minutes: 30, resolution_time_minutes: 240 },
         ];
 
-      const sortByIdAsc = (rows) => [...(rows || [])].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0));
       setItems({
         ticketCategories: configData.ticket_categories || [],
-        equipment: sortByIdAsc(configData.equipment),
         priorities: configData.priorities || [],
         slaRules: rules,
         departments: depts,
@@ -2413,8 +2376,6 @@ export default function SuperAdminTicketConfig() {
 
   const list = tab === TAB_TICKET_CATEGORIES
     ? (items.ticketCategories || [])
-    : tab === TAB_EQUIPMENT
-    ? (items.equipment || [])
     : (items.priorities || []);
 
   const filtered = useMemo(() => {
@@ -2526,48 +2487,19 @@ export default function SuperAdminTicketConfig() {
     if (!editName.trim()) return;
     const trimmedName = editName.trim();
     try {
-      let createdEquipmentId = null;
-      if (tab === TAB_EQUIPMENT) {
-        const isNew = editingItem.id === null;
-        if (isNew) {
-          const res = await createSuperAdminEquipment({ name: trimmedName });
-          createdEquipmentId = res?.id ?? res?.category?.id ?? null;
-        } else {
-          await updateSuperAdminEquipment(editingItem.id, { name: trimmedName });
-        }
-        showSuccess('Saved', 'Equipment category has been saved.');
+      if (editingItem.id === null) {
+        await createSuperAdminPriority({ name: trimmedName, color: editColor });
       } else {
-        if (editingItem.id === null) {
-          await createSuperAdminPriority({ name: trimmedName, color: editColor });
-        } else {
-          await updateSuperAdminPriority(editingItem.id, { name: trimmedName, color: editColor });
-        }
-        showSuccess('Saved', 'Priority has been saved.');
+        await updateSuperAdminPriority(editingItem.id, { name: trimmedName, color: editColor });
       }
+      showSuccess('Saved', 'Priority has been saved.');
       setEditingItem(null);
-      if (createdEquipmentId != null) {
-        setItems((prev) => {
-          const existing = prev.equipment || [];
-          const alreadyListed = existing.some((item) => Number(item.id) === Number(createdEquipmentId));
-          const next = alreadyListed
-            ? existing
-            : [...existing, { id: createdEquipmentId, name: trimmedName }];
-          return {
-            ...prev,
-            equipment: [...next].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0)),
-          };
-        });
-        flashEquipmentHighlight(createdEquipmentId);
-      }
       try {
         const fresh = await getSuperAdminConfig();
         if (fresh) {
           setItems((prev) => ({
             ...prev,
             ticketCategories: fresh.ticket_categories || prev.ticketCategories,
-            equipment: fresh.equipment
-              ? [...fresh.equipment].sort((a, b) => (Number(a?.id) || 0) - (Number(b?.id) || 0))
-              : prev.equipment,
             priorities: fresh.priorities || prev.priorities,
           }));
         }
@@ -2598,13 +2530,6 @@ export default function SuperAdminTicketConfig() {
         () => confirmDelete(item),
         { confirmText: 'Delete Category', confirmClassName: 'bg-red-600 hover:bg-red-700' }
       );
-    } else if (tab === TAB_EQUIPMENT) {
-      showConfirm(
-        `Delete Equipment Category?`,
-        `Are you sure you want to delete "${item.name}"?`,
-        () => confirmDelete(item),
-        { confirmText: 'Delete Category', confirmClassName: 'bg-red-600 hover:bg-red-700' }
-      );
     } else {
       showConfirm(`Delete priority?`, `Are you sure you want to delete "${item.name}"?`, () => confirmDelete(item), { confirmText: 'Delete', confirmClassName: 'bg-red-600 hover:bg-red-700' });
     }
@@ -2628,9 +2553,6 @@ export default function SuperAdminTicketConfig() {
         } else {
           showSuccess('Deleted', `${item.name} has been deleted.`);
         }
-      } else if (tab === TAB_EQUIPMENT) {
-        await deleteSuperAdminEquipment(item.id);
-        showSuccess('Deleted', `${item.name} has been deleted.`);
       } else {
         await deleteSuperAdminPriority(item.id);
         showSuccess('Deleted', `${item.name} has been deleted.`);
@@ -2644,9 +2566,6 @@ export default function SuperAdminTicketConfig() {
             ? (prev.ticketCategories || []).map((c) => (c.id === item.id ? { ...c, is_active: false } : c))
             : (prev.ticketCategories || []).filter((c) => c.id !== item.id))
           : prev.ticketCategories,
-        equipment: tab === TAB_EQUIPMENT
-          ? (prev.equipment || []).filter((e) => e.id !== item.id)
-          : prev.equipment,
         priorities: tab === TAB_PRIORITY
           ? (prev.priorities || []).filter((p) => p.id !== item.id)
           : prev.priorities,
@@ -4129,7 +4048,7 @@ export default function SuperAdminTicketConfig() {
 
   // TS104 Feedback Form Handlers
   // Keep activeFeedbackCategory in sync: if the dynamic category list changes and the active one
-  // is no longer present (e.g. after adding new equipment categories), reset to first available
+  // is no longer present (e.g. after adding new ticket categories), reset to first available
   useEffect(() => {
     if (feedbackCategories.length > 0 && !feedbackCategories.includes(activeFeedbackCategory)) {
       setActiveFeedbackCategory(feedbackCategories[0]);
@@ -10796,12 +10715,12 @@ export default function SuperAdminTicketConfig() {
       ) : (
         <>
           <div className="flex items-center justify-between gap-4">
-            {(tab === TAB_TICKET_CATEGORIES || tab === TAB_EQUIPMENT) && (
+            {tab === TAB_TICKET_CATEGORIES && (
               <div className="relative w-full max-w-none flex-1">
                 <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
                   type="text"
-                  placeholder={`Search ${tab === TAB_TICKET_CATEGORIES ? 'ticket categories' : 'categories'}...`}
+                  placeholder="Search ticket categories..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   className="w-full rounded-xl border border-gray-200 bg-white py-2.5 pl-10 pr-4 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
@@ -10825,7 +10744,7 @@ export default function SuperAdminTicketConfig() {
             )}
             <button onClick={handleAdd} className="inline-flex items-center gap-2 rounded-xl bg-[#252578] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:shadow-lg shrink-0">
               <Plus size={18} />
-              Add {tab === TAB_TICKET_CATEGORIES ? 'Ticket Category' : tab === TAB_EQUIPMENT ? 'Category' : 'Priority'}
+              Add {tab === TAB_TICKET_CATEGORIES ? 'Ticket Category' : 'Priority'}
             </button>
           </div>
 
@@ -10849,25 +10768,15 @@ export default function SuperAdminTicketConfig() {
                 {filtered.length === 0 && (
                   <tr>
                     <td colSpan={tab === TAB_TICKET_CATEGORIES ? 7 : 3} className="px-3 py-8 text-center text-xs text-muted-slate">
-                      No {tab === TAB_TICKET_CATEGORIES ? 'ticket categories' : tab === TAB_EQUIPMENT ? 'categories' : 'priorities'} found.
+                      No {tab === TAB_TICKET_CATEGORIES ? 'ticket categories' : 'priorities'} found.
                     </td>
                   </tr>
                 )}
                 {filtered.map((item) => {
-                  const isEquipmentHighlighted =
-                    tab === TAB_EQUIPMENT &&
-                    highlightedEquipmentId != null &&
-                    Number(item.id) === Number(highlightedEquipmentId);
                   return (
                   <tr
                     key={item.id}
-                    data-equipment-row={tab === TAB_EQUIPMENT ? item.id : undefined}
-                    aria-current={isEquipmentHighlighted ? 'true' : undefined}
-                    className={`transition-colors duration-700 ${
-                      isEquipmentHighlighted
-                        ? 'bg-accent/10 shadow-[inset_4px_0_0_0_#2E85D8]'
-                        : 'hover:bg-gray-50/60'
-                    }`}
+                    className="transition-colors duration-700 hover:bg-gray-50/60"
                   >
                     <td className="px-3 py-2.5 text-xs font-semibold text-[#252578]">{item.id}</td>
                     <td className="px-3 py-2.5 text-xs text-dark-slate font-medium">
@@ -10966,12 +10875,12 @@ export default function SuperAdminTicketConfig() {
         onSave={handleSaveTicketCategory}
       />
 
-      {/* Equipment / Priority Modal */}
+      {/* Priority Modal */}
       {editingItem !== null && tab !== TAB_TICKET_CATEGORIES && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
           <div className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-5 shrink-0">
-              <h2 className="text-lg font-bold text-gray-900">{editingItem.id === null ? 'Add' : 'Edit'} {tab === TAB_TICKET_CATEGORIES ? 'Ticket Category' : tab === TAB_EQUIPMENT ? 'Category' : 'Priority'}</h2>
+              <h2 className="text-lg font-bold text-gray-900">{editingItem.id === null ? 'Add' : 'Edit'} {tab === TAB_TICKET_CATEGORIES ? 'Ticket Category' : 'Priority'}</h2>
               <button type="button" onClick={() => setEditingItem(null)} className="p-2 text-gray-400 hover:text-gray-600">
                 <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
@@ -10985,7 +10894,7 @@ export default function SuperAdminTicketConfig() {
                   type="text"
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  placeholder={`Enter ${tab === TAB_TICKET_CATEGORIES ? 'ticket category (e.g. IT, Service, Network)' : tab === TAB_EQUIPMENT ? 'category' : 'priority'} name`}
+                  placeholder={`Enter ${tab === TAB_TICKET_CATEGORIES ? 'ticket category (e.g. IT, Service, Network)' : 'priority'} name`}
                   className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#252578]"
                 />
               </div>

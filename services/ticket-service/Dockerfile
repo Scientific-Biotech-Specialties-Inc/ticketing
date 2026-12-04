@@ -17,7 +17,8 @@ RUN echo "opcache.enable=1" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.validate_timestamps=1" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.revalidate_freq=2" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.fast_shutdown=1" >> /usr/local/etc/php/conf.d/opcache.ini \
-    && echo "variables_order=EGPCS" >> /usr/local/etc/php/conf.d/opcache.ini
+    && echo "variables_order=EGPCS" >> /usr/local/etc/php/conf.d/opcache.ini \
+    && echo "zend.exception_ignore_args=On" > /usr/local/etc/php/conf.d/zz-exceptions.ini
 
 RUN printf '<?php\ntry {\n  $h = getenv("DB_HOST");\n  if ($h) {\n    $p = getenv("DB_PORT") ?: "3306";\n    $d = getenv("DB_DATABASE") ?: "ticketing_prod";\n    $u = getenv("DB_USERNAME") ?: "root";\n    $w = (string)getenv("DB_PASSWORD");\n    $pdo = new PDO("mysql:host=$h;port=$p", $u, $w, [PDO::ATTR_TIMEOUT => 5]);\n    $pdo->exec("CREATE DATABASE IF NOT EXISTS `$d` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");\n  }\n} catch (Throwable $e) {\n  fwrite(STDERR, "DB init note: " . $e->getMessage() . "\\n");\n}\n' > /usr/local/bin/init-db.php
 

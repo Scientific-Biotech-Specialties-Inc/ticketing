@@ -4,3 +4,5 @@ php artisan db:seed --force || true
 if [ ! -f storage/oauth-private.key ]; then
     php artisan passport:keys --force || true
 fi
+# Customer login cannot issue tokens without a personal access client.
+php artisan passport:ensure-personal-client || true

@@ -124,15 +124,16 @@ class EmbeddingClient
             $requests[] = $request;
         }
 
-        $url = self::BASE_URL . "/{$this->model}:batchEmbedContents";
+        $url = (string) config('services.gemini.base_url', self::BASE_URL) . "/{$this->model}:batchEmbedContents";
         $attempt = 0;
 
         while (true) {
             try {
-                $response = Http::withHeaders([
+                $response = Http::withHeaders(array_filter([
                     'Content-Type' => 'application/json',
                     'x-goog-api-key' => $this->apiKey,
-                ])->connectTimeout(max(1, min((int) config('services.gemini.connect_timeout', 12), $this->timeout)))->timeout($this->timeout)->post($url, ['requests' => $requests]);
+                    'X-Relay-Token' => (string) config('services.gemini.relay_token', ''),
+                ], fn ($value) => $value !== ''))->connectTimeout(max(1, min((int) config('services.gemini.connect_timeout', 12), $this->timeout)))->timeout($this->timeout)->post($url, ['requests' => $requests]);
             } catch (ConnectionException $e) {
                 $this->logFailure('timeout or connection error', null, $e);
                 throw new EmbeddingFailedException('Embedding API request timed out or could not connect (' . class_basename($e) . ').');
