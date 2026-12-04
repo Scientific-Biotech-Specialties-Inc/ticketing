@@ -22,7 +22,10 @@ class Kernel extends ConsoleKernel
         // Pauses SLA clocks while the system is Under Maintenance and resumes them afterwards.
         $schedule->command('tickets:sync-maintenance-sla')->everyMinute()->withoutOverlapping()->onOneServer();
         // Spec 0031 AC-13: the only employee directory sync; request paths never call the auth module for it.
-        $schedule->command('employees:sync-directory')->everyMinute()->withoutOverlapping()->onOneServer();
+        // A deploy can kill a run before it releases its lock. The default lock lasts 24 hours, which stopped
+        // the sync for a day, so it expires after 5 minutes. The explicit name also leaves old locks behind.
+        $schedule->command('employees:sync-directory')->everyMinute()
+            ->createMutexNameUsing('employee-directory-sync')->withoutOverlapping(5)->onOneServer();
         // tickets:calculate-forecasts moved to analytics-service (spec 0050 slice 1), run by analytics-scheduler.
         // Spec 3.1: CMS equipment pull. Incremental (updated_since) every 15 minutes, a full read nightly
         // to retire machines the CMS no longer lists. A dead CMS tunnel only records a warning.
