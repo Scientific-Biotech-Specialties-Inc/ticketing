@@ -725,3 +725,46 @@ describe('SuperAdminTicketConfig - removed Equipment Categories tab', () => {
     expect(screen.queryByText('Equipment Categories')).not.toBeInTheDocument();
   });
 });
+
+describe('SuperAdminTicketConfig - feedback category tabs', () => {
+  const question = (id, category) => ({
+    id, category, text: `${category} question`, responseType: 'Free Text', isEnabled: true,
+  });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const router = await import('react-router-dom');
+    router.useParams.mockReturnValue({ subtab: 'feedback' });
+    router.useLocation.mockReturnValue({ pathname: '/ticketing/superadmin/config/feedback' });
+    ticketService.getDepartments.mockResolvedValue({ departments: [] });
+    ticketService.getSLARules.mockResolvedValue({ sla_rules: [] });
+    ticketService.getSuperAdminConfig.mockResolvedValue({
+      ticket_categories: [
+        { id: 1, name: 'Software', is_active: 1, branch_ids: [] },
+        { id: 2, name: 'Retired', is_active: 0, branch_ids: [] },
+      ],
+      priorities: [],
+    });
+    configurationService.getMessagingConfiguration.mockResolvedValue({});
+    configurationService.getFeedbackQuestions.mockResolvedValueOnce({
+      grouped: {
+        Software: [question(1, 'Software')],
+        Retired: [question(2, 'Retired')],
+        Trial: [question(3, 'Trial')],
+        Others: [question(4, 'Others')],
+      },
+      categories: ['Others', 'Retired', 'Software', 'Trial'],
+    });
+  });
+
+  it('lists active ticket categories plus Others, and hides deleted or deactivated ones', async () => {
+    render(<SuperAdminTicketConfig />);
+
+    expect(await screen.findByRole('button', { name: /^Software\s*1\/1$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Others\s*1\/1$/ })).toBeInTheDocument();
+    expect(screen.getByText('Software question')).toBeInTheDocument();
+    ['Trial', 'Retired', 'IT'].forEach((name) => {
+      expect(screen.queryByRole('button', { name: new RegExp(`^${name}\s*\d+/\d+$`) })).not.toBeInTheDocument();
+    });
+  });
+});

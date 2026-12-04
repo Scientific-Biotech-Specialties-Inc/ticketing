@@ -5,8 +5,7 @@
  * and "Problem Categories" (issue types in problem_categories).
  *
  * System-wide default categories ('IT', 'Service', 'Others') map onto the backend
- * Department concept (Service, IT from departments table) plus an 'Others' catch-all,
- * consistent with the pattern used for TS104's FEEDBACK_CATEGORIES.
+ * Department concept (Service, IT from departments table) plus an 'Others' catch-all.
  *
  * NOTE: This is local mock state for the current sprint. Real branch records,
  * backend associations, and multi-tenant permissions need to come from backend
