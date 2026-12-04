@@ -1975,7 +1975,7 @@ class EmployeeAssignmentService
             ->leftJoin('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
             ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
             ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
-            ->leftJoin('clients as c', 'c.id', '=', 't.created_by')
+            ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
             ->where('t.ticket_type_ID', $internalTypeId)
             ->where('t.requested_by', $empId)
@@ -1999,7 +1999,9 @@ class EmployeeAssignmentService
                 'm.machine_name',
                 'm.serial_number',
                 't.equipment_name',
-                'c.client_name',
+                't.requested_by',
+                'req.email as requester_employee_email',
+                DB::raw("TRIM(CONCAT(COALESCE(req.first_name, ''), ' ', COALESCE(req.last_name, ''))) as requester_employee_name"),
                 'tt.type_name as ticket_type'
             )
             ->get();
@@ -2018,7 +2020,9 @@ class EmployeeAssignmentService
                 'custom_status' => CustomStatusLabel::forTicket($row),
                 'priority' => $row->priority_name ?? 'Low',
                 'priority_color' => $row->priority_color ?? null,
-                'customer' => $row->client_name ?: 'Unknown Customer',
+                // Internal tickets are raised by staff, so the requester is the employee, not a client.
+                'customer' => $row->requester_employee_name ?: 'Employee #' . $row->requested_by,
+                'customer_email' => $row->requester_employee_email ?: null,
                 // Staff type the equipment / software name on internal tickets (tickets.equipment_name).
                 'equipment' => ($row->machine_name || $row->serial_number) ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : ($row->equipment_name ?: 'Unspecified Equipment'),
                 'equipment_name' => $row->equipment_name,

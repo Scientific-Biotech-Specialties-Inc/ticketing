@@ -99,6 +99,18 @@ class InternalTicketRequesterBranchTest extends TestCase
         $this->assertSame($this->otherBranch->slug, $this->savedBranch());
     }
 
+    public function test_live_update_details_name_the_employee_who_raised_the_ticket(): void
+    {
+        $requester = $this->requester();
+        $this->create($requester)->assertSuccessful();
+        $ticketId = (int) DB::table('tickets')->where('requested_by', $requester->emp_id)->value('ticket_ID');
+
+        $details = app(\App\Services\TicketService::class)->getFullTicketDetails($ticketId);
+
+        $this->assertSame('Branch Requester', $details['customer']);
+        $this->assertSame($requester->email, $details['customer_email']);
+    }
+
     public function test_stays_null_when_the_requester_has_no_branch(): void
     {
         config(['services.tickets.default_branch' => null]);
