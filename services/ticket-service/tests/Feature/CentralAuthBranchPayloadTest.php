@@ -457,4 +457,52 @@ class CentralAuthBranchPayloadTest extends TestCase
             $this->assertEquals($expectedRole, $employee->role, "{$email} ({$authRole})");
         }
     }
+
+    private function signIn(string $email, string $role, string $department): Employee
+    {
+        $token = $this->generateJwt([
+            'sub' => 99990,
+            'email' => $email,
+            'role' => $role,
+            'department' => $department,
+            'branch' => 'Cebu Testing Branch',
+        ]);
+        $request = Request::create('/api/employee/tickets', 'GET');
+        $request->headers->set('Authorization', "Bearer {$token}");
+
+        $response = (new VerifyEmployeeJwt())->handle($request, fn () => new Response('OK', 200));
+        $this->assertEquals(200, $response->getStatusCode());
+
+        return Employee::where('email', $email)->firstOrFail();
+    }
+
+    public function test_first_login_of_a_service_manager_makes_them_a_manager(): void
+    {
+        $employee = $this->signIn('new_lead@example.com', 'Manager', 'Service');
+
+        $this->assertSame('service', $employee->role);
+        $this->assertSame('Manager', $employee->position_level);
+    }
+
+    public function test_login_applies_a_promotion_and_a_later_demotion(): void
+    {
+        $this->signIn('promoted_lead@example.com', 'Employee', 'Customer Service');
+        DB::table('employees')->where('email', 'promoted_lead@example.com')->update(['position_level' => 'Employee']);
+
+        $this->assertSame('Manager', $this->signIn('promoted_lead@example.com', 'Manager', 'Customer Service')->position_level);
+
+        DB::table('employees')->where('email', 'promoted_lead@example.com')->update(['technical_role' => 'Customer Service Manager']);
+        $demoted = $this->signIn('promoted_lead@example.com', 'Employee', 'Customer Service');
+        $this->assertSame('Employee', $demoted->position_level);
+        $this->assertSame('Employee', $demoted->technical_role);
+    }
+
+    /** Ticketing's own roles are shared by managers and staff, so they say nothing about the level. */
+    public function test_login_with_a_ticketing_role_keeps_an_existing_manager(): void
+    {
+        $this->signIn('kept_lead@example.com', 'Manager', 'Service');
+
+        $this->assertSame('Manager', $this->signIn('kept_lead@example.com', 'service', 'Service')->position_level);
+        $this->assertSame('Manager', $this->signIn('kept_lead@example.com', 'employee', 'Service')->position_level);
+    }
 }
