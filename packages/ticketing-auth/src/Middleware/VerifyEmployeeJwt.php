@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Ticketing\Auth\Dto\AuthenticatedUserDto;
 use Ticketing\Auth\Security\TokenRevocationChecker;
 
@@ -318,25 +319,14 @@ class VerifyEmployeeJwt
 
         // Operational accounts always get a branch; the global superadmin stays branchless (all branches).
         if (!$isGlobalAdmin && empty($payloadBranch) && empty($payloadBranchId)) {
-            if ($existingEmployee && (!empty($existingEmployee->branch) || !empty($existingEmployee->branch_id))) {
-                $payloadBranch = $existingEmployee->branch ?: 'Main Branch';
-                $payloadBranchId = $existingEmployee->branch_id ?: 1;
+            $hasBranch = $existingEmployee
+                && (!empty($existingEmployee->branch) || !empty($existingEmployee->branch_id))
+                && !self::isPlaceholderBranch($existingEmployee->branch);
+            if ($hasBranch) {
+                $payloadBranch = $existingEmployee->branch;
+                $payloadBranchId = $this->resolveLocalBranch($payloadBranch)[1] ?? $existingEmployee->branch_id;
             } else {
-                $defaultBranchName = 'Main Branch';
-                $defaultBranchId = 1;
-                if (class_exists('App\Models\Branch')) {
-                    try {
-                        $activeBranch = \App\Models\Branch::where('is_active', true)->orderBy('id')->first();
-                        if ($activeBranch) {
-                            $defaultBranchName = $activeBranch->name ?: 'Main Branch';
-                            $defaultBranchId = (int) $activeBranch->id;
-                        }
-                    } catch (\Throwable $e) {
-                        // ignore and use fallback
-                    }
-                }
-                $payloadBranch = $defaultBranchName;
-                $payloadBranchId = $defaultBranchId;
+                [$payloadBranch, $payloadBranchId] = self::defaultBranch();
                 Log::info('VerifyEmployeeJwt: Defaulted branch assignment for operational account', [
                     'email' => $email,
                     'role' => $mappedRole,
@@ -399,7 +389,7 @@ class VerifyEmployeeJwt
     /**
      * Map an Auth Module branch name to the local branch row (case-insensitive name match).
      * Returns [local name, local id]; the id is null when no local branch matches or the
-     * service has no Branch model, so a foreign id is never written to employees.branch_id.
+     * branches table cannot be read, so a foreign id is never written to employees.branch_id.
      *
      * @return array{0: ?string, 1: ?int}
      */
@@ -410,18 +400,56 @@ class VerifyEmployeeJwt
             return [null, null];
         }
 
-        if (class_exists('App\Models\Branch')) {
-            try {
-                $local = \App\Models\Branch::whereRaw('LOWER(name) = ?', [strtolower($branchName)])->first();
-                if ($local) {
-                    return [$local->name, (int) $local->id];
-                }
-            } catch (\Throwable $e) {
-                // Fall through: keep the name, drop the foreign id
+        try {
+            $local = DB::table('branches')->whereRaw('LOWER(name) = ?', [strtolower($branchName)])->first(['id', 'name']);
+            if ($local) {
+                return [$local->name, (int) $local->id];
             }
+        } catch (\Throwable $e) {
+            // Fall through: keep the name, drop the foreign id
         }
 
         return [$branchName, null];
+    }
+
+    /**
+     * The branch for staff whose Auth profile names none: the one new tickets default to, so they can
+     * see those tickets. Branch ids differ per database, so it is found by slug, never by a fixed id.
+     *
+     * @return array{0: string, 1: int}
+     */
+    public static function defaultBranch(): array
+    {
+        try {
+            $slug = config('services.tickets.default_branch') ?: 'sbsi-makati-branch';
+            $active = DB::table('branches')->where('is_active', true);
+            $branch = (clone $active)->where('slug', $slug)->first(['id', 'name'])
+                ?? $active->orderBy('id')->first(['id', 'name']);
+            if ($branch) {
+                return [$branch->name, (int) $branch->id];
+            }
+        } catch (\Throwable $e) {
+            // Fall through to the built in default
+        }
+
+        return ['Main Branch', 1];
+    }
+
+    /**
+     * "Main Branch" was saved for staff without a branch even where no such branch exists. Those rows
+     * count as having no branch; a real, active branch with that name is kept.
+     */
+    public static function isPlaceholderBranch(?string $branchName): bool
+    {
+        if (strcasecmp(trim((string) $branchName), 'Main Branch') !== 0) {
+            return false;
+        }
+
+        try {
+            return !DB::table('branches')->where('is_active', true)->whereRaw('LOWER(name) = ?', ['main branch'])->exists();
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**

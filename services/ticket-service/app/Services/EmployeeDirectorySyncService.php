@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Http\Middleware\VerifyEmployeeJwt;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -248,8 +249,8 @@ class EmployeeDirectorySyncService
 
     /**
      * Maps the Auth Module branch to the local branch by name (Auth and local ids are numbered
-     * independently). For an unknown or missing name, existing staff keep their branch and new staff get
-     * the default, main branch 1.
+     * independently). For an unknown or missing name, existing staff keep their branch; new staff, and
+     * staff saved under the "Main Branch" placeholder, get the default branch.
      *
      * @return array{0: int, 1: string}
      */
@@ -263,11 +264,19 @@ class EmployeeDirectorySyncService
             }
         }
 
-        if ($existing && !empty($existing->branch_id)) {
+        if ($existing && !empty($existing->branch_id) && !VerifyEmployeeJwt::isPlaceholderBranch($existing->branch)) {
+            // The saved id can be outdated (an old default) while the saved name is right, so the name wins.
+            $named = DB::table('branches')->whereRaw('LOWER(name) = ?', [strtolower(trim((string) $existing->branch))])->first(['id', 'name']);
+            if ($named) {
+                return [(int) $named->id, $named->name];
+            }
+
             return [(int) $existing->branch_id, (string) $existing->branch];
         }
 
-        return [1, 'Main Branch'];
+        [$defaultName, $defaultId] = VerifyEmployeeJwt::defaultBranch();
+
+        return [$defaultId, $defaultName];
     }
 
     /**
