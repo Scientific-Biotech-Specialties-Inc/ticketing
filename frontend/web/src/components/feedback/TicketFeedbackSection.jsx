@@ -4,12 +4,14 @@ import EmployeeFeedbackCard from './EmployeeFeedbackCard';
 import { getTicketFeedback, getTicketEmployees, fetchFeedbackForTicket, feedbackTicketId } from '@/data/mockFeedbackData';
 
 export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditFeedback, readOnly = false }) {
+  const isInternalTicket = Boolean(ticket?.is_internal);
   const ticketId = feedbackTicketId(ticket);
-  const [feedback, setFeedback] = useState(() => getTicketFeedback(ticketId));
+  const [feedback, setFeedback] = useState(() => (isInternalTicket ? null : getTicketFeedback(ticketId)));
   const [isDismissed, setIsDismissed] = useState(false);
 
   // Sync feedback on prop change, backend fetch, or custom events
   useEffect(() => {
+    if (isInternalTicket) return undefined;
     let isMounted = true;
     const local = getTicketFeedback(ticketId);
     if (local) setFeedback(local);
@@ -27,9 +29,10 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
     return () => {
       isMounted = false;
     };
-  }, [ticketId]);
+  }, [ticketId, isInternalTicket]);
 
   useEffect(() => {
+    if (isInternalTicket) return undefined;
     const handleUpdate = () => {
       setFeedback(getTicketFeedback(ticketId));
       setIsDismissed(false);
@@ -42,7 +45,11 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
       window.removeEventListener('customer_feedback_updated', handleUpdate);
       window.removeEventListener('customer_feedback_deleted', handleUpdate);
     };
-  }, [ticketId]);
+  }, [ticketId, isInternalTicket]);
+
+  if (isInternalTicket) {
+    return null;
+  }
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '';

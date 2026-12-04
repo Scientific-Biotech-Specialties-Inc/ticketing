@@ -17,6 +17,7 @@ import {
 import { getMessagingEcho } from '@/services/messagingEcho';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
+import useFileLimits, { validateFilesAgainstLimits } from '@/hooks/useFileLimits';
 import {
   getCustomerTickets,
   getCSIncomingTickets,
@@ -207,6 +208,9 @@ export default function MessagingPage() {
   const [threadAccess, setThreadAccess] = useState({ canReply: true, readOnlyReason: null });
   const [messageInput, setMessageInput] = useState('');
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const fileLimits = useFileLimits({
+    defaultAllowedTypes: ['PDF', 'DOCX', 'DOC', 'JPG', 'JPEG', 'PNG', 'TXT', 'LOG', 'CSV', 'XLSX'],
+  });
   const [uploadError, setUploadError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const fileInputRef = useRef(null);
@@ -857,31 +861,16 @@ export default function MessagingPage() {
 
     setUploadError(null);
 
-    if (selectedFiles.length + files.length > 5) {
-      setUploadError("You can attach a maximum of 5 files per message.");
+    const validationError = validateFilesAgainstLimits(files, selectedFiles, fileLimits);
+    if (validationError) {
+      setUploadError(validationError);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
-    const allowedExtensions = ['PDF', 'DOCX', 'DOC', 'JPG', 'JPEG', 'PNG', 'TXT', 'LOG', 'CSV', 'XLSX'];
-    const maxSizeBytes = 15 * 1024 * 1024;
-    for (const f of files) {
-      const ext = (f.name.split('.').pop() || '').toUpperCase();
-      if (!allowedExtensions.includes(ext)) {
-        setUploadError(`File '${f.name}' has an unsupported file format (.${ext.toLowerCase()}). Allowed formats: ${allowedExtensions.join(', ')}.`);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-        return;
-      }
-      if (f.size > maxSizeBytes) {
-        setUploadError(`File '${f.name}' exceeds the maximum allowed size of 15 MB.`);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-        return;
-      }
-    }
-
     setSelectedFiles(prev => [...prev, ...files]);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [selectedFiles.length]);
+  }, [selectedFiles, fileLimits]);
 
   const handleRemoveFile = useCallback((indexToRemove) => {
     setSelectedFiles(prev => prev.filter((_, idx) => idx !== indexToRemove));
@@ -1789,14 +1778,14 @@ export default function MessagingPage() {
                       multiple
                       onChange={handleFileSelect}
                       className="hidden"
-                      accept=".pdf,.docx,.doc,.jpg,.jpeg,.png"
+                      accept={fileLimits.accept}
                     />
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      disabled={isSending || selectedFiles.length >= 5}
+                      disabled={isSending || selectedFiles.length >= fileLimits.maxFileCount}
                       className="p-2.5 text-slate-500 hover:text-primary hover:bg-slate-100 rounded-xl transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                      title="Attach files (max 5, up to 15MB each)"
+                      title={`Attach files (max ${fileLimits.maxFileCount}, up to ${fileLimits.maxFileSizeMB}MB each)`}
                       aria-label="Attach files"
                     >
                       <Paperclip size={18} />

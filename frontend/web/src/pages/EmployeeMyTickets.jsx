@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { Filter, Plus, Search, Inbox, AlertTriangle } from 'lucide-react';
+import { Filter, Plus, Search, Inbox, AlertTriangle, XCircle } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
 import TicketDraftsPanel from '@/components/TicketDraftsPanel';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
@@ -792,7 +792,8 @@ export default function EmployeeMyTickets({ roleContext }) {
           title="Cancel this ticket?"
           description={`${confirmDiscard.id} will be cancelled. This cannot be undone.`}
           confirmLabel="Cancel Ticket"
-          badgeVariant="destructive"
+          variant="destructive"
+          icon={<XCircle className="h-6 w-6" />}
           onConfirm={handleConfirmDiscard}
         />
       )}

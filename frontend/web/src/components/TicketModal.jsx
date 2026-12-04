@@ -7,7 +7,7 @@ import { formatProperTitleCase, needsProperCasing } from '@/utils/titleCaseUtils
 import { getMaxOpenTicketsLimit } from '@/data/ticketLimitConfig';
 import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import useMaxFileCount from '@/hooks/useMaxFileCount';
+import useFileLimits, { validateFilesAgainstLimits } from '@/hooks/useFileLimits';
 import { CATEGORY_UNAVAILABLE_MESSAGE, filterCategoriesForOptions } from '@/utils/categoryVisibility';
 
 const initialFormData = {
@@ -21,14 +21,6 @@ const initialFormData = {
 };
 
 const MAX_EQUIPMENT_NAME_CHARS = 150;
-
-const allowedFileTypes = [
-  'application/pdf',
-  'image/jpeg',
-  'image/png',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/msword',
-];
 
 // Files saved with a draft are already uploaded, so they come back as records instead of File objects.
 const isNewFile = (file) => file instanceof File;
@@ -73,7 +65,7 @@ export default function TicketModal({
   const [formData, setFormData] = useState(initialFormData);
   const [draftId, setDraftId] = useState(null);
   const [attachments, setAttachments] = useState([]);
-  const maxFileCount = useMaxFileCount();
+  const fileLimits = useFileLimits();
   const [fileError, setFileError] = useState('');
   const [touched, setTouched] = useState({});
   const [titleCasingData, setTitleCasingData] = useState(null);
@@ -219,37 +211,14 @@ export default function TicketModal({
 
     setFileError('');
 
-    if (attachments.length + files.length > maxFileCount) {
-      setFileError(`You can attach a maximum of ${maxFileCount} files.`);
+    const validationError = validateFilesAgainstLimits(files, attachments, fileLimits);
+    if (validationError) {
+      setFileError(validationError);
       event.target.value = '';
       return;
     }
 
-    let currentTotal = attachments.reduce((acc, f) => acc + (f.size || f.file_size || 0), 0);
-    const validFiles = [];
-    for (const file of files) {
-      const ext = file.name.split('.').pop().toLowerCase();
-      const isAllowed = allowedFileTypes.includes(file.type) || ['pdf', 'png', 'docx', 'doc', 'jpg', 'jpeg'].includes(ext);
-      if (!isAllowed) {
-        setFileError(`Invalid file type: "${file.name}". Supported formats: PDF, PNG, Word (.docx, .doc).`);
-        return;
-      }
-
-      if (file.size > 15 * 1024 * 1024) {
-        setFileError(`File too large: "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB). Max size is 15MB per file.`);
-        return;
-      }
-
-      currentTotal += file.size || 0;
-      validFiles.push(file);
-    }
-
-    if (currentTotal > 45 * 1024 * 1024) {
-      setFileError(`Total attachments size exceeds 45MB limit (${(currentTotal / (1024 * 1024)).toFixed(2)} MB). Please remove some files.`);
-      return;
-    }
-
-    setAttachments((prev) => [...prev, ...validFiles]);
+    setAttachments((prev) => [...prev, ...files]);
     event.target.value = '';
   };
 
@@ -609,7 +578,7 @@ export default function TicketModal({
                 id="ticket-modal-file-upload"
                 className="hidden"
                 onChange={handleFileChange}
-                accept=".pdf,.png,.docx,.doc,.jpg,.jpeg"
+                accept={fileLimits.accept}
                 disabled={isSubmitting}
                 multiple
               />
@@ -623,7 +592,9 @@ export default function TicketModal({
                   />
                 </svg>
                 <span className="text-sm font-medium text-[#252578]">Click to upload</span>
-                <span className="mt-1 text-xs text-gray-500">Supported formats: PDF, PNG, Word (max. 15MB per file, max. 45MB total)</span>
+                <span className="mt-1 text-xs text-gray-500">
+                  Supported formats: {fileLimits.allowedFileTypes.join(', ')} (max. {fileLimits.maxFileSizeMB}MB per file, max. {fileLimits.maxFileCount} files)
+                </span>
               </label>
             </div>
             {attachments.length > 0 && (

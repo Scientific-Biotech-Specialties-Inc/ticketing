@@ -36,18 +36,19 @@ export default function NotificationModal({ isOpen, type, title, message, onConf
   useLockBodyScroll(isOpen);
   if (!isOpen) return null;
 
+  const hasExplicitType = type === 'success' || type === 'error' || type === 'danger' || type === 'warning' || type === 'confirm';
   const isConfirm = type === 'confirm';
   const isError = type === 'error' || type === 'danger' || (
-    !isConfirm && (
+    !hasExplicitType && (
       (typeof title === 'string' && /error|failed|failure|invalid|blocked|denied|problem/i.test(title)) ||
       (typeof message === 'string' && /failed|error|invalid|cannot|unable|prohibited|blocked/i.test(message))
     )
   );
   const isWarning = type === 'warning' || (
-    !isConfirm && !isError && typeof title === 'string' && /warning|caution|alert/i.test(title)
+    !hasExplicitType && !isError && typeof title === 'string' && /warning|caution|alert/i.test(title)
   );
 
-  const effectiveType = isConfirm ? 'confirm' : (isError ? 'error' : (isWarning ? 'warning' : (type === 'error' ? 'error' : (type || 'success'))));
+  const effectiveType = isConfirm ? 'confirm' : (isError ? 'error' : (isWarning ? 'warning' : (type || 'success')));
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none" onClick={() => { if (!isConfirm) onClose?.(); }}>

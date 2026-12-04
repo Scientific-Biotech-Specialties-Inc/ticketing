@@ -299,6 +299,7 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
           description="Are you sure you want to sign out of your session?"
           confirmLabel="Sign Out"
           variant="destructive"
+          icon={<LogOut className="h-6 w-6" />}
           loading={loggingOut}
         />
       </>
@@ -398,6 +399,7 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
         description="Are you sure you want to sign out of your session?"
         confirmLabel="Sign Out"
         variant="destructive"
+        icon={<LogOut className="h-6 w-6" />}
         loading={loggingOut}
       />
     </>

@@ -4,6 +4,7 @@ import { ReceiptText, CheckCircle2 } from 'lucide-react';
 import { updateEmployeeTicket } from '@/services/ticketService';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useMaxFileCount from '@/hooks/useMaxFileCount';
+import useFileLimits, { validateFilesAgainstLimits } from '@/hooks/useFileLimits';
 import ActionErrorModal, { getActionError } from './ActionErrorModal';
 import SermsReimbursementModal from './SermsReimbursementModal';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
@@ -61,6 +62,7 @@ export default function ProofCompletionModal({
   const navigate = useNavigate();
   const [proofFiles, setProofFiles] = useState([]);
   const maxFileCount = useMaxFileCount();
+  const fileLimits = useFileLimits();
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -99,28 +101,8 @@ export default function ProofCompletionModal({
   const totalSizeMB = (totalSizeBytes / (1024 * 1024)).toFixed(2);
 
   // Handle file validation (max 15MB each, max 45MB total, allowed PDF, PNG, JPEG, Word)
-  const validateFiles = (incomingFiles, currentFiles = []) => {
-    for (let i = 0; i < incomingFiles.length; i++) {
-      const file = incomingFiles[i];
-      const extension = file.name.split('.').pop().toLowerCase();
-      
-      if (!ALLOWED_EXTENSIONS.includes(extension)) {
-        return `Invalid file type: "${file.name}". Supported formats: PDF, PNG, JPG/JPEG, Word (.docx, .doc).`;
-      }
-      if (file.size > MAX_FILE_SIZE_BYTES) {
-        return `File too large: "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB). Maximum allowed size is ${MAX_FILE_SIZE_MB}MB per file.`;
-      }
-    }
-
-    const currentTotal = currentFiles.reduce((acc, f) => acc + (f.size || 0), 0);
-    const incomingTotal = incomingFiles.reduce((acc, f) => acc + (f.size || 0), 0);
-    if (currentTotal + incomingTotal > MAX_TOTAL_SIZE_BYTES) {
-      const attemptedTotalMB = ((currentTotal + incomingTotal) / (1024 * 1024)).toFixed(2);
-      return `Total attachments size exceeds ${MAX_TOTAL_SIZE_MB}MB limit (attempted: ${attemptedTotalMB} MB). Please remove some files.`;
-    }
-
-    return null;
-  };
+  const validateFiles = (incomingFiles, currentFiles = []) =>
+    validateFilesAgainstLimits(incomingFiles, currentFiles, { ...fileLimits, maxFileCount });
 
   // Leave for the list that now holds the ticket. Callers (e.g. the manager queue) can choose the
   // destination with onAfterSubmit; employees go to Pending Evaluation (external proof awaits CS)
@@ -379,7 +361,7 @@ export default function ProofCompletionModal({
                     <input
                       type="file"
                       multiple
-                      accept=".pdf,.png,.docx,.doc"
+                      accept={fileLimits.accept}
                       onChange={handleFileChange}
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                       required={proofFiles.length === 0}
