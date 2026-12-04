@@ -364,7 +364,9 @@ class CustomerContextTest extends TestCase
             ]
         );
 
-        $machineId = DB::table('machines')->insertGetId([
+        $hasBranchId = \Illuminate\Support\Facades\Schema::hasColumn('machines', 'branch_id');
+
+        $machinePayload = [
             'category_ID' => 1,
             'client_ID' => $clientId,
             'machine_name' => 'Ultrasound X1',
@@ -374,9 +376,13 @@ class CustomerContextTest extends TestCase
             'status' => 'active',
             'created_at' => now(),
             'updated_at' => now(),
-        ]);
+        ];
+        if ($hasBranchId) {
+            $machinePayload['branch_id'] = 'sbsi-makati-branch';
+        }
+        $machineId = DB::table('machines')->insertGetId($machinePayload);
 
-        $otherMachineId = DB::table('machines')->insertGetId([
+        $otherMachinePayload = [
             'category_ID' => 1,
             'client_ID' => $clientId,
             'machine_name' => 'Other Device',
@@ -386,7 +392,11 @@ class CustomerContextTest extends TestCase
             'status' => 'active',
             'created_at' => now(),
             'updated_at' => now(),
-        ]);
+        ];
+        if ($hasBranchId) {
+            $otherMachinePayload['branch_id'] = 'sbsi-makati-branch';
+        }
+        $otherMachineId = DB::table('machines')->insertGetId($otherMachinePayload);
 
         $currentTicketId = DB::table('tickets')->insertGetId([
             'title' => 'Current Probe Fault',
