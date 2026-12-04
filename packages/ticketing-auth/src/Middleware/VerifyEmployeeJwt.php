@@ -359,6 +359,7 @@ class VerifyEmployeeJwt
             'first_name' => $resolvedFirstName,
             'last_name' => $resolvedLastName,
             'role' => $mappedRole,
+            'position_level' => self::positionLevelFor((string) $payloadRole, (string) $payloadDept),
             'department' => $payloadDept,
             'branch' => $payloadBranch,
             'branch_id' => is_numeric($payloadBranchId) ? (int) $payloadBranchId : null,
@@ -424,6 +425,56 @@ class VerifyEmployeeJwt
     }
 
     /**
+     * The position level an Auth Module role stands for, or null when the role does not decide it.
+     *
+     * The mapped role alone loses this: a Service manager becomes plain "service", so without the
+     * level they look like regular staff. Staff roles match the Auth Module spelling exactly because
+     * ticketing's own lower case roles ("employee", "service") are also held by managers.
+     */
+    public static function positionLevelFor(string $authRole, string $department): ?string
+    {
+        if (stripos($authRole, 'admin') !== false) {
+            return null;
+        }
+        if (stripos($authRole, 'manager') !== false) {
+            return 'Manager';
+        }
+        if (!in_array($authRole, ['Engineer', 'Employee', 'Supervisor'], true)) {
+            return null;
+        }
+
+        $isService = strcasecmp($department, 'Service') === 0;
+        $isEngineerInIt = strcasecmp($department, 'IT') === 0 && $authRole !== 'Employee';
+
+        return ($isService || $isEngineerInIt) ? 'Engineer' : 'Employee';
+    }
+
+    /**
+     * Apply a promotion to, or a demotion from, manager. Other levels are left to the directory sync.
+     */
+    protected function applyPositionLevel($employee, ?string $level): bool
+    {
+        $attributes = $employee->getAttributes();
+        if ($level === null || !array_key_exists('position_level', $attributes)) {
+            return false;
+        }
+
+        $wasManager = strcasecmp(trim((string) $attributes['position_level']), 'Manager') === 0;
+        if ($wasManager === ($level === 'Manager')) {
+            return false;
+        }
+
+        $employee->position_level = $level;
+        // Manager lookups also match on the technical role, so a demotion has to clear it.
+        if ($wasManager && stripos((string) ($attributes['technical_role'] ?? ''), 'manager') !== false) {
+            $employee->technical_role = $level;
+        }
+        Cache::forget('department_managers:cache');
+
+        return true;
+    }
+
+    /**
      * Resolve cached session user into an Authenticatable model or DTO.
      */
     protected function resolveCachedUser(array $cachedSession)
@@ -460,6 +511,9 @@ class VerifyEmployeeJwt
                         $employee->role = $claims['role'];
                         $updated = true;
                     }
+                    if ($this->applyPositionLevel($employee, $claims['position_level'] ?? null)) {
+                        $updated = true;
+                    }
                     if (!empty($claims['department']) && $employee->department !== $claims['department']) {
                         $employee->department = $claims['department'];
                         $updated = true;
@@ -488,6 +542,9 @@ class VerifyEmployeeJwt
                 $newEmp->first_name = $claims['first_name'] ?? '';
                 $newEmp->last_name = $claims['last_name'] ?? '';
                 $newEmp->role = $claims['role'] ?? 'service';
+                if (($claims['position_level'] ?? null) === 'Manager') {
+                    $newEmp->position_level = 'Manager';
+                }
                 $newEmp->department = $claims['department'] ?? null;
                 $newEmp->branch = $claims['branch'] ?? null;
                 $newEmp->branch_id = is_numeric($claims['branch_id'] ?? null) ? (int)$claims['branch_id'] : null;
