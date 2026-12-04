@@ -44,6 +44,9 @@ vi.mock('@/services/superadminCustomerService', () => ({
   setAccountStatus: vi.fn(),
 }));
 
+const triggerCmsSync = vi.fn();
+vi.mock('@/services/ticketService', () => ({ triggerCmsSync: (...a) => triggerCmsSync(...a) }));
+
 import SuperAdminCMSIntegration from './SuperAdminCMSIntegration';
 
 const ROW = {
@@ -118,6 +121,33 @@ describe('SuperAdminCMSIntegration (Customers page)', () => {
     expect(screen.queryByLabelText(/Assigned Branch/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Export JSON/ })).not.toBeInTheDocument();
     expect(screen.getByText("St. Luke's Medical Center")).toBeInTheDocument();
+  });
+
+  it('Sync pulls fresh CMS data and reloads the list', async () => {
+    triggerCmsSync.mockResolvedValue({ outcome: 'synced', summary: { created: 2, updated: 1, failed: 0 } });
+    await renderItems();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sync' }));
+    expect(screen.getByRole('button', { name: 'Syncing' })).toBeDisabled();
+
+    await waitFor(() => expect(api.listCustomers).toHaveBeenCalledTimes(2));
+    expect(triggerCmsSync).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledWith('Customer contracts are now up to date.', 'SYNCED');
+  });
+
+  it.each([
+    ['the CMS is down', () => triggerCmsSync.mockResolvedValue({ outcome: 'failed' }), 'error'],
+    ['the request gets no response', () => triggerCmsSync.mockRejectedValue(new Error('network')), 'error'],
+    ['a sync is already running', () => triggerCmsSync.mockResolvedValue({ outcome: 'busy' }), 'info'],
+  ])('Sync keeps the list and tells the user when %s', async (_label, arrange, type) => {
+    arrange();
+    await renderItems();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sync' }));
+
+    await waitFor(() => expect(toast[type]).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('button', { name: 'Sync' })).toBeEnabled();
+    expect(api.listCustomers).toHaveBeenCalledTimes(1);
   });
 
   it('loads the list scoped to the header branch and filters on the server', async () => {
