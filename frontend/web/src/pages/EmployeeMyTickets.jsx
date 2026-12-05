@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { Filter, Plus, Search, Inbox, AlertTriangle, XCircle } from 'lucide-react';
+import { Filter, Plus, Search, Inbox, AlertTriangle, XCircle, UserPlus } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
 import TicketDraftsPanel from '@/components/TicketDraftsPanel';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
@@ -495,6 +495,25 @@ export default function EmployeeMyTickets({ roleContext }) {
     }
   };
 
+  // CS raising their own ticket is sent straight to the assign window. If that window was closed
+  // before assigning, the ticket stays unassigned and this is the way back to it (the CS lead has
+  // no Incoming page to assign it from).
+  const canAssignOwnTicket = (ticket) => {
+    if (!isCsRole || !ticket) return false;
+    const status = String(ticket.status || '').toLowerCase();
+    if (['resolved', 'closed', 'discarded', 'cancelled', 'canceled'].includes(status)) return false;
+    const hasAssignee = Boolean(ticket.assigned_to)
+      || (Array.isArray(ticket.assigned) && ticket.assigned.length > 0)
+      || (Array.isArray(ticket.assignees) && ticket.assignees.length > 0);
+    return !hasAssignee;
+  };
+
+  const openAssignForOwnTicket = (ticket) => {
+    setSelectedTicket(null);
+    // fromMyTickets: closing this window again just closes it (no "Ticket Submitted" confirmation).
+    setCsAssignTicket({ ...ticket, assigned: [], fromMyTickets: true });
+  };
+
   const handleReopenTicket = async (ticketId, reason) => {
     // A failure is thrown back to the reopen dialog, which shows it on the reason field.
     const source = selectedTicket;
@@ -791,6 +810,17 @@ export default function EmployeeMyTickets({ roleContext }) {
           onDiscard={(ticket) => setConfirmDiscard(ticket)}
           onReopen={(ticketId, reason) => handleReopenTicket(ticketId, reason)}
           onResolve={(ticketId) => handleResolveTicket(ticketId)}
+          extraActions={canAssignOwnTicket(selectedTicket) ? (
+            <button
+              type="button"
+              onClick={() => openAssignForOwnTicket(selectedTicket)}
+              data-testid="my-ticket-assign"
+              className="h-9 px-4 rounded-lg bg-[#252578] hover:bg-[#1a1a5c] text-white text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Assign Employee</span>
+            </button>
+          ) : null}
         />
       )}
 
@@ -817,7 +847,7 @@ export default function EmployeeMyTickets({ roleContext }) {
             const t = csAssignTicket;
             setCsAssignTicket(null);
             // The modal also closes itself after a successful save; keep the assigned confirmation if it is already set.
-            if (!t?.reopened) setConfirmCreated((prev) => prev ?? t);
+            if (!t?.reopened && !t?.fromMyTickets) setConfirmCreated((prev) => prev ?? t);
           }}
           onSave={handleCsAssignSave}
         />

@@ -2,7 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { DepartmentQueuePanel, DepartmentQueueSwitch } from './DepartmentQueueTab';
+import { DepartmentQueuePanel, DepartmentQueueSwitch, belongsInTeamLeadQueue } from './DepartmentQueueTab';
 import { getDepartmentQueue, getEligibleEmployees } from '@/services/ticketService';
 
 vi.mock('@/context/AuthContext', () => ({
@@ -126,5 +126,121 @@ describe('DepartmentQueueSwitch', () => {
     ]);
     expect(screen.getByTestId('queue-view-department')).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByTestId('department-queue')).toBeInTheDocument();
+  });
+});
+
+// Rows from GET /manager/tickets that wait on the team lead without department routing.
+const escalatedTicket = {
+  ticket_ID: 77,
+  id: 'TKT-0077',
+  title: 'Analyzer keeps failing QC',
+  category: 'Biomedical Equipment',
+  priority: 'Critical',
+  status: 'Escalated',
+  is_escalated: true,
+  escalated_to_me: true,
+  escalation_reason: 'Repeated failure',
+  routed_to_department: false,
+};
+const assignedTicket = {
+  ticket_ID: 78,
+  id: 'TKT-0078',
+  title: 'Printer jam on 3F',
+  category: 'IT',
+  priority: 'Low',
+  status: 'Pending Assignment',
+  can_accept: true,
+  assigned_to_me: true,
+  routed_to_department: false,
+};
+
+describe('belongsInTeamLeadQueue', () => {
+  it('keeps tickets escalated to the team lead and tickets waiting on their acceptance', () => {
+    expect(belongsInTeamLeadQueue(escalatedTicket)).toBe(true);
+    expect(belongsInTeamLeadQueue(assignedTicket)).toBe(true);
+  });
+
+  it('leaves out routed tickets, escalations to someone else, and tickets already accepted', () => {
+    expect(belongsInTeamLeadQueue({ ...assignedTicket, routed_to_department: true })).toBe(false);
+    expect(belongsInTeamLeadQueue({ ...escalatedTicket, escalated_to_me: false })).toBe(false);
+    expect(belongsInTeamLeadQueue({ ...assignedTicket, can_accept: false })).toBe(false);
+    expect(belongsInTeamLeadQueue(null)).toBe(false);
+  });
+});
+
+describe('Department Queue with escalated and assigned tickets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('lists them in the same table as routed tickets, with the host page actions', () => {
+    const onOpen = vi.fn();
+    render(
+      <MemoryRouter>
+        <DepartmentQueuePanel
+          queue={sampleQueue}
+          extraTickets={[escalatedTicket, assignedTicket]}
+          renderExtraActions={(t) => <button type="button">host-action-{t.ticket_ID}</button>}
+          onOpenExtra={onOpen}
+        />
+      </MemoryRouter>
+    );
+
+    // The routed ticket keeps its own Accept / Assign Members / Return actions.
+    expect(screen.getByTestId('department-queue-row-42')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Assign Members/i })).toHaveLength(1);
+
+    expect(screen.getByTestId('department-queue-row-77')).toHaveTextContent('Analyzer keeps failing QC');
+    expect(screen.getByTestId('department-queue-kind-77')).toHaveTextContent('Escalated');
+    expect(screen.getByText('Reason: Repeated failure')).toBeInTheDocument();
+    expect(screen.getByTestId('department-queue-kind-78')).toHaveTextContent(/Assigned to You/i);
+    expect(screen.getByText('host-action-77')).toBeInTheDocument();
+    expect(screen.getByText('host-action-78')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('department-queue-row-77'));
+    expect(onOpen).toHaveBeenCalledWith(escalatedTicket);
+  });
+
+  it('shows the empty state only when there are no routed, escalated or assigned tickets', () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <DepartmentQueuePanel queue={{ ...sampleQueue, tickets: [] }} extraTickets={[escalatedTicket]} />
+      </MemoryRouter>
+    );
+    expect(screen.queryByText('Your Department queue is empty')).not.toBeInTheDocument();
+    expect(screen.getByTestId('department-queue-row-77')).toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <DepartmentQueuePanel queue={{ ...sampleQueue, tickets: [] }} extraTickets={[]} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText('Your Department queue is empty')).toBeInTheDocument();
+  });
+
+  it('counts them in the tab and never lists a routed ticket twice', async () => {
+    getDepartmentQueue.mockResolvedValue({
+      department: { id: 1, name: 'Service' },
+      tickets: sampleQueue.tickets,
+    });
+    // Ticket 42 is already in the routed queue, so passing it again must not duplicate it.
+    const duplicateOfRouted = { ...assignedTicket, ticket_ID: 42, id: 'TKT-0042' };
+
+    render(
+      <MemoryRouter>
+        <DepartmentQueueSwitch
+          view="department"
+          actionTickets={[escalatedTicket, duplicateOfRouted]}
+          renderActionTicketActions={() => null}
+          extraTabs={[{ key: 'mine', label: 'My Tickets (0)', content: <div>Mine</div> }]}
+        >
+          <div>All Tickets Content</div>
+        </DepartmentQueueSwitch>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Department Queue (2)')).toBeInTheDocument();
+    expect(screen.getAllByTestId('department-queue-row-42')).toHaveLength(1);
+    expect(screen.getByTestId('department-queue-row-77')).toBeInTheDocument();
   });
 });

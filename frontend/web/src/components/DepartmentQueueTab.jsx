@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { FormModal } from '@/components/ui/form-modal';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
+import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
 import { useAuth } from '@/context/AuthContext';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import {
@@ -72,8 +73,39 @@ export function useDepartmentQueue() {
  * Wraps a manager ticket page. Department managers get an "All Tickets | Department Queue" switch;
  * everyone else sees the page exactly as before.
  */
-export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extraTabs = [], view: controlledView, defaultView = 'all', onViewChange, onClaimed }) {
+/**
+ * True for a GET /manager/tickets row that waits on this team lead without having been routed
+ * to the department: escalated to them, or assigned to them and not yet accepted. Routed tickets
+ * are excluded because the queue already lists them with Accept, Assign Members and Return.
+ */
+export function belongsInTeamLeadQueue(ticket) {
+  if (!ticket || ticket.routed_to_department) return false;
+  const escalatedToMe = Boolean(ticket.is_escalated) && Boolean(ticket.escalated_to_me);
+  return escalatedToMe || Boolean(ticket.can_accept);
+}
+
+/**
+ * actionTickets: tickets the host page wants in the queue besides the routed ones (for example
+ * escalated to, or assigned to, the team lead). They are rendered with the host's own actions via
+ * renderActionTicketActions(ticket), and onOpenActionTicket(ticket) opens the host's detail view.
+ */
+export function DepartmentQueueSwitch({
+  children,
+  allLabel = 'All Tickets',
+  extraTabs = [],
+  view: controlledView,
+  defaultView = 'all',
+  onViewChange,
+  onClaimed,
+  actionTickets = [],
+  renderActionTicketActions,
+  onOpenActionTicket,
+}) {
   const queue = useDepartmentQueue();
+  const extraQueueTickets = useMemo(() => {
+    const routedIds = new Set(queue.tickets.map((t) => Number(t.ticket_id)));
+    return actionTickets.filter((t) => !routedIds.has(Number(t.ticket_ID)));
+  }, [actionTickets, queue.tickets]);
   const [localView, setLocalView] = useState(defaultView);
   const view = controlledView ?? localView;
   const setView = (next) => {
@@ -88,7 +120,7 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extr
 
   const showDepartmentTab = queue.available || (queue.loading && view === 'department');
   const departmentTab = showDepartmentTab
-    ? [{ key: 'department', label: queue.loading ? 'Department Queue' : `Department Queue (${queue.tickets.length})` }]
+    ? [{ key: 'department', label: queue.loading ? 'Department Queue' : `Department Queue (${queue.tickets.length + extraQueueTickets.length})` }]
     : [];
 
   const tabs = [
@@ -124,7 +156,15 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extr
         })}
       </div>
 
-      {activeView === 'department' ? <DepartmentQueuePanel queue={queue} onClaimed={onClaimed} /> : extra ? extra.content : children}
+      {activeView === 'department' ? (
+        <DepartmentQueuePanel
+          queue={queue}
+          onClaimed={onClaimed}
+          extraTickets={extraQueueTickets}
+          renderExtraActions={renderActionTicketActions}
+          onOpenExtra={onOpenActionTicket}
+        />
+      ) : extra ? extra.content : children}
     </div>
   );
 }
@@ -137,7 +177,7 @@ export function DepartmentQueueSwitch({ children, allLabel = 'All Tickets', extr
  * onClaimed(ticket, message), when given, takes over after a successful Accept (the host page
  * typically switches to its "My Tickets" view and shows the message there).
  */
-export function DepartmentQueuePanel({ queue, onClaimed }) {
+export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], renderExtraActions, onOpenExtra }) {
   const [claimTicket, setClaimTicket] = useState(null);
   const [delegateTicket, setDelegateTicket] = useState(null);
   const [returnTicket, setReturnTicket] = useState(null);
@@ -182,7 +222,7 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
         <div>
           <h2 className="text-sm font-bold text-slate-dark">Department Queue</h2>
           <p className="text-xs text-slate-muted">
-            Tickets CS routed to {departmentName}. Accept one, assign it to your team, or return it to CS.
+            Tickets CS routed to {departmentName}, and tickets escalated or assigned to you. Accept one, assign it to your team, or return it to CS.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => queue.reload()} disabled={queue.loading} className="text-xs gap-2 cursor-pointer">
@@ -227,7 +267,7 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
           <TableBody>
             {queue.loading ? (
               <DataTableSkeleton columns={6} rows={4} />
-            ) : queue.tickets.length === 0 ? (
+            ) : queue.tickets.length === 0 && extraTickets.length === 0 ? (
               <DataTableEmptyState
                 colSpan={6}
                 title="Your Department queue is empty"
@@ -279,7 +319,45 @@ export function DepartmentQueuePanel({ queue, onClaimed }) {
                     </div>
                   </TableCell>
                 </TableRow>
-              ))
+              )).concat(extraTickets.map((t) => {
+                const escalated = Boolean(t.is_escalated);
+                return (
+                  <TableRow
+                    key={`extra-${t.ticket_ID}`}
+                    data-testid={`department-queue-row-${t.ticket_ID}`}
+                    onClick={() => onOpenExtra?.(t)}
+                    className="cursor-pointer hover:bg-slate-50/80 transition-colors duration-150"
+                  >
+                    <TableCell className="font-mono text-xs font-bold text-primary">
+                      {t.id || `TKT-${String(t.ticket_ID).padStart(4, '0')}`}
+                    </TableCell>
+                    <TableCell>
+                      <p className="font-semibold text-xs text-slate-dark line-clamp-1">{t.title}</p>
+                      <p className="text-[11px] text-slate-muted flex items-center gap-2">
+                        {t.category || 'Uncategorized'}
+                        <Badge variant={escalated ? 'destructive' : 'outline'} size="sm" data-testid={`department-queue-kind-${t.ticket_ID}`}>
+                          {escalated ? 'Escalated' : 'Assigned to You'}
+                        </Badge>
+                      </p>
+                      {escalated && t.escalation_reason && (
+                        <p className="text-[11px] text-slate-muted italic line-clamp-2">Reason: {t.escalation_reason}</p>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" /> : <span className="text-xs text-slate-muted">None</span>}
+                    </TableCell>
+                    <TableCell>
+                      <SlaStatusBadge ticket={t} dueDate={t.dueDate} />
+                    </TableCell>
+                    <TableCell>
+                      <p className="text-xs font-medium text-slate-dark">{escalated ? 'Escalated to you' : 'Assigned to you'}</p>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {renderExtraActions ? renderExtraActions(t) : null}
+                    </TableCell>
+                  </TableRow>
+                );
+              }))
             )}
           </TableBody>
         </Table>
