@@ -1848,10 +1848,12 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   // Proof documents Handling (External tickets)
   const isExternal = !ticket.is_internal && ticket.ticket_type !== 'Internal' && ticket.type !== 'Internal';
   const isOwnRequest = isOwnInternalRequest(ticket, user);
-  const hasProof = proofFiles.length > 0;
+  const currentProofFiles = useMemo(() => proofFiles.filter((f) => !f?.is_previous), [proofFiles]);
+  const previousProofFiles = useMemo(() => proofFiles.filter((f) => Boolean(f?.is_previous)), [proofFiles]);
+  const hasProof = currentProofFiles.length > 0;
   const proofKeyOf = (file, idx) => String(file?.id || getFileName(file) || `proof-${idx}`);
-  const viewedProofCount = proofFiles.filter((f, i) => viewedProofKeys.has(proofKeyOf(f, i))).length;
-  const allProofViewed = hasProof && viewedProofCount === proofFiles.length;
+  const viewedProofCount = currentProofFiles.filter((f, i) => viewedProofKeys.has(proofKeyOf(f, i))).length;
+  const allProofViewed = hasProof && viewedProofCount === currentProofFiles.length;
 
   // Close and Cancel follow the superadmin Transition Matrix (the backend sends allowed_transitions
   // for the ticket's current state). A Pending Evaluation ticket still needs every proof viewed.
@@ -1970,8 +1972,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
 
   // "View and Resolve": open the next proof document not yet viewed.
   const openNextUnviewedProof = () => {
-    const nextIdx = proofFiles.findIndex((f, i) => !viewedProofKeys.has(proofKeyOf(f, i)));
-    if (nextIdx !== -1) openProofPreview(proofFiles[nextIdx]);
+    const nextIdx = currentProofFiles.findIndex((f, i) => !viewedProofKeys.has(proofKeyOf(f, i)));
+    if (nextIdx !== -1) openProofPreview(currentProofFiles[nextIdx]);
   };
 
   // Timeline events count
@@ -2469,14 +2471,41 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                     ))}
                   </div>
                 ) : proofFiles.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {proofFiles.map((file, idx) => (
-                      <AttachmentCard
-                        key={file.id || idx}
-                        file={file}
-                        onPreview={() => openProofPreview(file)}
-                      />
-                    ))}
+                  <div className="space-y-3">
+                    {currentProofFiles.length > 0 && (
+                      <div className="space-y-1.5">
+                        {previousProofFiles.length > 0 && (
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-blue-900">
+                            New / Current Proof
+                          </p>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {currentProofFiles.map((file, idx) => (
+                            <AttachmentCard
+                              key={file.id || `current-${idx}`}
+                              file={file}
+                              onPreview={() => openProofPreview(file)}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {previousProofFiles.length > 0 && (
+                      <div className="space-y-1.5 pt-2 border-t border-blue-200/80">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                          Previous / Rejected Proof(s)
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 opacity-90">
+                          {previousProofFiles.map((file, idx) => (
+                            <AttachmentCard
+                              key={file.id || `prev-${idx}`}
+                              file={file}
+                              onPreview={() => openProofPreview(file)}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="text-gray-400 italic">No proof files uploaded.</p>
@@ -2539,7 +2568,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                       <span className={`self-center text-[11px] font-semibold ${allProofViewed ? 'text-emerald-700' : 'text-blue-900/70'}`}>
                         {allProofViewed
                           ? 'All proof documents viewed'
-                          : `${viewedProofCount} of ${proofFiles.length} proof document${proofFiles.length > 1 ? 's' : ''} viewed`}
+                          : `${viewedProofCount} of ${currentProofFiles.length} proof document${currentProofFiles.length > 1 ? 's' : ''} viewed`}
                       </span>
                     )}
                   </div>

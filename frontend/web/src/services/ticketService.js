@@ -1570,6 +1570,11 @@ export const getCustomerTicketContext = async (ticketId) => {
   return response.data;
 };
 
+export const getMachineTicketHistory = async (ticketId) => {
+  const response = await ticketClient.get(`/tickets/${ticketId}/machine-history`);
+  return response.data?.tickets ?? [];
+};
+
 export const updateEmployeeTicket = async (ticketId, formData) => {
   const isProof = formData instanceof FormData
     ? formData.get('is_proof') === 'true'

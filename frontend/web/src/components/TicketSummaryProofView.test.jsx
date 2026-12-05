@@ -130,4 +130,38 @@ describe('TicketSummary proof file click unlocks resolve immediately', () => {
 
     expect(screen.getByRole('button', { name: 'Resolve ticket' })).toBeEnabled();
   });
+
+  it('displays both New / Current Proof and Previous / Rejected Proof(s) and only requires viewing current proofs', async () => {
+    const ticketWithOldAndNewProofs = {
+      ...pendingEvalTicket,
+      proofAttachments: [
+        { id: 901, name: 'old-rejected.pdf', url: '/storage/old.pdf', file_type: 'application/pdf', is_previous: true },
+        { id: 902, name: 'new-fixed.pdf', url: '/storage/new.pdf', file_type: 'application/pdf', is_previous: false },
+      ],
+    };
+
+    render(
+      <TicketSummary
+        ticket={ticketWithOldAndNewProofs}
+        employees={[{ id: 12, name: 'Tech One', department: 'Service' }]}
+        onClose={vi.fn()}
+        onStatusUpdate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('New / Current Proof')).toBeInTheDocument();
+    expect(screen.getByText('Previous / Rejected Proof(s)')).toBeInTheDocument();
+    expect(screen.getByText('old-rejected.pdf')).toBeInTheDocument();
+    expect(screen.getByText('new-fixed.pdf')).toBeInTheDocument();
+    expect(screen.getByText('0 of 1 proof document viewed')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('new-fixed.pdf'));
+
+    await waitFor(() => {
+      expect(ticketService.recordProofView).toHaveBeenCalledWith(412, 902);
+    });
+
+    expect(screen.getByText('All proof documents viewed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resolve Ticket' })).toBeEnabled();
+  });
 });

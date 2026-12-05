@@ -7,6 +7,7 @@ import { AI_API_URL } from '@/config/api.config';
 import { getTicketFormOptions, createTicket, getCustomerTickets, saveTicketDraft } from '@/services/ticketService';
 import TitleCasingModal from '@/components/TitleCasingModal';
 import DuplicateTicketModal from '@/components/DuplicateTicketModal';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { formatProperTitleCase, needsProperCasing } from '@/utils/titleCaseUtils';
 import SkeletonLoader from '@/components/SkeletonLoader.jsx';
 
@@ -1303,6 +1304,8 @@ function AISupportPage() {
     }
   }, [handleSend]);
 
+  const [conversationToDelete, setConversationToDelete] = useState(null);
+
   const handleDeleteConversation = useCallback((e, convId) => {
     if (e && e.stopPropagation) e.stopPropagation();
     delete conversationStateRef.current[convId];
@@ -1941,7 +1944,11 @@ function AISupportPage() {
                   </div>
                 </div>
                 <button
-                  onClick={(e) => handleDeleteConversation(e, conv.id)}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConversationToDelete(conv);
+                  }}
                   className="p-1 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-slate-200 text-slate-muted hover:text-red-500 transition-all shrink-0 cursor-pointer"
                   title="Delete conversation"
                 >
@@ -2292,6 +2299,25 @@ function AISupportPage() {
           setDuplicateModal(prev => ({ ...prev, isOpen: false }));
           const targetId = duplicateModal.existingTicket?.ticket_ID || duplicateModal.ticketNo;
           navigate('/messages', { state: { selectedTicketId: targetId } });
+        }}
+      />
+
+      <ConfirmationModal
+        isOpen={!!conversationToDelete}
+        onClose={() => setConversationToDelete(null)}
+        title="Delete this conversation?"
+        description={
+          conversationToDelete?.title
+            ? `"${conversationToDelete.title}" will be permanently deleted. This cannot be undone.`
+            : 'This conversation will be permanently deleted. This cannot be undone.'
+        }
+        confirmLabel="Delete Conversation"
+        variant="destructive"
+        onConfirm={() => {
+          if (conversationToDelete?.id) {
+            handleDeleteConversation(null, conversationToDelete.id);
+          }
+          setConversationToDelete(null);
         }}
       />
     </div>
