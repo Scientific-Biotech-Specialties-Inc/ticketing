@@ -31,6 +31,7 @@ import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import SlaStatusBadge from '@/components/sla/SlaStatusBadge';
+import { formatTicketResponseSla } from '@/components/ticket-modal/ticketModalUtils';
 import { DashboardHeader } from '@/components/ui/page-header';
 import { MetricCard } from '@/components/ui/metric-card';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
@@ -505,6 +506,11 @@ export default function CSDashboard() {
                       </TableCell>
                       <TableCell>
                         <SlaStatusBadge ticket={t} />
+                        {formatTicketResponseSla(t) && (
+                          <div className="text-[11px] text-muted-foreground mt-1 whitespace-nowrap" data-testid="dashboard-response-sla">
+                            Response: {formatTicketResponseSla(t)}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="text-right">
                         <Button
@@ -651,6 +657,11 @@ export default function CSDashboard() {
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                           {t.updated}
+                          {formatTicketResponseSla(t) && (
+                            <div className="text-[11px] mt-1" data-testid="dashboard-response-sla">
+                              Response: {formatTicketResponseSla(t)}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button
