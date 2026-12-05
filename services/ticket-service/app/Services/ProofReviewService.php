@@ -28,8 +28,13 @@ class ProofReviewService
     public const STATUS_CLOSED = 4;
 
     /**
-     * Proof files of the ticket's active assignments, as [id => name].
+     * Proof files of the ticket, as [id => name], excluding files older than the latest rejection.
      * Returns null when attachment-service cannot be reached.
+     *
+     * Reads every assignment of the ticket, including ones a reopen ended, so this is the same
+     * set of files the ticket details show CS. A proof uploaded after a reopen can be bound to the
+     * employee's ended assignment row; reading only open assignments hid it here while CS still
+     * saw it, so the file could never be recorded as viewed and the ticket could never be approved.
      *
      * @return array<int,string>|null
      */
@@ -37,7 +42,7 @@ class ProofReviewService
     {
         $assignmentIds = DB::table('ticket_assignments')
             ->where('ticket_ID', $ticketId)
-            ->whereNull('completed_at')
+            ->orderBy('assignment_ID')
             ->pluck('assignment_ID')
             ->all();
 
