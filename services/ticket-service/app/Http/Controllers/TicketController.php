@@ -540,21 +540,6 @@ class TicketController extends Controller
         return app(SuperAdminConfigController::class)->getSuperAdminConfig($request);
     }
 
-    public function createSuperAdminEquipment(Request $request)
-    {
-        return app(SuperAdminConfigController::class)->createSuperAdminEquipment($request);
-    }
-
-    public function updateSuperAdminEquipment(Request $request, int $id)
-    {
-        return app(SuperAdminConfigController::class)->updateSuperAdminEquipment($request, $id);
-    }
-
-    public function deleteSuperAdminEquipment(Request $request, int $id)
-    {
-        return app(SuperAdminConfigController::class)->deleteSuperAdminEquipment($request, $id);
-    }
-
     public function createSuperAdminPriority(Request $request)
     {
         return app(SuperAdminConfigController::class)->createSuperAdminPriority($request);

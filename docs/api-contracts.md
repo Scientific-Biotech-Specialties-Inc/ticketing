@@ -138,8 +138,7 @@ Base Gateway URL: `/api/ticketing/ticket`
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/superadmin/config` | Master lists of equipment, priorities, and statuses |
-| `POST/PUT/DELETE` | `/superadmin/equipment/{id?}` | CRUD operations for machine types |
+| `GET` | `/superadmin/config` | Master lists of ticket categories and priorities |
 | `POST/PUT/DELETE` | `/superadmin/priority/{id?}` | CRUD operations for priority classifications |
 | `GET/POST/PUT` | `/superadmin/sla-rules/{id?}` | Configure department and category SLA deadlines |
 | `GET/POST/PUT` | `/superadmin/workflow-statuses`| Configure custom ticket lifecycle states |

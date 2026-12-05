@@ -64,7 +64,6 @@ const categoriesFor = (branchId) => ({
 
 vi.mock('@/services/ticketService', () => ({
   getSuperAdminConfig: vi.fn(() => Promise.resolve({
-    equipment: [],
     priorities: [],
     ticket_categories: [
       { id: 10, name: 'Service', is_active: 1, is_system_default: 1, branch_ids: [], ticket_count: 4 },

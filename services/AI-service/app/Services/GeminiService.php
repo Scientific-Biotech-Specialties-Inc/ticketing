@@ -24,7 +24,7 @@ class GeminiService
         $this->timeout = max(1, min((int) config('services.gemini.timeout', 15), 15));
         // Connecting must leave time for the answer itself, so it never reaches the request timeout.
         $this->connectTimeout = max(1, min((int) config('services.gemini.connect_timeout', 12), $this->timeout));
-        $this->baseUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
+        $this->baseUrl = (string) config('services.gemini.base_url', 'https://generativelanguage.googleapis.com/v1beta/models');
         $this->ragService = $ragService ?? app(RagService::class);
     }
 
@@ -250,10 +250,7 @@ class GeminiService
                 ]),
             ];
 
-            $response = Http::withHeaders([
-                'Content-Type' => 'application/json',
-                'x-goog-api-key' => $this->apiKey,
-            ])->connectTimeout($this->connectTimeout)->timeout($this->timeout)->post($url, $payload);
+            $response = Http::withHeaders($this->requestHeaders())->connectTimeout($this->connectTimeout)->timeout($this->timeout)->post($url, $payload);
 
             if (!$response->successful()) {
                 Log::error('Gemini API request failed', [
@@ -602,7 +599,7 @@ class GeminiService
                     ]),
                 ];
 
-                $response = Http::withHeaders(['Content-Type' => 'application/json', 'x-goog-api-key' => $this->apiKey])
+                $response = Http::withHeaders($this->requestHeaders())
                     ->timeout(6)
                     ->post($url, $payload);
 
@@ -698,7 +695,7 @@ class GeminiService
             // waiting 6s for that left the customer with no suggestion at all. Cut a hang off at 3s and
             // retry once straight away, which almost always answers. Only connection failures retry;
             // an HTTP error answer is final.
-            $response = Http::withHeaders(['Content-Type' => 'application/json', 'x-goog-api-key' => $this->apiKey])
+            $response = Http::withHeaders($this->requestHeaders())
                 ->connectTimeout(2)
                 ->timeout(3)
                 ->retry(2, 0, fn ($e) => $e instanceof ConnectionException, false)
@@ -795,5 +792,23 @@ class GeminiService
                 : 'Your problem description indicates physical machinery or hardware maintenance. Equipment selection is required.',
             'source' => 'heuristic'
         ];
+    }
+
+    /**
+     * Headers for every Gemini request. The relay token is sent only when a relay is configured.
+     */
+    protected function requestHeaders(): array
+    {
+        $headers = [
+            'Content-Type' => 'application/json',
+            'x-goog-api-key' => $this->apiKey,
+        ];
+
+        $relayToken = (string) config('services.gemini.relay_token', '');
+        if ($relayToken !== '') {
+            $headers['X-Relay-Token'] = $relayToken;
+        }
+
+        return $headers;
     }
 }

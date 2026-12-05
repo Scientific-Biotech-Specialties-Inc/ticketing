@@ -1677,21 +1677,6 @@ export const resetTicketNumberFormatConfig = async () => {
   return response.data?.value || response.data;
 };
 
-export const createSuperAdminEquipment = async (payload) => {
-  const response = await ticketClient.post('/superadmin/equipment', payload);
-  return response.data;
-};
-
-export const updateSuperAdminEquipment = async (id, payload) => {
-  const response = await ticketClient.put(`/superadmin/equipment/${id}`, payload);
-  return response.data;
-};
-
-export const deleteSuperAdminEquipment = async (id) => {
-  const response = await ticketClient.delete(`/superadmin/equipment/${id}`);
-  return response.data;
-};
-
 export const createSuperAdminTicketCategory = async (payload) => {
   const response = await ticketClient.post('/superadmin/ticket-categories', payload);
   return response.data;
