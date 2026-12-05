@@ -376,4 +376,75 @@ class Spec0038TicketFixesTest extends TestCase
 
         $this->assertSame([802 => 'new-proof.pdf'], $files);
     }
+
+    /**
+     * Regression: reopen, proof rejected, proof re-uploaded. The re-uploaded file was bound to the
+     * employee's assignment row that the reopen ended, so CS saw it but could not record a view of
+     * it, and the ticket could never be approved.
+     */
+    public function test_reuploaded_proof_on_an_ended_assignment_can_be_viewed_and_approved(): void
+    {
+        $client = $this->client('ReopenProof');
+        $cs = $this->employee('customer service', 'Customer Service');
+        $tech = $this->employee('service engineer');
+        $ticketId = $this->ticket($client, 6, ['in_progress_owner' => 'employee', 'assigned_to' => $tech->emp_id]);
+
+        // The reopen ended the first assignment; the ticket was then assigned again on a new row.
+        $endedAssignment = $this->assign($ticketId, $tech, 'reopened_unassigned');
+        DB::table('ticket_assignments')->where('assignment_ID', $endedAssignment)->update(['completed_at' => now()->subHour()]);
+        $activeAssignment = $this->assign($ticketId, $tech, 'accepted');
+
+        // CS rejected the proof 10 minutes ago, then the employee re-uploaded.
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => $ticketId,
+            'action_type' => 'status_change',
+            'action_by_ID' => $cs->emp_id,
+            'actor_type' => 'employee',
+            'details' => json_encode([
+                'status' => 'In Progress',
+                'changes' => [['field' => 'proof_rejected', 'old' => false, 'new' => true]],
+            ]),
+            'created_at' => now()->subMinutes(10),
+        ]);
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => $ticketId,
+            'action_type' => 'proof_uploaded',
+            'action_by_ID' => $tech->emp_id,
+            'actor_type' => 'employee',
+            'details' => json_encode(['status' => 'Pending Evaluation']),
+            'created_at' => now()->subMinutes(2),
+        ]);
+
+        // The rejected and the re-uploaded proof both sit on the ended assignment; the new row has none.
+        $rejectedAt = now()->subMinutes(20)->toIso8601String();
+        $reuploadedAt = now()->subMinutes(3)->toIso8601String();
+        Http::fake(function ($request) use ($endedAssignment, $activeAssignment, $rejectedAt, $reuploadedAt) {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+            $assignmentId = (int) ($query['assignment_id'] ?? $request['assignment_id'] ?? 0);
+            if ($assignmentId === $endedAssignment) {
+                return Http::response(['attachments' => [
+                    ['id' => 701, 'name' => 'rejected-proof.pdf', 'uploaded_at' => $rejectedAt],
+                    ['id' => 702, 'name' => 'reuploaded-proof.pdf', 'uploaded_at' => $reuploadedAt],
+                ]], 200);
+            }
+            if ($assignmentId === $activeAssignment) {
+                return Http::response(['attachments' => []], 200);
+            }
+            return Http::response([], 200);
+        });
+
+        $gate = app(ProofReviewService::class);
+        $this->assertSame([702 => 'reuploaded-proof.pdf'], $gate->proofFiles($ticketId),
+            'Only the re-uploaded file counts; the rejected one stays previous.');
+
+        $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        $this->assertSame(['reuploaded-proof.pdf'], $gate->approvalGateError($ticket, 4, $cs)['data']['unviewed_files'] ?? null);
+
+        // CS opens the re-uploaded file: the view is accepted and approval is no longer blocked.
+        $this->actingAs($cs)->postJson("/api/tickets/{$ticketId}/proof-views", ['attachment_id' => 702])
+            ->assertStatus(200)->assertJsonPath('all_viewed', true);
+        $this->actingAs($cs)->postJson("/api/tickets/{$ticketId}/proof-views", ['attachment_id' => 701])
+            ->assertStatus(422);
+        $this->assertNull($gate->approvalGateError($ticket, 4, $cs));
+    }
 }
