@@ -862,10 +862,17 @@ export default function EmployeeMyTickets({ roleContext }) {
               </svg>
             </div>
             <h2 className="mt-4 text-lg font-bold text-dark-slate">
-              {confirmCreated.reopened ? 'Ticket Reopened & Reassigned' : confirmCreated.assignedSuccess ? 'Ticket Created & Assigned' : 'Ticket Submitted'}
+              {confirmCreated.reopened
+                ? 'Ticket Reopened & Reassigned'
+                : confirmCreated.assignedSuccess
+                  ? (confirmCreated.fromMyTickets ? 'Ticket Assigned' : 'Ticket Created & Assigned')
+                  : 'Ticket Submitted'}
             </h2>
             <p className="mt-1.5 text-xs text-muted-slate">
-              {confirmCreated.id || (confirmCreated.ticket_ID ? `TKT-${String(confirmCreated.ticket_ID).padStart(4, '0')}` : 'Ticket')} has been {confirmCreated.reopened ? 'reopened' : 'created'} {confirmCreated.assignedSuccess ? 'and assigned to the technician' : 'successfully'}.
+              {confirmCreated.id || (confirmCreated.ticket_ID ? `TKT-${String(confirmCreated.ticket_ID).padStart(4, '0')}` : 'Ticket')}{' '}
+              {confirmCreated.fromMyTickets && confirmCreated.assignedSuccess
+                ? 'has been assigned to the technician.'
+                : `has been ${confirmCreated.reopened ? 'reopened' : 'created'} ${confirmCreated.assignedSuccess ? 'and assigned to the technician' : 'successfully'}.`}
             </p>
             <Button
               className="mt-6 w-full"

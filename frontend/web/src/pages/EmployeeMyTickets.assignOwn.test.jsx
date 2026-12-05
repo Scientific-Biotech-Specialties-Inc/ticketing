@@ -17,10 +17,20 @@ vi.mock('@/components/DepartmentQueueTab', () => ({
   useDepartmentQueue: () => ({ available: false, tickets: [] }),
 }));
 vi.mock('@/components/CSModals', () => ({
-  AssignModal: ({ ticket, onClose }) => (
+  AssignModal: ({ ticket, onClose, onSave }) => (
     <div data-testid="assign-modal">
       <span>{`assign:${ticket.ticket_ID}`}</span>
       <button type="button" onClick={onClose}>close-assign</button>
+      <button
+        type="button"
+        onClick={async () => {
+          // Like the real window: save the ticket with the picked employee, then close.
+          const ok = await onSave({ ...ticket, assigned: [7], priority: 'High' });
+          if (ok) onClose();
+        }}
+      >
+        save-assign
+      </button>
     </div>
   ),
 }));
@@ -69,6 +79,20 @@ describe('CS lead assigning their own ticket from My Tickets', () => {
     fireEvent.click(screen.getByText('close-assign'));
     expect(screen.queryByTestId('assign-modal')).not.toBeInTheDocument();
     expect(screen.queryByText('Ticket Submitted')).not.toBeInTheDocument();
+  });
+
+  it('confirms with "Ticket Assigned", not "Ticket Created & Assigned", after assigning from My Tickets', async () => {
+    const assign = vi.spyOn(ticketService, 'assignTicketToEmployees').mockResolvedValue({});
+    renderAs('cs_manager');
+    fireEvent.click(await screen.findByText('Branch router keeps rebooting'));
+    fireEvent.click(await screen.findByTestId('my-ticket-assign'));
+
+    fireEvent.click(await screen.findByText('save-assign'));
+
+    expect(await screen.findByText('Ticket Assigned')).toBeInTheDocument();
+    expect(screen.getByText(/TKT-0060 has been assigned to the technician\./)).toBeInTheDocument();
+    expect(screen.queryByText('Ticket Created & Assigned')).not.toBeInTheDocument();
+    expect(assign).toHaveBeenCalledWith(expect.objectContaining({ ticketId: 60, employeeIds: [7] }));
   });
 
   it('does not offer it once someone is assigned', async () => {
