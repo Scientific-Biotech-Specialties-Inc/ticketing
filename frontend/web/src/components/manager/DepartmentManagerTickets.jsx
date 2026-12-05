@@ -21,7 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import SlaStatusBadge, { getTicketSlaDueDate } from '@/components/sla/SlaStatusBadge';
 import { AssignModal } from '@/components/CSModals';
-import { DepartmentQueueSwitch } from '@/components/DepartmentQueueTab';
+import { DepartmentQueueSwitch, belongsInTeamLeadQueue } from '@/components/DepartmentQueueTab';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
 import EscalationRowActions from '@/components/manager/EscalationRowActions';
 import ManagerTicketActions from '@/components/manager/ManagerTicketActions';
@@ -243,6 +243,56 @@ export default function DepartmentManagerTickets({
     [evaluatedTickets]
   );
 
+  // Tickets waiting on this team lead that did not come through department routing: escalated to
+  // them, or assigned to them and not yet accepted. They join the Department Queue next to the
+  // routed tickets, with the same actions they have in All Tickets.
+  const queueActionTickets = useMemo(
+    () => evaluatedTickets.filter(belongsInTeamLeadQueue),
+    [evaluatedTickets]
+  );
+
+  // Row actions shared by All Tickets and the Department Queue.
+  const renderRowActions = (t) => (
+    <div className="flex items-center justify-end gap-1.5">
+      {t.canAccept && (
+        <Button
+          size="sm"
+          title="Take this ticket and work it yourself"
+          onClick={(e) => {
+            e.stopPropagation();
+            setNotice(null);
+            setAcceptTarget(t);
+          }}
+          className="text-xs h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium gap-1 cursor-pointer"
+        >
+          <CheckCircle2 className="w-3 h-3" />
+          <span>Accept</span>
+        </Button>
+      )}
+      <Button
+        size="sm"
+        disabled={!t.canReassign}
+        title={t.canReassign
+          ? (t.isEscalated ? 'Escalated: reassign this ticket' : 'SLA breached: reassign this ticket')
+          : 'Managers can reassign only escalated or SLA-breached tickets'}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!t.canReassign) return;
+          openAssignModal(t);
+        }}
+        className="text-xs h-7 px-2.5 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+      >
+        {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
+        <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
+      </Button>
+      <EscalationRowActions
+        ticket={t}
+        onChanged={() => loadTickets({ silent: true })}
+        acknowledgeOnly={hideRowEscalate}
+      />
+    </div>
+  );
+
   const handleAccept = async () => {
     if (!acceptTarget) return;
     const ticketId = Number(acceptTarget.ticket_ID);
@@ -329,6 +379,9 @@ export default function DepartmentManagerTickets({
         allLabel="All Tickets"
         view={view}
         onViewChange={setView}
+        actionTickets={queueActionTickets}
+        renderActionTicketActions={renderRowActions}
+        onOpenActionTicket={(t) => setDetailModalTicket(t)}
         onClaimed={(_ticket, text) => {
           setNotice({ tone: 'success', text: `${text} Find it under My Tickets.` });
           setView('mine');
@@ -535,44 +588,7 @@ export default function DepartmentManagerTickets({
                         </TableCell>
 
                         <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {t.canAccept && (
-                              <Button
-                                size="sm"
-                                title="Take this ticket and work it yourself"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setNotice(null);
-                                  setAcceptTarget(t);
-                                }}
-                                className="text-xs h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium gap-1 cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                <span>Accept</span>
-                              </Button>
-                            )}
-                            <Button
-                              size="sm"
-                              disabled={!t.canReassign}
-                              title={t.canReassign
-                                ? (t.isEscalated ? 'Escalated: reassign this ticket' : 'SLA breached: reassign this ticket')
-                                : 'Managers can reassign only escalated or SLA-breached tickets'}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!t.canReassign) return;
-                                openAssignModal(t);
-                              }}
-                              className="text-xs h-7 px-2.5 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                              {t.isUnassigned ? <UserPlus className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
-                              <span>{t.isUnassigned ? 'Assign' : 'Reassign'}</span>
-                            </Button>
-                            <EscalationRowActions
-                              ticket={t}
-                              onChanged={() => loadTickets({ silent: true })}
-                              acknowledgeOnly={hideRowEscalate}
-                            />
-                          </div>
+                          {renderRowActions(t)}
                         </TableCell>
                       </TableRow>
                     ))
