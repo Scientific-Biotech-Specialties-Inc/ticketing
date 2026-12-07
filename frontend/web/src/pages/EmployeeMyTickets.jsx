@@ -787,6 +787,7 @@ export default function EmployeeMyTickets({ roleContext }) {
       <TicketModal
         departmentFromCategory
         freeTextEquipment
+        confirmBeforeSubmit
         isOpen={isModalOpen}
         allowDrafts={draftsSupported}
         initialDraft={editingDraft}

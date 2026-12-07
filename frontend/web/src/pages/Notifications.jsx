@@ -83,6 +83,28 @@ const isEmployeeReminder = (n, parsed) => {
   return parsed?.type === 'ticket_reminder' || /reminder/i.test(n?.title || '');
 };
 
+const TIME_BUCKET_ORDER = ['today', 'yesterday', 'last7', 'older'];
+const TIME_BUCKET_LABELS = {
+  today: 'Today',
+  yesterday: 'Yesterday',
+  last7: 'Last 7 Days',
+  older: 'Older',
+};
+
+const getNotificationTimeBucket = (createdAt, now = new Date()) => {
+  if (!createdAt) return 'older';
+  const created = new Date(createdAt);
+  if (Number.isNaN(created.getTime())) return 'older';
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+  const startOfLast7Days = startOfToday - 6 * 24 * 60 * 60 * 1000;
+  const createdTime = created.getTime();
+  if (createdTime >= startOfToday) return 'today';
+  if (createdTime >= startOfYesterday) return 'yesterday';
+  if (createdTime >= startOfLast7Days) return 'last7';
+  return 'older';
+};
+
 export default function Notifications() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -92,6 +114,7 @@ export default function Notifications() {
 
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('all'); // 'all' | 'unread' | 'read'
+  const [dateRange, setDateRange] = useState('all'); // 'all' | 'today' | 'yesterday' | 'last7' | 'older'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -103,23 +126,44 @@ export default function Notifications() {
   const [activeSecurityIncident, setActiveSecurityIncident] = useState(null);
   const [activeSystemAlert, setActiveSystemAlert] = useState(null);
 
+  const dateFilteredNotifications = useMemo(() => {
+    if (dateRange === 'all') return notifications;
+    return notifications.filter((n) => {
+      const bucket = getNotificationTimeBucket(n.created_at);
+      if (dateRange === 'last7') {
+        return bucket === 'today' || bucket === 'yesterday' || bucket === 'last7';
+      }
+      return bucket === dateRange;
+    });
+  }, [notifications, dateRange]);
+
   const unreadCount = useMemo(() => {
-    return notifications.filter((n) => !isNotificationRead(n)).length;
-  }, [notifications]);
+    return dateFilteredNotifications.filter((n) => !isNotificationRead(n)).length;
+  }, [dateFilteredNotifications]);
 
   const readCount = useMemo(() => {
-    return notifications.filter((n) => isNotificationRead(n)).length;
-  }, [notifications]);
+    return dateFilteredNotifications.filter((n) => isNotificationRead(n)).length;
+  }, [dateFilteredNotifications]);
 
   const filteredNotifications = useMemo(() => {
     if (filter === 'unread') {
-      return notifications.filter((n) => !isNotificationRead(n));
+      return dateFilteredNotifications.filter((n) => !isNotificationRead(n));
     }
     if (filter === 'read') {
-      return notifications.filter((n) => isNotificationRead(n));
+      return dateFilteredNotifications.filter((n) => isNotificationRead(n));
     }
-    return notifications;
-  }, [notifications, filter]);
+    return dateFilteredNotifications;
+  }, [dateFilteredNotifications, filter]);
+
+  const groupedNotifications = useMemo(() => {
+    const groups = { today: [], yesterday: [], last7: [], older: [] };
+    filteredNotifications.forEach((n) => {
+      groups[getNotificationTimeBucket(n.created_at)].push(n);
+    });
+    return TIME_BUCKET_ORDER
+      .filter((key) => groups[key].length > 0)
+      .map((key) => ({ key, label: TIME_BUCKET_LABELS[key], items: groups[key] }));
+  }, [filteredNotifications]);
 
   const loadData = useCallback(async ({ source = 'manual' } = {}) => {
     if (source !== 'websocket' && source !== 'poll') {
@@ -486,19 +530,27 @@ export default function Notifications() {
         <div className="space-y-6">
           {/* Unified General Notification Feed with Filter Tabs */}
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-3">
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-dark-slate">Notifications</h2>
-                {unreadCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-accent/10 text-accent">
-                    {unreadCount} unread
-                  </span>
-                )}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-border pb-3">
+              <div className="flex items-center gap-2.5 shrink-0">
+                <h2 className="text-lg font-bold text-dark-slate whitespace-nowrap">Notifications</h2>
               </div>
 
-              {/* Notification Filter Toggle (TS Defect 4) */}
-              <div className="flex items-center gap-3">
-                <div className="inline-flex p-1 bg-slate-100 rounded-xl gap-1">
+              {/* Notification Filter Toggle & Timeframe Filter */}
+              <div className="flex flex-wrap lg:flex-nowrap items-center justify-start lg:justify-end gap-3">
+                <select
+                  aria-label="Filter by timeframe"
+                  value={dateRange}
+                  onChange={(e) => setDateRange(e.target.value)}
+                  className="h-8 w-auto rounded-xl border border-border bg-card px-2.5 text-xs font-bold text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-accent cursor-pointer"
+                >
+                  <option value="all">All Time</option>
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="last7">Last 7 Days</option>
+                  <option value="older">Older</option>
+                </select>
+
+                <div className="inline-flex p-1 bg-slate-100 rounded-xl gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => setFilter('all')}
@@ -508,7 +560,7 @@ export default function Notifications() {
                         : 'text-muted-slate hover:text-dark-slate'
                     }`}
                   >
-                    All <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-200/70 text-slate-700">{notifications.length}</span>
+                    All <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-200/70 text-slate-700">{dateFilteredNotifications.length}</span>
                   </button>
                   <button
                     type="button"
@@ -542,10 +594,18 @@ export default function Notifications() {
                   <Bell size={28} className="text-slate-300" />
                 </div>
                 <h3 className="text-lg font-bold text-dark-slate">
-                  {filter === 'unread' ? 'No unread notifications' : filter === 'read' ? 'No read notifications' : 'All caught up!'}
+                  {dateRange !== 'all'
+                    ? `No notifications for ${TIME_BUCKET_LABELS[dateRange]}`
+                    : filter === 'unread'
+                    ? 'No unread notifications'
+                    : filter === 'read'
+                    ? 'No read notifications'
+                    : 'All caught up!'}
                 </h3>
                 <p className="text-sm text-muted-slate mt-1">
-                  {filter === 'unread'
+                  {dateRange !== 'all'
+                    ? 'Try switching to another timeframe or All Time.'
+                    : filter === 'unread'
                     ? 'You have reviewed all incoming alerts and status updates.'
                     : filter === 'read'
                     ? 'None of your notifications have been marked as read yet.'
@@ -553,8 +613,14 @@ export default function Notifications() {
                 </p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {filteredNotifications.map((n) => {
+              <div className="space-y-6">
+                {groupedNotifications.map((group) => (
+                  <section key={group.key} className="space-y-3">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-muted-slate px-1">
+                      {group.label}
+                    </h3>
+                    <div className="space-y-3">
+                      {group.items.map((n) => {
                   const isItemUnread = !isNotificationRead(n);
                   const parsedData = (() => {
                     try { return typeof n.data === 'string' ? JSON.parse(n.data) : n.data || {}; } catch { return {}; }
@@ -753,6 +819,9 @@ export default function Notifications() {
                     </div>
                   );
                 })}
+                    </div>
+                  </section>
+                ))}
               </div>
             )}
           </div>

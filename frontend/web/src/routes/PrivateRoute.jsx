@@ -1,8 +1,7 @@
 import SkeletonLoader from '@/components/SkeletonLoader.jsx';
-import React, { useEffect, useRef } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth, resolveUserRole, resolveUserDepartment } from '@/context/AuthContext';
-import tokenStore from '@/auth/tokenStore';
 import WrongPortal from '@/components/WrongPortal.jsx';
 import { checkIsRequestor, REQUESTOR_HOME } from '@/utils/ticketingAccess';
 
@@ -111,11 +110,7 @@ export const checkIsEmployee = (user) => {
 const isCustomerSite = import.meta.env.VITE_APP_MODE === 'customer';
 
 export default function PrivateRoute({ children, role }) {
-  const { isAuthenticated, isLoading, user, logout } = useAuth();
-  const location = useLocation();
-  // Ref keeps the popstate effect from re-registering (and re-pushing history) when logout's identity changes.
-  const logoutRef = useRef(logout);
-  logoutRef.current = logout;
+  const { isAuthenticated, isLoading, user } = useAuth();
 
   useEffect(() => {
     const handlePageShow = (e) => {
@@ -142,33 +137,6 @@ export default function PrivateRoute({ children, role }) {
     window.addEventListener('pageshow', handlePageShow);
     return () => window.removeEventListener('pageshow', handlePageShow);
   }, []);
-
-  useEffect(() => {
-    if (isLoading || !isAuthenticated) return undefined;
-    // Applies to every customer-portal page (dashboard, tickets, AI support, ...), not just the dashboard.
-    const isCustomerPage = isCustomerSite && role === 'customer';
-    if (!isCustomerPage) return undefined;
-
-    // Capture the dashboard URL now: inside popstate, window.location already points at the
-    // entry the user navigated to (e.g. the login page), so re-pushing it would leak that page
-    // into the forward history.
-    const guardUrl = window.location.href;
-    const guardState = window.history.state;
-    window.history.pushState(guardState, '', guardUrl);
-    const handlePopState = (e) => {
-      if (sessionStorage.getItem('is_logged_out') === 'true' || !tokenStore.getToken()) {
-        window.location.replace(isCustomerSite ? (import.meta.env.BASE_URL || '/') : '/');
-        return;
-      }
-      e.stopImmediatePropagation();
-      // Back on the dashboard ends the session: logout() revokes the token, sets the
-      // is_logged_out flag and hard-redirects (replace) to the landing page, so neither
-      // Back nor Forward can bring the dashboard up again.
-      logoutRef.current();
-    };
-    window.addEventListener('popstate', handlePopState, true);
-    return () => window.removeEventListener('popstate', handlePopState, true);
-  }, [isLoading, isAuthenticated, location.pathname, role]);
 
   if (isLoading || (isAuthenticated && !user)) {
     return (

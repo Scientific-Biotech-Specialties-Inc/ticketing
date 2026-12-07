@@ -127,4 +127,47 @@ describe('Notifications Page Component Tests (Message Notifications)', () => {
       expect(screen.getByText(/View Breached Ticket/i)).toBeInTheDocument();
     });
   });
+
+  it('groups and filters notifications by Today, Yesterday, Last 7 Days, and Older', async () => {
+    const now = new Date();
+    const todayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).toISOString();
+    const yesterdayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 9, 0, 0).toISOString();
+    const last7Iso = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 4, 9, 0, 0).toISOString();
+    const olderIso = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 15, 9, 0, 0).toISOString();
+
+    ticketService.getNotifications.mockResolvedValue({
+      notifications: [
+        { id: 701, ticket_id: 201, title: 'Today Update', message: 'Today msg', is_read: false, created_at: todayIso, data: '{}' },
+        { id: 702, ticket_id: 202, title: 'Yesterday Update', message: 'Yesterday msg', is_read: false, created_at: yesterdayIso, data: '{}' },
+        { id: 703, ticket_id: 203, title: 'Last Week Update', message: 'Last 7 msg', is_read: false, created_at: last7Iso, data: '{}' },
+        { id: 704, ticket_id: 204, title: 'Older Update', message: 'Older msg', is_read: true, created_at: olderIso, data: '{}' },
+      ],
+    });
+
+    render(<Notifications />);
+
+    expect(await screen.findByText('Today Update')).toBeInTheDocument();
+    expect(screen.getByText('Yesterday Update')).toBeInTheDocument();
+    expect(screen.getByText('Last Week Update')).toBeInTheDocument();
+    expect(screen.getByText('Older Update')).toBeInTheDocument();
+
+    // Filter to Yesterday
+    fireEvent.change(screen.getByLabelText('Filter by timeframe'), { target: { value: 'yesterday' } });
+    expect(screen.queryByText('Today Update')).toBeNull();
+    expect(screen.getByText('Yesterday Update')).toBeInTheDocument();
+    expect(screen.queryByText('Last Week Update')).toBeNull();
+    expect(screen.queryByText('Older Update')).toBeNull();
+
+    // Filter to Last 7 Days (includes Today, Yesterday, and Last 7 Days; excludes Older)
+    fireEvent.change(screen.getByLabelText('Filter by timeframe'), { target: { value: 'last7' } });
+    expect(screen.getByText('Today Update')).toBeInTheDocument();
+    expect(screen.getByText('Yesterday Update')).toBeInTheDocument();
+    expect(screen.getByText('Last Week Update')).toBeInTheDocument();
+    expect(screen.queryByText('Older Update')).toBeNull();
+
+    // Filter to Older
+    fireEvent.change(screen.getByLabelText('Filter by timeframe'), { target: { value: 'older' } });
+    expect(screen.queryByText('Today Update')).toBeNull();
+    expect(screen.getByText('Older Update')).toBeInTheDocument();
+  });
 });

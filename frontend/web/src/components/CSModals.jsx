@@ -1970,7 +1970,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     }
   };
 
-  // "View and Resolve": open the next proof document not yet viewed.
+  // "View": open the next proof document not yet viewed.
   const openNextUnviewedProof = () => {
     const nextIdx = currentProofFiles.findIndex((f, i) => !viewedProofKeys.has(proofKeyOf(f, i)));
     if (nextIdx !== -1) openProofPreview(currentProofFiles[nextIdx]);
@@ -2556,13 +2556,12 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                     <button
                       type="button"
                       disabled={isProcessing || isLoadingDetails || !hasProof}
-                      title={isLoadingDetails ? 'Loading proof of completion files...' : !hasProof ? 'No proof of completion was uploaded, so the ticket cannot be resolved here.' : undefined}
-                      // CS must see every proof document before the ticket can be resolved.
-                      onClick={() => openResolveConfirm('proof')}
-                      className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                      title={isLoadingDetails ? 'Loading proof of completion files...' : !hasProof ? 'No proof of completion was uploaded.' : 'View proof of completion'}
+                      onClick={() => (allProofViewed ? openProofPreview(proofFiles[0]) : openNextUnviewedProof())}
+                      className="px-3 py-1.5 bg-[#252578] hover:bg-[#1a1a5c] text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : allProofViewed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      {allProofViewed ? 'Resolve Ticket' : 'View and Resolve'}
+                      {isProcessing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                      View
                     </button>
                     {hasProof && (
                       <span className={`self-center text-[11px] font-semibold ${allProofViewed ? 'text-emerald-700' : 'text-blue-900/70'}`}>
