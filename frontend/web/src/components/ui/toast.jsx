@@ -100,7 +100,7 @@ export function ToastContainer({ toasts, onDismiss }) {
   return (
     <div
       className="fixed z-[1200] flex flex-col gap-2.5 pointer-events-none"
-      style={{ top: "24px", right: "24px" }}
+      style={{ bottom: "24px", right: "24px" }}
     >
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />

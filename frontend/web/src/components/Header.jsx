@@ -456,30 +456,41 @@ export default function Header({ sidebarHovered }) {
     }
   };
 
-  const getPageTitle = () => {
+  const getHeaderBreadcrumbs = () => {
     const p = location.pathname.toLowerCase();
-    if (p.includes('/tickets')) return 'Ticket Queue';
-    if (p.includes('/dashboard')) return 'Dashboard';
-    if (p.includes('/create-ticket')) return 'Create Ticket';
-    if (p.includes('/my-tickets')) return 'My Tickets';
-    if (p.includes('/history')) return 'History';
-    if (p.includes('/messages')) return 'Messages';
-    if (p.includes('/profile')) return 'My Profile';
-    if (p.includes('/notifications')) return 'Notifications';
-    if (p.includes('/incoming')) return 'Incoming Queue';
-    if (p.includes('/assigned')) return 'Assigned Tickets';
-    if (p.includes('/machine')) return 'Equipment & Machines';
-    if (p.includes('/progress')) return 'Progress Tracking';
-    if (p.includes('/ticket-update')) return 'Ticket Update';
-    if (p.includes('/ticket-config')) return 'Ticket Configuration';
-    if (p.includes('/audit-logs')) return 'Audit Logs';
-    if (p.includes('/knowledge-base')) return 'AI Knowledge Base';
-    if (p.includes('/settings')) return 'Settings';
-    if (p.includes('/employees')) return 'Employee Directory';
-    if (p.includes('/reports')) return 'Reports & Analytics';
-    if (p.includes('/ai-support')) return 'AI Support Assistant';
-    return 'Ticketing System';
+    const rules = [
+      ['/create-ticket', 'Tickets', 'Create Ticket'],
+      ['/my-tickets', 'Tickets', 'My Tickets'],
+      ['/incoming', 'Tickets', 'Incoming Queue'],
+      ['/assigned', 'Tickets', 'Assigned Tickets'],
+      ['/ticket-update', 'Tickets', 'Ticket Update'],
+      ['/ticket-config', 'Configuration', 'Ticket Configuration'],
+      ['/tickets', 'Tickets', 'Ticket Queue'],
+      ['/history', 'Tickets', 'History'],
+      ['dashboard', null, 'Dashboard'],
+      ['/messages', 'General', 'Messages'],
+      ['/notifications', 'General', 'Notifications'],
+      ['/profile', 'Account', 'My Profile'],
+      ['/machine', 'Operations', 'Equipment & Machines'],
+      ['/progress', 'Operations', 'Progress Tracking'],
+      ['/ai-support', 'Support', 'AI Support Assistant'],
+      ['/cms-integration', 'Integrations', 'CMS Integration'],
+      ['/audit-logs', 'System', 'Audit Logs'],
+      ['/knowledge-base', 'AI & Automation', 'AI Knowledge Base'],
+      ['/settings', 'System', 'Settings'],
+      ['/ticketing-employees', 'Directory', 'Employee Directory'],
+      ['/employees', 'Directory', 'Employee Directory'],
+      ['/reports', 'Analytics', 'Reports & Analytics'],
+      ['/escalations', 'Management', 'Escalations'],
+      ['/leave-approvals', 'Management', 'Leave Approvals'],
+    ];
+    for (const [pattern, section, title] of rules) {
+      if (p.includes(pattern)) return { section, title };
+    }
+    return { section: null, title: 'Ticketing System' };
   };
+
+  const { section: headerSection, title: headerTitle } = getHeaderBreadcrumbs();
 
   const displayName = headerDisplayName(user);
   const userInitial = displayName.charAt(0).toUpperCase() || 'U';
@@ -493,10 +504,10 @@ export default function Header({ sidebarHovered }) {
       )}
       <header className={`fixed ${systemStatus === 'Under Maintenance' ? 'top-6' : 'top-0'} left-0 w-full bg-white/90 backdrop-blur-md border-b border-slate-200 z-30 px-6 py-3.5 flex items-center justify-between shadow-sm transition-all font-sans`}>
         {/* Left Section */}
-        <div className={`flex items-center transition-all duration-200 ${sidebarHovered ? 'sm:ml-64 ml-12' : 'sm:ml-20 ml-12'}`}>
+        <div className={`flex items-center gap-3 min-w-0 transition-all duration-200 ${sidebarHovered ? 'sm:ml-64 ml-12' : 'sm:ml-20 ml-12'}`}>
           <button
             type="button"
-            className="p-1.5 rounded-lg text-dark-slate hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="p-1.5 rounded-lg text-dark-slate hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent shrink-0"
             aria-label="Toggle navigation"
             onClick={() => {
               window.dispatchEvent(new CustomEvent('toggle-sidebar'));
@@ -504,6 +515,15 @@ export default function Header({ sidebarHovered }) {
           >
             <PanelLeft size={20} className="text-dark-slate" />
           </button>
+          <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-2 text-sm min-w-0 truncate">
+            {headerSection && (
+              <>
+                <span className="text-muted-slate font-medium truncate">{headerSection}</span>
+                <span className="text-slate-300 select-none" aria-hidden="true">/</span>
+              </>
+            )}
+            <span className="text-dark-slate font-semibold truncate">{headerTitle}</span>
+          </nav>
         </div>
 
         {/* Right Section (DESIGN.md Section VI.2) */}
