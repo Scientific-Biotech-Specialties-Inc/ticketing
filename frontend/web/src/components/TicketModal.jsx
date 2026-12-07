@@ -9,6 +9,8 @@ import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useFileLimits, { validateFilesAgainstLimits } from '@/hooks/useFileLimits';
 import { CATEGORY_UNAVAILABLE_MESSAGE, filterCategoriesForOptions } from '@/utils/categoryVisibility';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
+import { Send, FileText } from 'lucide-react';
 
 const initialFormData = {
   title: '',
@@ -46,6 +48,10 @@ export default function TicketModal({
   // Customers pick one of their registered machines from a dropdown.
   freeTextEquipment = false,
   allowDrafts = true,
+  confirmBeforeSubmit = true,
+  confirmSubmitTitle = null,
+  confirmSubmitDescription = null,
+  confirmSubmitLabel = 'Submit Ticket',
 }) {
   useLockBodyScroll(isOpen);
   const { user } = useAuth();
@@ -71,6 +77,7 @@ export default function TicketModal({
   const [titleCasingData, setTitleCasingData] = useState(null);
   const [showTitleCasingModal, setShowTitleCasingModal] = useState(false);
   const [categoryUnavailable, setCategoryUnavailable] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null); // { type: 'submit', payload } | { type: 'draft' } | { type: 'cancel' }
 
   const resolveCurrentUserId = () => {
     const authId = user?.client_ID ?? user?.client_id ?? user?.id ?? user?.emp_id;
@@ -238,6 +245,27 @@ export default function TicketModal({
     return showDepartmentSelector ? { ...rest, ...equipment, department_id } : { ...rest, ...equipment };
   };
 
+  const executeSubmit = async (payload) => {
+    setSubmitError('');
+    setIsSubmitting(true);
+
+    try {
+      await onSubmit?.(payload);
+      if (draftId) {
+        try {
+          await deleteTicketDraft(draftId);
+        } catch { /* ignore */ }
+      }
+      setPendingAction(null);
+      resetFormState();
+    } catch (error) {
+      setPendingAction(null);
+      setSubmitError(error?.response?.data?.message || error?.message || 'Failed to create ticket. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (event) => {
     event.preventDefault();
 
@@ -272,27 +300,20 @@ export default function TicketModal({
     const finalTitle = needsProperCasing(titleTrim) ? formatProperTitleCase(titleTrim) : titleTrim;
     setFormData((prev) => ({ ...prev, title: finalTitle }));
 
-    setSubmitError('');
-    setIsSubmitting(true);
+    const payload = {
+      ...buildSubmitData(),
+      title: finalTitle,
+      attachments: attachments.map((f) => (isNewFile(f) ? f : savedAttachmentId(f))).filter(Boolean),
+      draftId,
+    };
 
-    try {
-      await onSubmit?.({
-        ...buildSubmitData(),
-        title: finalTitle,
-        attachments: attachments.map((f) => (isNewFile(f) ? f : savedAttachmentId(f))).filter(Boolean),
-        draftId,
-      });
-      if (draftId) {
-        try {
-          await deleteTicketDraft(draftId);
-        } catch { /* ignore */ }
-      }
-      resetFormState();
-    } catch (error) {
-      setSubmitError(error?.response?.data?.message || error?.message || 'Failed to create ticket. Please try again.');
-    } finally {
-      setIsSubmitting(false);
+    if (confirmBeforeSubmit) {
+      setSubmitError('');
+      setPendingAction({ type: 'submit', payload });
+      return;
     }
+
+    await executeSubmit(payload);
   };
 
   const handleConfirmTitleCasing = async () => {
@@ -336,12 +357,16 @@ export default function TicketModal({
     if (isSubmitting || isSavingDraft) {
       return;
     }
-
-    resetFormState();
-    onClose();
+    setPendingAction({ type: 'cancel' });
   };
 
-  const handleSaveAsDraft = async () => {
+  const handleSaveAsDraft = () => {
+    if (isSubmitting || isSavingDraft) return;
+    setSubmitError('');
+    setPendingAction({ type: 'draft' });
+  };
+
+  const executeSaveAsDraft = async () => {
     if (isSubmitting || isSavingDraft) return;
     setSubmitError('');
     setIsSavingDraft(true);
@@ -370,6 +395,7 @@ export default function TicketModal({
       };
 
       const targetPath = resolveTargetMyTicketsPath();
+      setPendingAction(null);
       resetFormState();
       onClose();
       onDraftSaved?.(savedDraft);
@@ -377,9 +403,24 @@ export default function TicketModal({
         state: { tab: 'drafts', draftSavedAt: Date.now() },
       });
     } catch (error) {
+      setPendingAction(null);
       setSubmitError(error?.response?.data?.message || error?.message || 'Failed to save draft. Please try again.');
     } finally {
       setIsSavingDraft(false);
+    }
+  };
+
+  const handleConfirmPendingAction = async () => {
+    if (!pendingAction) return;
+    if (pendingAction.type === 'submit') {
+      if (isSubmitting) return;
+      await executeSubmit(pendingAction.payload);
+    } else if (pendingAction.type === 'draft') {
+      await executeSaveAsDraft();
+    } else if (pendingAction.type === 'cancel') {
+      setPendingAction(null);
+      resetFormState();
+      onClose();
     }
   };
 
@@ -657,6 +698,50 @@ export default function TicketModal({
           </div>
         </form>
       </div>
+
+      {(() => {
+        const confirmConfigs = {
+          submit: {
+            title: confirmSubmitTitle || (departmentFromCategory ? 'Submit Internal Ticket?' : 'Submit Ticket?'),
+            description: confirmSubmitDescription || (departmentFromCategory ? 'Are you sure you want to submit this internal ticket?' : 'Are you sure you want to submit this support ticket?'),
+            confirmLabel: confirmSubmitLabel,
+            cancelLabel: 'Cancel',
+            variant: 'primary',
+            icon: <Send className="h-6 w-6" />,
+          },
+          draft: {
+            title: 'Save Ticket as Draft?',
+            description: 'Your current ticket details will be saved as a draft so you can continue later.',
+            confirmLabel: 'Save Draft',
+            cancelLabel: 'Cancel',
+            variant: 'primary',
+            icon: <FileText className="h-6 w-6" />,
+          },
+          cancel: {
+            title: 'Cancel Ticket Creation?',
+            description: 'Are you sure you want to cancel? Any unsaved changes will be lost.',
+            confirmLabel: 'Discard & Close',
+            cancelLabel: 'Keep Editing',
+            variant: 'warning',
+            icon: null,
+          },
+        };
+        const cfg = pendingAction ? confirmConfigs[pendingAction.type] : null;
+        return (
+          <ConfirmationModal
+            isOpen={!!cfg}
+            onClose={() => !(isSubmitting || isSavingDraft) && setPendingAction(null)}
+            onConfirm={handleConfirmPendingAction}
+            title={cfg?.title || ''}
+            description={cfg?.description || ''}
+            confirmLabel={cfg?.confirmLabel || 'Confirm'}
+            cancelLabel={cfg?.cancelLabel || 'Cancel'}
+            variant={cfg?.variant || 'primary'}
+            loading={isSubmitting || isSavingDraft}
+            icon={cfg?.icon ?? null}
+          />
+        );
+      })()}
     </div>
   );
 }

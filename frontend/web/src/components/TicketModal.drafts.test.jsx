@@ -44,6 +44,8 @@ describe('TicketModal staff drafts', () => {
     fireEvent.change(document.querySelector('[name="equipment_name"]'), { target: { value: 'HP LaserJet' } });
     fireEvent.change(document.getElementById('ticket-modal-file-upload'), { target: { files: [file] } });
     fireEvent.click(save);
+    expect(await screen.findByText('Save Ticket as Draft?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(saveTicketDraft).toHaveBeenCalledWith(
@@ -67,10 +69,29 @@ describe('TicketModal staff drafts', () => {
     const submit = screen.getByRole('button', { name: 'Submit Ticket' });
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(deleteTicketDraft).toHaveBeenCalledWith(8));
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ draftId: 8, equipment_name: 'HP LaserJet', attachments: [41] })
     );
+  });
+
+  it('asks for confirmation before discarding unsaved changes when Cancel is clicked', async () => {
+    const { onClose } = renderStaffModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByText('Cancel Ticket Creation?')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep Editing' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Cancel Ticket Creation?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard & Close' }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

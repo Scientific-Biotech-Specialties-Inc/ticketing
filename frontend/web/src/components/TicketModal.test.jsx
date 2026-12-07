@@ -92,6 +92,8 @@ describe('TicketModal title casing prompt (covers: AC-7)', () => {
     selectBounded('machine_ID', 'Centrifuge - SN001');
 
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0][0].title).toBe('Printer Not Working');
@@ -103,6 +105,8 @@ describe('TicketModal title casing prompt (covers: AC-7)', () => {
     selectBounded('machine_ID', 'Centrifuge - SN001');
 
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(screen.queryByText('Proper Casing Applied')).not.toBeInTheDocument();
@@ -126,6 +130,8 @@ describe('TicketModal department rule (covers: AC-8)', () => {
     selectBounded('machine_ID', 'Centrifuge - SN001');
 
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('department_id');
@@ -149,6 +155,8 @@ describe('TicketModal department rule (covers: AC-8)', () => {
     expect(screen.getByText('(Optional for IT)')).toBeInTheDocument();
     expect(field('machine_ID')).toHaveTextContent(/No equipment/i);
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     const payload = onSubmit.mock.calls[0][0];
@@ -177,6 +185,8 @@ describe('TicketModal internal ticket: department follows the category', () => {
 
     expect(field('department_id')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('department_id');
@@ -198,8 +208,26 @@ describe('TicketModal internal ticket: department follows the category', () => {
 
     expect(screen.getByText('(Optional for IT)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+    const confirmBtns = await screen.findAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0][0].machine_ID).toBe('');
+  });
+
+  it('asks for confirmation before submitting when confirmBeforeSubmit is enabled', async () => {
+    const { onSubmit } = renderModal({ departmentFromCategory: true, confirmBeforeSubmit: true });
+    await fillBasics({ title: 'Printer Not Working' });
+    choose('problem_category_ID', 4);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Ticket' }));
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(await screen.findByText('Submit Internal Ticket?')).toBeInTheDocument();
+
+    const submitButtons = screen.getAllByRole('button', { name: 'Submit Ticket' });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   });
 });

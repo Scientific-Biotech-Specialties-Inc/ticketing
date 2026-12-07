@@ -97,7 +97,8 @@ describe('TicketSummary proof file click unlocks resolve immediately', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: /View and Resolve/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^View$/i })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Resolve ticket/i })).toHaveLength(1);
     expect(screen.getByRole('button', { name: /Resolve ticket/i })).toBeDisabled();
 
     fireEvent.click(screen.getByText('calibration-report.pdf'));
@@ -107,7 +108,31 @@ describe('TicketSummary proof file click unlocks resolve immediately', () => {
     });
 
     expect(screen.getByText('All proof documents viewed')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Resolve Ticket' })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: /Resolve ticket/i })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Resolve ticket' })).toBeEnabled();
+  });
+
+  it('opens proof preview when CS clicks the View button and enables the single Resolve ticket button', async () => {
+    render(
+      <TicketSummary
+        ticket={pendingEvalTicket}
+        employees={[{ id: 12, name: 'Tech One', department: 'Service' }]}
+        onClose={vi.fn()}
+        onStatusUpdate={vi.fn()}
+      />
+    );
+
+    const resolveButtons = screen.getAllByRole('button', { name: /Resolve ticket/i });
+    expect(resolveButtons).toHaveLength(1);
+    expect(resolveButtons[0]).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^View$/i }));
+
+    await waitFor(() => {
+      expect(ticketService.recordProofView).toHaveBeenCalledWith(412, 901);
+    });
+
+    expect(screen.getByTestId('file-preview-modal')).toHaveTextContent('calibration-report.pdf');
     expect(screen.getByRole('button', { name: 'Resolve ticket' })).toBeEnabled();
   });
 

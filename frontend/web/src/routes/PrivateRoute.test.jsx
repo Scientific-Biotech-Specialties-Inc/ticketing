@@ -129,5 +129,69 @@ describe('PrivateRoute authorization guard (AC-1, AC-8, AC-12, AC-15, AC-20)', (
 
     expect(screen.getByTestId('employee-dashboard-content')).toBeInTheDocument();
   });
+
+  it('does not log out an authenticated customer when browser back (popstate) fires', async () => {
+    vi.stubEnv('VITE_APP_MODE', 'customer');
+    vi.resetModules();
+    const { default: CustomerPrivateRoute } = await import('./PrivateRoute');
+    const authMod = await import('@/context/AuthContext');
+    const logoutSpy = vi.fn();
+    authMod.useAuth.mockReturnValue({
+      isLoading: false,
+      isAuthenticated: true,
+      user: { id: 42, role: 'customer', email: 'customer@example.com' },
+      logout: logoutSpy,
+    });
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/my-tickets']}>
+          <CustomerPrivateRoute role="customer">
+            <div data-testid="customer-tickets">My Tickets</div>
+          </CustomerPrivateRoute>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByTestId('customer-tickets')).toBeInTheDocument();
+
+      window.dispatchEvent(new PopStateEvent('popstate'));
+
+      expect(logoutSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reloads when a protected page is restored from bfcache (pageshow persisted=true)', () => {
+    authContextModule.useAuth.mockReturnValue({
+      isLoading: false,
+      isAuthenticated: true,
+      user: { id: 42, role: 'customer', email: 'customer@example.com' },
+    });
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, replace: vi.fn(), reload: reloadSpy },
+    });
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/customer-dashboard']}>
+          <PrivateRoute role="customer">
+            <div data-testid="customer-dashboard">Customer Dashboard</div>
+          </PrivateRoute>
+        </MemoryRouter>
+      );
+
+      const evt = new Event('pageshow');
+      Object.defineProperty(evt, 'persisted', { value: true });
+      window.dispatchEvent(evt);
+
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+    }
+  });
 });
 

@@ -28,11 +28,14 @@ import { PersistentBanner } from '@/components/ui/alert-banner';
 import { resolveRegisteredMachine } from '@/utils/machineMatching';
 import CmsSyncBanner from '@/components/CmsSyncBanner';
 import { useToast } from '@/context/ToastContext';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import {
   ArrowLeft,
   CheckCircle2,
   AlertCircle,
   ShieldAlert,
+  Send,
+  FileText,
   ShieldCheck,
   RefreshCw,
   Trash2,
@@ -51,6 +54,7 @@ export default function TicketCreation() {
   const [draftMessage, setDraftMessage] = useState('');
   const [existingDraftAttachments, setExistingDraftAttachments] = useState([]);
   const [showAiBackConfirm, setShowAiBackConfirm] = useState(false);
+  const [pendingAction, setPendingAction] = useState(null); // { type: 'submit', finalTitle } | { type: 'draft' } | { type: 'cancel' }
 
   const incomingPrefill = location.state?.prefillData || null;
   const isFromAi = Boolean(
@@ -84,11 +88,7 @@ export default function TicketCreation() {
     });
   }, [location.state, navigate]);
 
-  const handleCancelOrBack = useCallback(() => {
-    if (isFromAi || incomingPrefill || location.state?.fromAiChat) {
-      setShowAiBackConfirm(true);
-      return;
-    }
+  const executeCancelNavigate = useCallback(() => {
     if (draftId || location.state?.draftId) {
       navigate('/my-tickets', { state: { tab: 'drafts' } });
       return;
@@ -98,7 +98,15 @@ export default function TicketCreation() {
     } else {
       navigate('/customer-dashboard');
     }
-  }, [isFromAi, incomingPrefill, location.state, draftId, navigate]);
+  }, [location.state, draftId, navigate]);
+
+  const handleCancelOrBack = useCallback(() => {
+    if (isFromAi || incomingPrefill || location.state?.fromAiChat) {
+      setShowAiBackConfirm(true);
+      return;
+    }
+    setPendingAction({ type: 'cancel' });
+  }, [isFromAi, incomingPrefill, location.state]);
 
   // Helper to resolve machine ID from options given ID or name/model
   const resolveMachineId = useCallback((val, machineList) => {
@@ -589,7 +597,35 @@ export default function TicketCreation() {
     // The department follows the item's category on the server, so there is nothing more to confirm.
     const finalTitle = needsProperCasing(titleTrim) ? formatProperTitleCase(titleTrim) : titleTrim;
     setFormData((prev) => ({ ...prev, title: finalTitle }));
-    await submitTicketWithTitle(finalTitle);
+
+    const hasScanning = files.some((f) => f.status === 'scanning');
+    if (hasScanning) {
+      setError('Security scan in progress. Please wait for attachment verification to complete before submitting.');
+      return;
+    }
+    const hasQuarantined = files.some((f) => f.status === 'quarantined');
+    if (hasQuarantined) {
+      setError('One or more attachments were blocked and quarantined by the security scanner. Please remove quarantined files to proceed.');
+      return;
+    }
+
+    setError('');
+    setPendingAction({ type: 'submit', finalTitle });
+  };
+
+  const handleConfirmPendingAction = async () => {
+    if (!pendingAction) return;
+    if (pendingAction.type === 'submit') {
+      const { finalTitle } = pendingAction;
+      setPendingAction(null);
+      await submitTicketWithTitle(finalTitle);
+    } else if (pendingAction.type === 'draft') {
+      setPendingAction(null);
+      await handleSaveDraft();
+    } else if (pendingAction.type === 'cancel') {
+      setPendingAction(null);
+      executeCancelNavigate();
+    }
   };
 
   const submitTicketWithTitle = async (finalTitle) => {
@@ -1068,7 +1104,7 @@ export default function TicketCreation() {
               <Button
                 type="button"
                 variant="outline"
-                onClick={handleSaveDraft}
+                onClick={() => setPendingAction({ type: 'draft' })}
                 disabled={loadingOptions || savingDraft || submitting || systemStatus === 'Under Maintenance'}
                 className="cursor-pointer"
               >
@@ -1160,6 +1196,49 @@ export default function TicketCreation() {
           </div>
         </div>
       )}
+      {(() => {
+        const confirmConfigs = {
+          submit: {
+            title: 'Submit Ticket?',
+            description: 'Are you sure you want to submit this support ticket?',
+            confirmLabel: 'Submit Ticket',
+            cancelLabel: 'Cancel',
+            variant: 'primary',
+            icon: <Send className="h-6 w-6" />,
+          },
+          draft: {
+            title: 'Save Ticket as Draft?',
+            description: 'Your current ticket details will be saved as a draft so you can continue later.',
+            confirmLabel: 'Save Draft',
+            cancelLabel: 'Cancel',
+            variant: 'primary',
+            icon: <FileText className="h-6 w-6" />,
+          },
+          cancel: {
+            title: 'Cancel Ticket Creation?',
+            description: 'Are you sure you want to cancel? Any unsaved changes will be lost.',
+            confirmLabel: 'Discard & Leave',
+            cancelLabel: 'Keep Editing',
+            variant: 'warning',
+            icon: null,
+          },
+        };
+        const cfg = pendingAction ? confirmConfigs[pendingAction.type] : null;
+        return (
+          <ConfirmationModal
+            isOpen={!!cfg}
+            onClose={() => !(submitting || savingDraft) && setPendingAction(null)}
+            onConfirm={handleConfirmPendingAction}
+            title={cfg?.title || ''}
+            description={cfg?.description || ''}
+            confirmLabel={cfg?.confirmLabel || 'Confirm'}
+            cancelLabel={cfg?.cancelLabel || 'Cancel'}
+            variant={cfg?.variant || 'primary'}
+            loading={submitting || savingDraft}
+            icon={cfg?.icon ?? null}
+          />
+        );
+      })()}
     </>
   );
 }
