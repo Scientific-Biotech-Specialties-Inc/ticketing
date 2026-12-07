@@ -187,6 +187,7 @@ describe('TicketSummary proof file click unlocks resolve immediately', () => {
     });
 
     expect(screen.getByText('All proof documents viewed')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Resolve Ticket' })).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: /Resolve ticket/i })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Resolve ticket' })).toBeEnabled();
   });
 });
