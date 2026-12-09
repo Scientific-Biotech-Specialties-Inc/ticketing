@@ -322,6 +322,112 @@ class FeedbackController extends Controller
     }
 
     /**
+     * Get feedback records for a batch of ticket IDs in a single query.
+     */
+    public function getByTickets(Request $request)
+    {
+        $principal = $this->requirePrincipal($request);
+        if ($principal instanceof \Illuminate\Http\JsonResponse) {
+            return $principal;
+        }
+
+        $rawIds = $request->query('ticket_ids', []);
+        if (is_string($rawIds)) {
+            $rawIds = explode(',', $rawIds);
+        }
+        if (!is_array($rawIds)) {
+            $rawIds = [];
+        }
+
+        $requestedIds = array_values(array_unique(array_slice(
+            array_filter(array_map(fn ($id) => trim((string) $id), $rawIds), fn ($id) => $id !== ''),
+            0,
+            100
+        )));
+
+        if (empty($requestedIds)) {
+            return response()->json([
+                'status' => 'success',
+                'data' => (object) [],
+            ]);
+        }
+
+        $variantsByRequested = [];
+        $allCandidates = [];
+        foreach ($requestedIds as $reqId) {
+            $variants = $this->ticketIdVariants($reqId);
+            $variantsByRequested[$reqId] = $variants;
+            foreach ($variants as $v) {
+                $allCandidates[$v] = true;
+            }
+        }
+
+        $rows = CustomerFeedback::whereIn('ticket_id', array_keys($allCandidates))->get();
+        $byTicketKey = [];
+        foreach ($rows as $row) {
+            $byTicketKey[(string) $row->ticket_id] = $row;
+        }
+
+        $result = [];
+        foreach ($requestedIds as $reqId) {
+            $match = null;
+            foreach ($variantsByRequested[$reqId] as $variant) {
+                if (isset($byTicketKey[$variant])) {
+                    $match = $byTicketKey[$variant];
+                    break;
+                }
+            }
+
+            if ($match && $principal['type'] === 'customer' && (string) $match->customer_id !== (string) $principal['id']) {
+                try {
+                    [$tStatus, $tObj] = $this->fetchTicketAsCaller($request, (string) $reqId, 2);
+                    $visible = $tStatus === 200 && is_array($tObj) && ($tObj['caller_shares_hospital'] ?? false) === true;
+                } catch (\Throwable $e) {
+                    $visible = false;
+                }
+                if (!$visible) {
+                    $match = null;
+                }
+            }
+
+            $result[$reqId] = $match;
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'data' => (object) $result,
+        ]);
+    }
+
+    /**
+     * Build candidate ticket_id representations for numeric or prefixed ticket keys.
+     *
+     * @return string[]
+     */
+    private function ticketIdVariants(string $ticketId): array
+    {
+        $candidates = [$ticketId];
+        $trimmed = trim($ticketId);
+        if ($trimmed !== '' && !in_array($trimmed, $candidates, true)) {
+            $candidates[] = $trimmed;
+        }
+
+        if (is_numeric($trimmed)) {
+            $num = (int) $trimmed;
+            $candidates[] = sprintf('TKTS-%05d', $num);
+            $candidates[] = sprintf('TKT-%05d', $num);
+            $candidates[] = (string) $num;
+        } elseif (preg_match('/^(?:TKTS|TKT)-?0*(\d+)$/i', $trimmed, $m)) {
+            $num = (int) $m[1];
+            $candidates[] = (string) $num;
+            $candidates[] = sprintf('TKTS-%05d', $num);
+            $candidates[] = sprintf('TKT-%05d', $num);
+        }
+
+        return array_values(array_unique(array_filter($candidates)));
+    }
+
+    /**
      * Get feedback record for a specific ticket.
      */
     public function getByTicket(Request $request, $ticketId)
@@ -331,25 +437,7 @@ class FeedbackController extends Controller
             return $principal;
         }
 
-        $candidateIds = [(string) $ticketId];
-        $trimmedId = trim((string) $ticketId);
-        if ($trimmedId !== '' && !in_array($trimmedId, $candidateIds, true)) {
-            $candidateIds[] = $trimmedId;
-        }
-
-        if (is_numeric($trimmedId)) {
-            $num = (int) $trimmedId;
-            $candidateIds[] = sprintf('TKTS-%05d', $num);
-            $candidateIds[] = sprintf('TKT-%05d', $num);
-            $candidateIds[] = (string) $num;
-        } elseif (preg_match('/^(?:TKTS|TKT)-?0*(\d+)$/i', $trimmedId, $m)) {
-            $num = (int) $m[1];
-            $candidateIds[] = (string) $num;
-            $candidateIds[] = sprintf('TKTS-%05d', $num);
-            $candidateIds[] = sprintf('TKT-%05d', $num);
-        }
-
-        $candidateIds = array_values(array_unique(array_filter($candidateIds)));
+        $candidateIds = $this->ticketIdVariants((string) $ticketId);
         $feedback = CustomerFeedback::whereIn('ticket_id', $candidateIds)->first();
 
         // Cross-check ticket-service only if not found in database directly

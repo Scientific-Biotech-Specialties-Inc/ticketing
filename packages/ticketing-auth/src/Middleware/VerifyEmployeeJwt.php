@@ -373,10 +373,20 @@ class VerifyEmployeeJwt
         });
 
         $ttlSeconds = min(7200, max(60, $payload['exp'] - time()));
-        Cache::put('sso_auth_cache:' . $tokenHash, [
+        $cacheKey = 'sso_auth_cache:' . $tokenHash;
+        $empIdToCache = $user->emp_id ?? $user->id ?? null;
+
+        // Services without an Employee model (e.g. analytics-service) produce a DTO with no emp_id.
+        // Never overwrite a richer cached session that already carries emp_id for Employee-backed services.
+        $existingCached = Cache::get($cacheKey);
+        if (!$empIdToCache && is_array($existingCached) && !empty($existingCached['emp_id'])) {
+            return $next($request);
+        }
+
+        Cache::put($cacheKey, [
             'jti' => $jti,
             'exp' => $payload['exp'],
-            'emp_id' => $user->emp_id ?? $user->id ?? null,
+            'emp_id' => $empIdToCache,
             'user' => $user instanceof AuthenticatedUserDto ? $user->toArray() : [
                 'emp_id' => $user->emp_id ?? null,
                 'id' => $user->id ?? $user->emp_id ?? null,

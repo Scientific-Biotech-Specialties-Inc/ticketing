@@ -64,15 +64,108 @@ class TicketNotificationService
         }
 
         try {
-            $channel = DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
+            $channel = \Illuminate\Support\Facades\Cache::remember("notification_channel:{$alertKey}", 60, function () use ($alertKey) {
+                return DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel') ?? 'both';
+            });
             if ($channel && in_array($channel, ['email', 'in_app', 'both'], true)) {
                 return $channel;
             }
         } catch (\Throwable $e) {
-            // Default to 'both' if table is unavailable
+            try {
+                $channel = DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
+                if ($channel && in_array($channel, ['email', 'in_app', 'both'], true)) {
+                    return $channel;
+                }
+            } catch (\Throwable $inner) {
+                // Default to 'both' if table is unavailable
+            }
         }
 
         return 'both';
+    }
+
+    /**
+     * Check whether in-app notifications are enabled in cached user preferences.
+     */
+    private function isInAppEnabledFor(int $recipientId, string $recipientType): bool
+    {
+        $prefKey = $recipientType === 'client'
+            ? "client:notification_preferences:{$recipientId}"
+            : ($recipientType === 'employee' ? "employee:notification_preferences:{$recipientId}" : null);
+
+        if (!$prefKey) {
+            return true;
+        }
+
+        try {
+            $prefs = \Illuminate\Support\Facades\Cache::store('redis')->get($prefKey);
+        } catch (\Throwable $e) {
+            $prefs = null;
+        }
+        if (!$prefs) {
+            $prefs = \Illuminate\Support\Facades\Cache::get($prefKey);
+        }
+
+        if ($prefs && isset($prefs['in_app']) && $prefs['in_app'] === false) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Bulk-insert in-app notifications for multiple recipients in a single query.
+     *
+     * @param array<int, array{id: int, type: string}> $recipients
+     */
+    public function notifyRecipientsBulk(
+        array $recipients,
+        string $title,
+        string $message,
+        ?int $ticketId = null,
+        ?array $data = null,
+        ?string $alertKey = null
+    ): void {
+        if (empty($recipients)) {
+            return;
+        }
+
+        $key = $alertKey ?? $this->inferAlertKey($title);
+        $channel = $this->getDeliveryChannel($key);
+
+        if ($channel === 'email') {
+            Log::info("In-app notifications for alert [{$key}] skipped due to 'email only' delivery channel setting.");
+            return;
+        }
+
+        $payloadData = $data ?? [];
+        $payloadData['type'] = $payloadData['type'] ?? $key;
+        $encodedData = json_encode($payloadData);
+        $now = now();
+
+        $rows = [];
+        foreach ($recipients as $r) {
+            $recipientId = (int) $r['id'];
+            $recipientType = (string) $r['type'];
+            if (!$this->isInAppEnabledFor($recipientId, $recipientType)) {
+                continue;
+            }
+            $rows[] = [
+                'recipient_id'   => $recipientId,
+                'recipient_type' => $recipientType,
+                'title'          => $title,
+                'message'        => $message,
+                'ticket_id'      => $ticketId,
+                'data'           => $encodedData,
+                'is_read'        => false,
+                'created_at'     => $now,
+                'updated_at'     => $now,
+            ];
+        }
+
+        if (!empty($rows)) {
+            DB::table('notifications')->insert($rows);
+        }
     }
 
     /**
@@ -317,59 +410,70 @@ class TicketNotificationService
         array $context = []
     ): void {
         $recipients = $this->resolveRecipientsForAlert($alertKey, $ticketId, $context);
-
-        // Fetch ticket details for email templates if ticketId is provided
-        $ticketTitle = '';
-        $categoryName = '';
-        $priorityName = '';
-        if ($ticketId) {
-            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
-            if ($ticket) {
-                $ticketTitle = $ticket->title ?? '';
-                $categoryName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
-                $priorityName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
-            }
+        if (empty($recipients)) {
+            return;
         }
 
-        foreach ($recipients as $r) {
-            // 1. In-app notification
-            $this->notifyRecipient(
-                $r['id'],
-                $r['type'],
-                $title,
-                $message,
-                $ticketId,
-                $data,
-                $alertKey
-            );
+        // 1. In-app notifications in a single bulk insert
+        $this->notifyRecipientsBulk(
+            $recipients,
+            $title,
+            $message,
+            $ticketId,
+            $data,
+            $alertKey
+        );
 
-            // 2. Email notification
-            if ($ticketId) {
-                if ($r['type'] === 'employee') {
-                    $this->sendTicketEmail(
-                        $r['id'],
-                        $title,
-                        $message,
-                        $ticketId,
-                        $ticketTitle,
-                        $categoryName,
-                        $priorityName,
-                        $alertKey,
-                        $data
-                    );
-                } else {
-                    $this->sendCustomerEmail(
-                        $r['id'],
-                        $title,
-                        $message,
-                        $ticketId,
-                        $ticketTitle,
-                        $categoryName,
-                        $priorityName,
-                        $alertKey,
-                        $data
-                    );
-                }
+        // 2. Email notifications (skip if delivery channel is in_app only)
+        if (!$ticketId || $this->getDeliveryChannel($alertKey) === 'in_app') {
+            return;
+        }
+
+        $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+        $ticketTitle = $ticket->title ?? '';
+        $ticketNumber = $ticket->ticket_number ?? null;
+        $categoryName = $ticket && $ticket->problem_category_ID
+            ? (DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '')
+            : '';
+        $priorityName = $ticket
+            ? (DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '')
+            : '';
+
+        $empIds = array_values(array_unique(array_map(
+            fn ($r) => (int) $r['id'],
+            array_filter($recipients, fn ($r) => $r['type'] === 'employee')
+        )));
+        $employeesById = !empty($empIds)
+            ? DB::table('employees')->whereIn('emp_id', $empIds)->get()->keyBy('emp_id')
+            : collect();
+
+        foreach ($recipients as $r) {
+            if ($r['type'] === 'employee') {
+                $this->sendTicketEmail(
+                    (int) $r['id'],
+                    $title,
+                    $message,
+                    $ticketId,
+                    $ticketTitle,
+                    $categoryName,
+                    $priorityName,
+                    $alertKey,
+                    $data,
+                    $employeesById->get((int) $r['id']),
+                    $ticketNumber
+                );
+            } else {
+                $this->sendCustomerEmail(
+                    (int) $r['id'],
+                    $title,
+                    $message,
+                    $ticketId,
+                    $ticketTitle,
+                    $categoryName,
+                    $priorityName,
+                    $alertKey,
+                    $data
+                );
             }
         }
     }
@@ -465,7 +569,7 @@ class TicketNotificationService
     /**
      * Notify customer (and requested_by employee if internal).
      */
-    public function notifyCustomer(int $customerId, string $title, string $message, ?int $ticketId = null, ?array $data = null, ?string $alertKey = null): void
+    public function notifyCustomer(int $customerId, string $title, string $message, ?int $ticketId = null, ?array $data = null, ?string $alertKey = null, ?int $actorClientId = null): void
     {
         $ticket = $ticketId
             ? DB::table('tickets')->where('ticket_ID', $ticketId)->first(['requested_by', 'is_internal'])
@@ -473,12 +577,12 @@ class TicketNotificationService
 
         // Internal tickets store a placeholder client in created_by; the real requester is requested_by.
         if (!$ticket || empty($ticket->is_internal)) {
+            $actingId = $actorClientId ?? $this->actingClientId();
             $clientIds = $ticketId
-                ? $this->customerRecipientIds($ticketId, $customerId, $this->actingClientId())
+                ? $this->customerRecipientIds($ticketId, $customerId, $actingId)
                 : [$customerId];
-            foreach ($clientIds as $clientId) {
-                $this->notifyRecipient($clientId, 'client', $title, $message, $ticketId, $data, $alertKey);
-            }
+            $recipients = array_map(fn ($id) => ['id' => (int) $id, 'type' => 'client'], $clientIds);
+            $this->notifyRecipientsBulk($recipients, $title, $message, $ticketId, $data, $alertKey);
         }
 
         if ($ticket && $ticket->requested_by) {
@@ -581,9 +685,11 @@ class TicketNotificationService
         string $category,
         string $priority,
         ?string $eventKey = null,
-        array $extraData = []
+        array $extraData = [],
+        ?object $prefetchedEmployee = null,
+        ?string $prefetchedTicketNumber = null
     ): void {
-        $employee = DB::table('employees')->where('emp_id', $empId)->first();
+        $employee = $prefetchedEmployee ?? DB::table('employees')->where('emp_id', $empId)->first();
         if (!$employee || !$employee->email) {
             return;
         }
@@ -611,7 +717,7 @@ class TicketNotificationService
             return;
         }
 
-        $savedNumber = DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_number');
+        $savedNumber = $prefetchedTicketNumber ?? DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_number');
         $ticketRef = $savedNumber ?: ('TKT-' . str_pad((string) $ticketId, 4, '0', STR_PAD_LEFT));
         $employeeBaseUrl = env('EMPLOYEE_PORTAL_URL', env('EMPLOYEE_FRONTEND_URL', 'http://localhost:5006/ticketing'));
         $ticketLink = rtrim($employeeBaseUrl, '/') . "/machine";
@@ -661,7 +767,8 @@ class TicketNotificationService
         string $category,
         string $priority,
         ?string $eventKey = null,
-        array $extraData = []
+        array $extraData = [],
+        ?int $actorClientId = null
     ): void {
         // Internal tickets: email the employee who filed it, never the placeholder client in created_by.
         $internal = DB::table('tickets')->where('ticket_ID', $ticketId)->first(['is_internal', 'requested_by']);
@@ -672,7 +779,7 @@ class TicketNotificationService
             return;
         }
 
-        foreach ($this->customerRecipientIds($ticketId, $customerId, $this->actingClientId()) as $clientId) {
+        foreach ($this->customerRecipientIds($ticketId, $customerId, $actorClientId ?? $this->actingClientId()) as $clientId) {
             $this->sendCustomerEmailTo($clientId, $subject, $message, $ticketId, $ticketTitle, $category, $priority, $eventKey, $extraData);
         }
     }

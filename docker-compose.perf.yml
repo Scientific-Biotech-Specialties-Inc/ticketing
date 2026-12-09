@@ -346,7 +346,7 @@ services:
     <<: *app
     image: ticketing-perf-customer-service
     pull_policy: never
-    command: ["php", "artisan", "queue:work", "redis", "--sleep=1", "--tries=3", "--timeout=90", "--max-jobs=1000", "--max-time=3600"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=customer-service", "--sleep=1", "--tries=3", "--timeout=90", "--max-jobs=1000", "--max-time=3600"]
     environment:
       <<: *app-env
     depends_on:
@@ -357,7 +357,7 @@ services:
     <<: *app
     image: ticketing-perf-ticket-service
     pull_policy: never
-    command: ["php", "artisan", "queue:work", "redis", "--sleep=1", "--tries=3", "--timeout=90", "--max-jobs=1000", "--max-time=3600"]
+    command: ["php", "artisan", "queue:work", "redis", "--queue=ticket-service", "--sleep=1", "--tries=3", "--timeout=90", "--max-jobs=1000", "--max-time=3600"]
     environment:
       <<: *app-env
     depends_on:

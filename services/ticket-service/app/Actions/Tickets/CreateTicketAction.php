@@ -5,6 +5,7 @@ namespace App\Actions\Tickets;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
+use App\Jobs\DispatchTicketCreatedSideEffectsJob;
 use App\Models\Client;
 use App\Services\CategoryVisibilityService;
 use App\Services\SLAService;
@@ -145,8 +146,6 @@ class CreateTicketAction
                 'created_at' => now(),
             ]);
 
-            $this->cacheService->clearTicketCaches();
-
             $createdTicket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
 
             return [
@@ -158,11 +157,12 @@ class CreateTicketAction
             ];
         });
 
+        $this->cacheService->forgetCachesForNewTicket((int) $result['ticket_id'], $validated['branch_id'] ?? null);
+
         // Bind attachments only after the ticket row is committed. attachment-service writes
         // ticket_attachments.ticket_id, whose foreign key on tickets would wait on our uncommitted
         // row while we wait on the HTTP call, stalling ticket creation until the 30s timeout.
         $attachmentIds = $validated['attachments'] ?? [];
-        // Spec 0043 AC-14 instrumentation: times the steps between commit and the `created` broadcast.
         $bindStartedAt = microtime(true);
         if (!empty($attachmentIds)) {
             try {
@@ -191,73 +191,27 @@ class CreateTicketAction
     }
 
     /**
-     * Post-commit side effects of a new customer ticket: CS new_ticket alert, customer notification
-     * and email, the realtime `created` broadcast, and the welcome chat message.
-     * Each step is non-blocking so a downstream failure never undoes a committed ticket.
+     * Post-commit side effects of a new customer ticket: queued off the HTTP response path
+     * so downstream mail/broadcast calls never stall ticket creation or tie up PHP workers.
      */
     protected function dispatchCreatedSideEffects(array $result, array $validated, int $clientId, string $finalTitle, string $ticketNumber): void
     {
         $ticketId = (int) $result['ticket_id'];
-        $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
-        $clientName = DB::table('clients')->where('id', $clientId)->value('client_name') ?? 'Customer';
         $ticketRow = $result['ticket'] ?? [];
+        $categoryId = isset($validated['problem_category_ID']) ? (int) $validated['problem_category_ID'] : null;
+        $priorityId = (int) ($ticketRow['priority_ID'] ?? ($validated['priority_ID'] ?? 1));
+        $statusId = (int) ($ticketRow['ticket_status_ID'] ?? ($validated['ticket_status_ID'] ?? 1));
 
-        try {
-            $this->notificationService->dispatchAlert(
-                'new_ticket',
-                'New Ticket Created',
-                "New Ticket {$ticketRef}: \"{$finalTitle}\" has been created by {$clientName}.",
-                $ticketId,
-                ['ticket_id' => $ticketId, 'title' => $finalTitle]
-            );
-
-            $this->notificationService->notifyCustomer(
-                $clientId,
-                'Ticket Created',
-                "Your ticket {$ticketRef}: \"{$finalTitle}\" has been created successfully. Our team will review it shortly.",
-                $ticketId
-            );
-
-            $categoryName = !empty($validated['problem_category_ID'])
-                ? (DB::table('problem_categories')->where('problem_category_ID', $validated['problem_category_ID'])->value('category_name') ?? '')
-                : 'Unclassified';
-            $priorityName = DB::table('ticket_priorities')->where('priority_ID', $ticketRow['priority_ID'] ?? ($validated['priority_ID'] ?? 1))->value('priority_name') ?? '';
-            $this->notificationService->sendCustomerEmail(
-                $clientId,
-                'Ticket Created',
-                "Your ticket {$ticketNumber}: \"{$finalTitle}\" has been created successfully.",
-                $ticketId,
-                $finalTitle,
-                $categoryName,
-                $priorityName
-            );
-        } catch (\Throwable $e) {
-            Log::error('CreateTicketAction: Failed to dispatch creation notifications: ' . $e->getMessage());
-        }
-
-        try {
-            $statusName = DB::table('ticket_statuses')->where('ticket_status_ID', $ticketRow['ticket_status_ID'] ?? null)->value('status_name') ?? 'Open';
-            $this->notificationService->broadcastTicketChange('created', $ticketId, [
-                'status' => $statusName,
-                'title' => $finalTitle,
-                'customer_id' => $clientId,
-            ]);
-        } catch (\Throwable $e) {
-            Log::error('CreateTicketAction: Failed to broadcast ticket creation: ' . $e->getMessage());
-        }
-
-        try {
-            Http::withHeaders([
-                'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
-                'message' => "Hi! I am the Customer Support Assistant. A representative will be with you shortly. For your reference, this chat is for your ticket: {$ticketNumber}.",
-                'sender_name' => 'Customer Support Assistant',
-                'sender_type' => 'cs',
-                'sender_id' => null,
-            ]);
-        } catch (\Throwable $e) {
-            Log::error('CreateTicketAction: Failed to send initial chat message: ' . $e->getMessage());
-        }
+        DispatchTicketCreatedSideEffectsJob::dispatch(
+            $ticketId,
+            $ticketNumber,
+            $finalTitle,
+            $clientId,
+            false,
+            $categoryId,
+            $priorityId,
+            $statusId
+        );
     }
 }
 
