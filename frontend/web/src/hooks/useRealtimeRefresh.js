@@ -64,7 +64,7 @@ export default function useRealtimeRefresh({
 
     const timer = effectiveIntervalMs
       ? setInterval(() => {
-          const context = { forceRefresh: true, source: 'poll' };
+          const context = { forceRefresh: false, source: 'poll' };
 
           if (typeof shouldRefreshRef.current === 'function' && !shouldRefreshRef.current(context)) {
             onRefreshAvailableRef.current?.(context);

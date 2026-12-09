@@ -145,7 +145,7 @@ services:
       REVERB_APP_SECRET: ${REVERB_APP_SECRET:-local}
       REVERB_HOST: reverb
       REVERB_PORT: 6001
-    command: php artisan queue:work redis --sleep=1 --tries=3 --timeout=90 --max-jobs=1000 --max-time=3600
+    command: php artisan queue:work redis --queue=customer-service --sleep=1 --tries=3 --timeout=90 --max-jobs=1000 --max-time=3600
     depends_on:
       db:
         condition: service_healthy
@@ -277,7 +277,7 @@ services:
       REVERB_APP_SECRET: ${REVERB_APP_SECRET:-local}
       REVERB_HOST: reverb
       REVERB_PORT: 6001
-    command: php artisan queue:work redis --sleep=1 --tries=3 --timeout=90 --max-jobs=1000 --max-time=3600
+    command: php artisan queue:work redis --queue=ticket-service --sleep=1 --tries=3 --timeout=90 --max-jobs=1000 --max-time=3600
     depends_on:
       db:
         condition: service_healthy

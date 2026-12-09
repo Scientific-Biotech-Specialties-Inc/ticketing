@@ -318,7 +318,7 @@ class TicketConfigurationService
     {
         $default = 5;
         try {
-            return (int) Cache::remember('ticket:config:file_limits:max_count', 30, function () use ($default) {
+            return (int) Cache::remember('ticket:config:file_limits:max_count', 300, function () use ($default) {
                 $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
                 $response = Http::timeout(5)->get("{$configUrl}/api/ticket-configurations/file_limits");
                 if ($response->successful()) {

@@ -63,6 +63,38 @@ class TicketDashboardService
     }
 
     /**
+     * Cache remember with short mutex lock so concurrent misses do not trigger a stampede.
+     */
+    private function rememberWithLock(string $key, int $ttlSeconds, callable $resolver)
+    {
+        $cached = Cache::get($key);
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        try {
+            $lock = Cache::lock("lock:{$key}", 10);
+            if ($lock->block(5)) {
+                try {
+                    $cached = Cache::get($key);
+                    if ($cached !== null) {
+                        return $cached;
+                    }
+                    $value = $resolver();
+                    Cache::put($key, $value, $ttlSeconds);
+                    return $value;
+                } finally {
+                    $lock->release();
+                }
+            }
+        } catch (\Throwable $e) {
+            // Fall through to standard Cache::remember if lock provider is unavailable
+        }
+
+        return Cache::remember($key, $ttlSeconds, $resolver);
+    }
+
+    /**
      * The customer's dashboard covers every ticket filed by any account of their hospital, so it is
      * cached per hospital (org_{id}), or per account (client_{id}) when the account has no hospital.
      */
@@ -79,7 +111,7 @@ class TicketDashboardService
         }
         $filterKey = $hasFilters ? md5(json_encode($filters)) : 'none';
 
-        $summary = Cache::remember("customer_dashboard_counts_{$scopeKey}", 60, function () use ($memberIds) {
+        $summary = $this->rememberWithLock("customer_dashboard_counts_{$scopeKey}", 60, function () use ($memberIds) {
             $statusCounts = DB::table('tickets as t')
                 ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
                 ->select('ts.status_name', DB::raw('COUNT(*) as total'))
@@ -114,20 +146,6 @@ class TicketDashboardService
                 ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
                 ->leftJoin('ticket_priorities as tp', 'tp.priority_ID', '=', 't.priority_ID')
                 ->leftJoin('employees as e', 'e.emp_id', '=', 't.assigned_to')
-                // Spec 0038 AC-13: join only the first active assignment per ticket, so a
-                // ticket with several assignees appears once in the recent list.
-                ->leftJoinSub(
-                    DB::table('ticket_assignments')
-                        ->whereNull('completed_at')
-                        ->select('ticket_ID', DB::raw('MIN(assignment_ID) as first_assignment_ID'))
-                        ->groupBy('ticket_ID'),
-                    'ta_first',
-                    'ta_first.ticket_ID',
-                    '=',
-                    't.ticket_ID'
-                )
-                ->leftJoin('ticket_assignments as ta', 'ta.assignment_ID', '=', 'ta_first.first_assignment_ID')
-                ->leftJoin('employees as e_ta', 'e_ta.emp_id', '=', 'ta.employee_ID')
                 ->select(
                     't.ticket_ID',
                     't.ticket_status_ID as cs_label_status_ID',
@@ -146,11 +164,15 @@ class TicketDashboardService
                     DB::raw("COALESCE(pc.category_name, 'Unclassified') as category_name"),
                     'tp.priority_name',
                     'tp.color_code as priority_color',
-                    DB::raw("COALESCE(CONCAT(e.first_name, ' ', e.last_name), CONCAT(e_ta.first_name, ' ', e_ta.last_name)) as assigned_employee_name"),
+                    DB::raw("CONCAT(e.first_name, ' ', e.last_name) as direct_assignee_name"),
                     't.created_by'
                 )
                 ->whereIn('t.created_by', $memberIds)
                 ->where('t.is_internal', false);
+
+            if (DB::getDriverName() === 'mysql') {
+                $query->useIndex('idx_tickets_customer_recent');
+            }
 
             // TS021: Combinable AND filters
             if (!empty($filters['search'])) {
@@ -200,43 +222,75 @@ class TicketDashboardService
                 $query->where('t.created_at', '<=', Carbon::parse($filters['date_to'])->endOfDay());
             }
 
-            return $query->orderByDesc('t.created_at')
+            $rows = $query->orderByDesc('t.created_at')
                 ->orderByDesc('t.ticket_ID')
                 ->limit($limit)
                 ->get()
                 ->unique('ticket_ID')
-                ->map(fn ($row) => [
-                    'id' => TicketNumberGeneratorService::refFor($row->ticket_ID, $row->ticket_number ?? null),
-                    'ticket_ID' => $row->ticket_ID,
-                    'machine_ID' => $row->machine_ID,
-                    'machine_name' => $row->machine_name,
-                    'equipment_type' => $row->equipment_type ?: 'Medical Equipment',
-                    'equipmentType' => $row->equipment_type ?: 'Medical Equipment',
-                    'title' => $row->title,
-                    'description' => $row->description,
-                    'category' => $row->category_name,
-                    'equipment' => $row->machine_name . ' - ' . $row->serial_number,
-                    'status' => $row->status_name,
-                    'custom_status' => CustomStatusLabel::forTicket((object) ['custom_status_id' => $row->custom_status_id ?? null, 'ticket_status_ID' => $row->cs_label_status_ID ?? 0]),
-                    'priority' => $row->priority_name ?? 'Low',
-                    'priority_color' => $row->priority_color ?? null,
-                    'date_created' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
-                    'last_updated' => ($row->updated_at ?? $row->created_at) ? Carbon::parse($row->updated_at ?? $row->created_at)->toIso8601String() : null,
-                    'created_at' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
-                    'updated_at' => $row->updated_at ? Carbon::parse($row->updated_at)->toIso8601String() : null,
-                    'assigned_to' => $row->assigned_to,
-                    'assigned_employee' => $row->assigned_employee_name,
-                    'assigned_employee_name' => $row->assigned_employee_name,
-                    'assigned_to_name' => $row->assigned_employee_name,
-                    'created_by' => (int) $row->created_by,
-                ])
+                ->values();
+
+            // Batch-load the first active assignment name only for returned rows without a direct assignee.
+            $missingAssigneeTicketIds = $rows
+                ->filter(fn ($row) => empty($row->direct_assignee_name))
+                ->pluck('ticket_ID')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            $fallbackAssignees = [];
+            if (!empty($missingAssigneeTicketIds)) {
+                $firstAssignmentIds = DB::table('ticket_assignments')
+                    ->whereIn('ticket_ID', $missingAssigneeTicketIds)
+                    ->whereNull('completed_at')
+                    ->select('ticket_ID', DB::raw('MIN(assignment_ID) as first_assignment_ID'))
+                    ->groupBy('ticket_ID')
+                    ->pluck('first_assignment_ID')
+                    ->all();
+
+                if (!empty($firstAssignmentIds)) {
+                    $fallbackAssignees = DB::table('ticket_assignments as ta')
+                        ->join('employees as e', 'e.emp_id', '=', 'ta.employee_ID')
+                        ->whereIn('ta.assignment_ID', $firstAssignmentIds)
+                        ->select('ta.ticket_ID', DB::raw("CONCAT(e.first_name, ' ', e.last_name) as assignee_name"))
+                        ->pluck('assignee_name', 'ticket_ID')
+                        ->all();
+                }
+            }
+
+            return $rows->map(function ($row) use ($fallbackAssignees) {
+                    $assignedName = $row->direct_assignee_name ?: ($fallbackAssignees[(int) $row->ticket_ID] ?? null);
+                    return [
+                        'id' => TicketNumberGeneratorService::refFor($row->ticket_ID, $row->ticket_number ?? null),
+                        'ticket_ID' => $row->ticket_ID,
+                        'machine_ID' => $row->machine_ID,
+                        'machine_name' => $row->machine_name,
+                        'equipment_type' => $row->equipment_type ?: 'Medical Equipment',
+                        'equipmentType' => $row->equipment_type ?: 'Medical Equipment',
+                        'title' => $row->title,
+                        'description' => $row->description,
+                        'category' => $row->category_name,
+                        'equipment' => $row->machine_name . ' - ' . $row->serial_number,
+                        'status' => $row->status_name,
+                        'custom_status' => CustomStatusLabel::forTicket((object) ['custom_status_id' => $row->custom_status_id ?? null, 'ticket_status_ID' => $row->cs_label_status_ID ?? 0]),
+                        'priority' => $row->priority_name ?? 'Low',
+                        'priority_color' => $row->priority_color ?? null,
+                        'date_created' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
+                        'last_updated' => ($row->updated_at ?? $row->created_at) ? Carbon::parse($row->updated_at ?? $row->created_at)->toIso8601String() : null,
+                        'created_at' => $row->created_at ? Carbon::parse($row->created_at)->toIso8601String() : null,
+                        'updated_at' => $row->updated_at ? Carbon::parse($row->updated_at)->toIso8601String() : null,
+                        'assigned_to' => $row->assigned_to,
+                        'assigned_employee' => $assignedName,
+                        'assigned_employee_name' => $assignedName,
+                        'assigned_to_name' => $assignedName,
+                        'created_by' => (int) $row->created_by,
+                    ];
+                })
                 ->values()
                 ->toArray();
         };
 
         $recentTickets = $hasFilters
             ? $fetchQuery()
-            : Cache::remember("customer_dashboard_recent_{$scopeKey}_{$limit}", 60, $fetchQuery);
+            : $this->rememberWithLock("customer_dashboard_recent_{$scopeKey}_{$limit}", 60, $fetchQuery);
 
         return [
             'summary' => $summary,
@@ -442,9 +496,11 @@ class TicketDashboardService
     {
         $hasFilters = !empty(array_filter($filters, fn($v) => $v !== null && $v !== ''));
         $filterKey = $hasFilters ? md5(json_encode($filters)) : 'none';
-        $cacheKey = "cs_incoming_tickets_{$perPage}_{$typeFilter}_{$page}_{$filterKey}";
+        $branchScope = $filters['branch_scope'] ?? CsBranchScope::ALL;
+        $version = app(TicketCacheService::class)->csIncomingVersion($branchScope === CsBranchScope::ALL ? 'all' : $branchScope);
+        $cacheKey = "cs_incoming_tickets_v{$version}_{$perPage}_{$typeFilter}_{$page}_{$filterKey}";
 
-        $fetchQuery = function () use ($perPage, $typeFilter, $page, $filters) {
+        $fetchQuery = function () use ($perPage, $typeFilter, $page, $filters, $version, $branchScope) {
             $query = DB::table('tickets as t')
                 ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
                 ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
@@ -526,9 +582,6 @@ class TicketDashboardService
             // The viewer's branch limit goes on before the tab counts so they only count this branch.
             app(CsBranchScope::class)->apply($query, $filters['branch_scope'] ?? CsBranchScope::ALL);
 
-            // Spec 0037 (AC-14, AC-16): the CS queue tabs. No scope keeps the old
-            // behaviour (every ticket), which CS History, the manager pages, and
-            // Messaging rely on.
             $scope = $filters['scope'] ?? null;
             if ($scope === 'incoming') {
                 $this->applyIncomingScope($query);
@@ -536,8 +589,42 @@ class TicketDashboardService
                 $this->applyAssignedScope($query);
             }
 
-            // Tab counts cover the whole scope, before any filter, as the tabs always have.
-            $tabCounts = $scope ? $this->csTabCounts(clone $query, $scope) : null;
+            $hasSearchOrDropdownFilters = !empty(array_filter(
+                array_diff_key($filters, ['scope' => true, 'branch_scope' => true, 'tab' => true, 'sort_by' => true, 'sort_dir' => true]),
+                fn ($v) => $v !== null && $v !== ''
+            ));
+            $scopeSummaryKey = 'cs_incoming_scope_summary_v' . $version . '_' . $typeFilter . '_' . md5(json_encode([
+                'scope' => $scope,
+                'branch_scope' => $branchScope,
+            ]));
+
+            // Lightweight 2-table base query for counting, SLA summary, and deferred-join ID lookup.
+            $lightQuery = null;
+            if (!$hasSearchOrDropdownFilters) {
+                $lightQuery = DB::table('tickets as t')
+                    ->join('ticket_statuses as ts', 'ts.ticket_status_ID', '=', 't.ticket_status_ID')
+                    ->where('ts.status_name', '!=', 'Discarded');
+                if ($typeFilter === 'internal') {
+                    $lightQuery->where('t.is_internal', true);
+                } elseif ($typeFilter === 'external') {
+                    $lightQuery->where('t.is_internal', false);
+                }
+                app(CsBranchScope::class)->apply($lightQuery, $branchScope);
+                if ($scope === 'incoming') {
+                    $this->applyIncomingScope($lightQuery);
+                } elseif ($scope === 'assigned') {
+                    $this->applyAssignedScope($lightQuery);
+                }
+            }
+
+            $tabCounts = null;
+            if ($scope) {
+                if ($lightQuery !== null) {
+                    $tabCounts = Cache::remember($scopeSummaryKey . ':tabs', 30, fn () => $this->csTabCounts(clone $lightQuery, $scope));
+                } else {
+                    $tabCounts = $this->csTabCounts(clone $query, $scope);
+                }
+            }
 
             // TS023: Search and combinable filters. Every word must match some field.
             if (!empty($filters['search'])) {
@@ -613,22 +700,35 @@ class TicketDashboardService
 
             if (!empty($filters['assignment'])) {
                 $this->applyAssignmentFilter($query, (string) $filters['assignment']);
+                if ($lightQuery !== null) {
+                    $this->applyAssignmentFilter($lightQuery, (string) $filters['assignment']);
+                }
             }
 
             if ($scope && !empty($filters['tab'])) {
                 $this->applyCsTab($query, $scope, (string) $filters['tab']);
+                if ($lightQuery !== null) {
+                    $this->applyCsTab($lightQuery, $scope, (string) $filters['tab']);
+                }
             }
 
-            // Spec 0037 (AC-13): one SLA rule. The same CASE expression drives the summary
-            // counts, the sla_status filter, and (through computeTicketSlaMetrics) the row badges.
             [$slaKeySql, $slaKeyBindings] = $this->slaService->slaStatusKeySql('t', 'ts');
 
             // Summary counts over the filtered scope, before the SLA filter and pagination.
-            $summaryRows = DB::query()
-                ->fromSub((clone $query)->select('t.ticket_ID')->selectRaw("{$slaKeySql} as sla_key", $slaKeyBindings), 'scoped')
-                ->select('sla_key', DB::raw('COUNT(*) as aggregate'))
-                ->groupBy('sla_key')
-                ->pluck('aggregate', 'sla_key');
+            $summarySourceQuery = $lightQuery ?? $query;
+            $computeSlaSummary = function () use ($summarySourceQuery, $slaKeySql, $slaKeyBindings) {
+                return DB::query()
+                    ->fromSub((clone $summarySourceQuery)->select('t.ticket_ID')->selectRaw("{$slaKeySql} as sla_key", $slaKeyBindings), 'scoped')
+                    ->select('sla_key', DB::raw('COUNT(*) as aggregate'))
+                    ->groupBy('sla_key')
+                    ->pluck('aggregate', 'sla_key')
+                    ->all();
+            };
+
+            $canReuseScopeSlaSummary = $lightQuery !== null && empty($filters['tab']) && empty($filters['assignment']);
+            $summaryRows = collect($canReuseScopeSlaSummary
+                ? Cache::remember($scopeSummaryKey . ':sla', 30, $computeSlaSummary)
+                : $computeSlaSummary());
 
             $slaSummary = [
                 'total' => (int) $summaryRows->sum(),
@@ -650,30 +750,54 @@ class TicketDashboardService
             $slaFilterKey = SLAService::normalizeSlaFilterKey($filters['sla_status'] ?? null);
             if ($slaFilterKey !== null && $slaFilterKey !== 'invalid') {
                 $query->whereRaw("{$slaKeySql} = ?", array_merge($slaKeyBindings, [$slaFilterKey]));
+                if ($lightQuery !== null) {
+                    $lightQuery->whereRaw("{$slaKeySql} = ?", array_merge($slaKeyBindings, [$slaFilterKey]));
+                }
             }
 
             // Sorting
             $sortBy = $filters['sort_by'] ?? null;
             $sortDir = strtolower($filters['sort_dir'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
 
-            if ($sortBy === 'sla_urgent') {
-                // Breached first, then At Risk, then everything else; soonest due date first within each.
-                $query->orderByRaw("FIELD({$slaKeySql}, 'at_risk', 'breached') DESC", $slaKeyBindings)
-                    ->orderByRaw('t.resolution_due_at IS NULL')
-                    ->orderBy('t.resolution_due_at', 'asc');
-            } elseif ($sortBy === 'sla_due_date' || $sortBy === 'resolution_due_at' || $sortBy === 'due_date') {
-                // Tickets with no due date sort last (spec 0037: no guessed 48 hour deadline).
-                $query->orderByRaw('t.resolution_due_at IS NULL')->orderBy('t.resolution_due_at', $sortDir);
-            } elseif ($sortBy === 'sla_status') {
-                $query->orderByRaw(
-                    "FIELD({$slaKeySql}, 'breached', 'at_risk', 'on_track', 'paused', 'compliant', 'no_sla', 'unavailable') " . ($sortDir === 'asc' ? 'ASC' : 'DESC'),
-                    $slaKeyBindings
-                );
-            } else {
-                $query->orderByDesc(DB::raw('COALESCE(t.updated_at, t.created_at)'));
-            }
+            $applySort = function ($target) use ($sortBy, $sortDir, $slaKeySql, $slaKeyBindings) {
+                if ($sortBy === 'sla_urgent') {
+                    $target->orderByRaw("FIELD({$slaKeySql}, 'at_risk', 'breached') DESC", $slaKeyBindings)
+                        ->orderByRaw('t.resolution_due_at IS NULL')
+                        ->orderBy('t.resolution_due_at', 'asc');
+                } elseif ($sortBy === 'sla_due_date' || $sortBy === 'resolution_due_at' || $sortBy === 'due_date') {
+                    $target->orderByRaw('t.resolution_due_at IS NULL')->orderBy('t.resolution_due_at', $sortDir);
+                } elseif ($sortBy === 'sla_status') {
+                    $target->orderByRaw(
+                        "FIELD({$slaKeySql}, 'breached', 'at_risk', 'on_track', 'paused', 'compliant', 'no_sla', 'unavailable') " . ($sortDir === 'asc' ? 'ASC' : 'DESC'),
+                        $slaKeyBindings
+                    );
+                } else {
+                    $target->orderByDesc('t.updated_at')->orderByDesc('t.ticket_ID');
+                }
+            };
 
-            $paginated = $query->paginate($perPage, ['*'], 'page', $page);
+            if ($lightQuery !== null) {
+                $applySort($lightQuery);
+                $total = ($scope && empty($filters['tab']) && empty($filters['assignment']) && ($slaFilterKey === null || $slaFilterKey === 'invalid') && $tabCounts !== null)
+                    ? (int) ($tabCounts['all'] ?? 0)
+                    : (int) (clone $lightQuery)->count();
+
+                $pageIds = $total > 0
+                    ? (clone $lightQuery)->forPage($page, $perPage)->pluck('t.ticket_ID')->map(fn ($id) => (int) $id)->all()
+                    : [];
+
+                if (!empty($pageIds)) {
+                    $rowsById = (clone $query)->whereIn('t.ticket_ID', $pageIds)->get()->keyBy('ticket_ID');
+                    $orderedItems = collect($pageIds)->map(fn ($id) => $rowsById->get($id))->filter()->values();
+                } else {
+                    $orderedItems = collect();
+                }
+
+                $paginated = new \Illuminate\Pagination\LengthAwarePaginator($orderedItems, $total, $perPage, $page);
+            } else {
+                $applySort($query);
+                $paginated = $query->paginate($perPage, ['*'], 'page', $page);
+            }
 
             $rows = collect($paginated->items());
             $ticketIds = $rows->pluck('ticket_ID')->toArray();
@@ -861,7 +985,7 @@ class TicketDashboardService
         } else {
             $result = $hasFilters
                 ? $fetchQuery()
-                : Cache::remember($cacheKey, 60, $fetchQuery);
+                : $this->rememberWithLock($cacheKey, 60, $fetchQuery);
         }
 
         // Stamped outside the cache so countdowns line up with the server clock.
@@ -1115,7 +1239,7 @@ class TicketDashboardService
             Cache::forget($cacheKey);
         }
 
-        return Cache::remember($cacheKey, 60, function () use ($branch, $preset, $dateFrom, $dateTo) {
+        return $this->rememberWithLock($cacheKey, 60, function () use ($branch, $preset, $dateFrom, $dateTo) {
             return $this->computeAdminDashboardData($branch, $preset, $dateFrom, $dateTo);
         });
     }

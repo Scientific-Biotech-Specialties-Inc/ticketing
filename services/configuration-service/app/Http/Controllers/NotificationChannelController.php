@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\NotificationChannel;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -88,6 +89,8 @@ class NotificationChannelController extends Controller
         $channel->update([
             'channel' => $newChannel,
         ]);
+        Cache::forget("config:notification_channel:{$alertKey}");
+        Cache::forget("notification_channel:{$alertKey}");
 
         $this->logAudit(
             $request,
@@ -148,6 +151,8 @@ class NotificationChannelController extends Controller
                 $newChannel = $channelsData[$key];
                 if ($model->channel !== $newChannel) {
                     $model->update(['channel' => $newChannel]);
+                    Cache::forget("config:notification_channel:{$key}");
+                    Cache::forget("notification_channel:{$key}");
                     $updatedCount++;
                 }
             }
@@ -184,6 +189,8 @@ class NotificationChannelController extends Controller
         DB::transaction(function () use ($channels) {
             foreach ($channels as $c) {
                 $c->update(['channel' => $c->default_channel]);
+                Cache::forget("config:notification_channel:{$c->alert_key}");
+                Cache::forget("notification_channel:{$c->alert_key}");
             }
         });
 

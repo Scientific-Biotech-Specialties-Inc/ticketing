@@ -32,12 +32,12 @@ const PAGES = {
     const list = (path, name) => call('GET', `${STAFF_URL}/${path}`, name, me, { kind: 'list' });
     const queue = (scope) => {
       const calls = [
-        list(`ticket/cs-incoming?scope=${scope}&page=1&limit=10&forceRefresh=true`, `cs ${scope} queue`),
+        list(`ticket/cs-incoming?scope=${scope}&page=1&limit=10`, `cs ${scope} queue`),
         list('customer/employee-statuses', 'employee statuses'),
       ];
       return { calls, poll: calls };
     };
-    const history = [list('ticket/cs-incoming?limit=150&page=1&forceRefresh=true', 'cs history')];
+    const history = [list('ticket/cs-incoming?limit=150&page=1', 'cs history')];
     const [incoming, assigned] = [queue('incoming'), queue('assigned')];
     // Agents spend most of their time in the two queues.
     return [incoming, incoming, incoming, incoming, incoming, assigned, assigned, assigned, { calls: history, poll: history }];
@@ -55,15 +55,19 @@ const PAGES = {
       { calls: [tickets('limit=5', 'customer dashboard', 'dashboard')], poll: [] },
       {
         calls: [tickets('limit=100', 'my tickets', 'list')],
-        poll: [tickets('limit=100&forceRefresh=true', 'my tickets', 'list')],
-        // My Tickets asks for the feedback of every closed ticket, one request each, up to 50.
-        after: ([response]) =>
-          ticketsIn(response)
+        poll: [tickets('limit=100', 'my tickets', 'list')],
+        // My Tickets asks for the feedback of every closed ticket in one batch request.
+        after: ([response]) => {
+          const closedIds = ticketsIn(response)
             .filter((ticket) => ticket.status === 'Closed')
             .slice(0, 50)
-            .map(({ ticket_ID: id }) =>
-              call('GET', `${CUSTOMER_URL}/analytics/feedback/ticket/${id}`, 'ticket feedback', me, { mayBeMissing: true }),
-            ),
+            .map(({ ticket_ID: id }) => id)
+            .filter(Boolean);
+          if (!closedIds.length) return [];
+          return [
+            call('GET', `${CUSTOMER_URL}/analytics/feedback/tickets?ticket_ids=${closedIds.join(',')}`, 'ticket feedback', me),
+          ];
+        },
       },
     ];
   },
