@@ -37,4 +37,12 @@ return [
         'enforce' => (bool) env('TICKETING_EDGE_ENFORCE', false),
     ],
 
+    // Optional override of the per minute `api` rate limit. Empty keeps the built in limit.
+    'api_rate_limit' => env('API_RATE_LIMIT_PER_MINUTE'),
+
+    // Brevo REST API address. Performance tests point it at a local stub.
+    'brevo' => [
+        'base_url' => rtrim((string) (env('BREVO_BASE_URL') ?: 'https://api.brevo.com/v3'), '/'),
+    ],
+
 ];

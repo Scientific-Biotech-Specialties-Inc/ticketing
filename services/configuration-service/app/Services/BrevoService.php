@@ -54,7 +54,7 @@ class BrevoService implements EmailProvider
         }
 
         try {
-            $response = $this->client($key, 8)->get(self::API_BASE . '/account');
+            $response = $this->client($key, 8)->get($this->baseUrl() . '/account');
 
             if ($response->successful()) {
                 return ['valid' => true, 'error' => null];
@@ -122,7 +122,7 @@ class BrevoService implements EmailProvider
         }
 
         try {
-            $response = $this->client(trim($apiKey), 10)->post(self::API_BASE . '/smtp/email', [
+            $response = $this->client(trim($apiKey), 10)->post($this->baseUrl() . '/smtp/email', [
                 'sender'      => $sender,
                 'to'          => [['email' => trim($toEmail)]],
                 'subject'     => $subject,
@@ -151,6 +151,11 @@ class BrevoService implements EmailProvider
 
             return ['success' => false, 'id' => null, 'error' => 'Failed to reach Brevo: ' . $e->getMessage()];
         }
+    }
+
+    protected function baseUrl(): string
+    {
+        return (string) config('services.brevo.base_url', self::API_BASE);
     }
 
     protected function client(string $apiKey, int $timeout)

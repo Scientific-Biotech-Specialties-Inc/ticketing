@@ -17,6 +17,8 @@ ARG VITE_APP_MODE=customer
 # Public URL of the customer portal. The employee build uses it to send customer accounts to their own
 # portal. Empty keeps the localhost port fallback (5005 -> 5006) in WrongPortal/AuthContext.
 ARG VITE_CUSTOMER_PORTAL_URL=
+# Set to false to build without WebSocket connections. Empty keeps the normal behavior.
+ARG VITE_REALTIME_ENABLED=
 
 # Expose them to the build process
 ENV VITE_API_URL=$VITE_API_URL
@@ -28,6 +30,7 @@ ENV VITE_REVERB_PORT=$VITE_REVERB_PORT
 ENV VITE_BASE_PATH=$VITE_BASE_PATH
 ENV VITE_APP_MODE=$VITE_APP_MODE
 ENV VITE_CUSTOMER_PORTAL_URL=$VITE_CUSTOMER_PORTAL_URL
+ENV VITE_REALTIME_ENABLED=$VITE_REALTIME_ENABLED
 
 RUN npm run build
 

@@ -71,4 +71,7 @@ return [
         'enforce' => (bool) env('TICKETING_EDGE_ENFORCE', false),
     ],
 
+    // Optional override of the per minute `api` rate limit. Empty keeps the built in limit.
+    'api_rate_limit' => env('API_RATE_LIMIT_PER_MINUTE'),
+
 ];
