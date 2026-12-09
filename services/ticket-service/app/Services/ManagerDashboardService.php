@@ -67,6 +67,30 @@ class ManagerDashboardService
             Cache::forget($cacheKey);
         }
 
+        $cached = Cache::get($cacheKey);
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        try {
+            $lock = Cache::lock("lock:{$cacheKey}", 10);
+            if ($lock->block(5)) {
+                try {
+                    $cached = Cache::get($cacheKey);
+                    if ($cached !== null) {
+                        return $cached;
+                    }
+                    $value = $this->compute($department, $isBranchMode, $branch);
+                    Cache::put($cacheKey, $value, self::CACHE_TTL);
+                    return $value;
+                } finally {
+                    $lock->release();
+                }
+            }
+        } catch (\Throwable $e) {
+            // Fall through to standard Cache::remember
+        }
+
         return Cache::remember($cacheKey, self::CACHE_TTL, function () use ($department, $isBranchMode, $branch) {
             return $this->compute($department, $isBranchMode, $branch);
         });

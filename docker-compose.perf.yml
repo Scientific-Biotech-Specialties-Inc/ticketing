@@ -1,0 +1,529 @@
+# Isolated performance test stack. Start it with: node perf/perf.mjs up   (see perf/README.md)
+#
+# Standalone on purpose: do not merge it with docker-compose.yml or docker-compose.prod.yml.
+#   * Own MySQL, Redis and MongoDB, in volumes that belong to the ticketing-perf project.
+#   * perf-internal has no route to the internet, so no setting can reach Azure, Brevo or Gemini.
+#   * Only the portals and the gateway join perf-edge, which publishes on localhost. They are plain
+#     nginx and forward only to the services in this file.
+#   * Service images build from perf/.build, which perf.mjs fills the way CI does: repo files plus the
+#     shared packages, without local keys or .env files.
+#   * Every key and token is generated into the perf_keys and perf_tokens volumes, never into the repo.
+
+name: ticketing-perf
+
+x-app-env: &app-env
+  APP_ENV: production
+  APP_DEBUG: "false"
+  LOG_CHANNEL: stderr
+  DB_CONNECTION: mysql
+  DB_HOST: db
+  DB_PORT: 3306
+  DB_DATABASE: ticketing_system_perf
+  DB_USERNAME: root
+  DB_PASSWORD: perf
+  CACHE_DRIVER: redis
+  SESSION_DRIVER: redis
+  QUEUE_CONNECTION: redis
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  AUTH_REDIS_HOST: redis
+  BROADCAST_DRIVER: reverb
+  REVERB_APP_ID: perf
+  REVERB_APP_KEY: perf
+  REVERB_APP_SECRET: perf
+  REVERB_HOST: reverb
+  REVERB_PORT: 6001
+  REVERB_SCHEME: http
+  MAIL_MAILER: log
+  TICKETING_EDGE_ENFORCE: "true"
+  CUSTOMER_SERVICE_URL: http://customer-service:8000
+  # High by default, so runs measure speed instead of 429 answers. Set PERF_API_RATE_LIMIT to an
+  # empty value to test with the normal limits.
+  API_RATE_LIMIT_PER_MINUTE: ${PERF_API_RATE_LIMIT-1000000}
+
+# run-with-keys (written by keygen) loads APP_KEY and the internal tokens, installs the test key
+# pairs, then runs the given command.
+x-app: &app
+  restart: unless-stopped
+  entrypoint: ["sh", "/perf-keys/run-with-keys"]
+  volumes:
+    - perf_keys:/perf-keys:ro
+  networks: [perf-internal]
+
+# A static file is enough: nginx only starts after the migrations are done.
+x-app-health: &app-health
+  test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8000/robots.txt"]
+  interval: 60s
+  timeout: 10s
+  retries: 3
+  start_period: 300s
+  start_interval: 2s
+
+services:
+  db:
+    image: mysql:8
+    # Queries over 100 ms go to the mysql.slow_log table. perf.mjs saves them after each run.
+    command: --skip-name-resolve --innodb-buffer-pool-size=512M --slow-query-log=ON --long-query-time=0.1 --log-output=TABLE
+    environment:
+      MYSQL_ROOT_PASSWORD: perf
+      MYSQL_ROOT_HOST: "%"
+      MYSQL_DATABASE: ticketing_system_perf
+    volumes:
+      - perf_db:/var/lib/mysql
+    networks: [perf-internal]
+    healthcheck:
+      # TCP on purpose: the temporary server used during first start only listens on the socket.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pperf", "--silent"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+      start_interval: 2s
+
+  redis:
+    image: redis:7
+    command: redis-server --appendonly yes
+    volumes:
+      - perf_redis:/data
+    networks: [perf-internal]
+
+  mongodb:
+    image: mongo:7.0.14
+    command: ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.5"]
+    volumes:
+      - perf_mongo:/data/db
+    networks: [perf-internal]
+
+  # The image ships with virus definitions. Updates are off because there is no internet here.
+  clamav:
+    image: clamav/clamav:stable
+    environment:
+      CLAMAV_NO_FRESHCLAMD: "true"
+    networks: [perf-internal]
+
+  # Fake Gemini and Brevo with fixed delays.
+  stub:
+    image: node:20-alpine
+    command: ["node", "/stub/server.mjs"]
+    init: true
+    volumes:
+      - ./perf/stub:/stub:ro
+    networks: [perf-internal]
+
+  # Makes the test keys once. They stay in the perf_keys volume until the stack is reset.
+  keygen:
+    image: ticketing-perf-ticket-service
+    pull_policy: never
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        cd /perf-keys
+        if [ ! -f secrets.env ]; then
+          for name in auth-module oauth; do
+            openssl genrsa -out $$name-private.key 2048
+            openssl rsa -in $$name-private.key -pubout -out $$name-public.key
+          done
+          token=$$(openssl rand -hex 32)
+          {
+            echo "export APP_KEY=base64:$$(openssl rand -base64 32)"
+            echo "export INTERNAL_TOKEN=$$token"
+            echo "export INTERNAL_SERVICE_SECRET=$$token"
+          } > secrets.env
+        fi
+        cat > run-with-keys <<'SCRIPT'
+        set -e
+        . /perf-keys/secrets.env
+        cd /var/www
+        mkdir -p storage
+        cp /perf-keys/oauth-private.key /perf-keys/oauth-public.key /perf-keys/auth-module-public.key storage/
+        exec "$$@"
+        SCRIPT
+    volumes:
+      - perf_keys:/perf-keys
+    networks: [perf-internal]
+
+  reverb:
+    <<: *app
+    image: ticketing-perf-customer-service
+    pull_policy: never
+    environment:
+      <<: *app-env
+      REVERB_SERVER_HOST: 0.0.0.0
+      REVERB_SERVER_PORT: 6001
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=6001"]
+    depends_on:
+      customer-service:
+        condition: service_healthy
+
+  messaging-reverb:
+    <<: *app
+    image: ticketing-perf-messaging-service
+    pull_policy: never
+    environment:
+      <<: *app-env
+      REVERB_SERVER_HOST: 0.0.0.0
+      REVERB_SERVER_PORT: 6002
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=6002"]
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  # Migrations have foreign keys across services in both directions, so no service can migrate an
+  # empty database alone. This runs every owner's migrations in timestamp order, as CI does.
+  migrate:
+    <<: *app
+    image: ticketing-perf-ticket-service
+    pull_policy: never
+    restart: "no"
+    command:
+      - php
+      - artisan
+      - migrate
+      - --force
+      - --realpath
+      - --path=/src/customer-service/database/migrations
+      - --path=/src/employee-service/database/migrations
+      - --path=/src/ticket-service/database/migrations
+      - --path=/src/analytics-service/database/migrations
+      - --path=/src/notification-service/database/migrations
+    environment:
+      <<: *app-env
+    volumes:
+      - perf_keys:/perf-keys:ro
+      - ./services/customer-service/database/migrations:/src/customer-service/database/migrations:ro
+      - ./services/employee-service/database/migrations:/src/employee-service/database/migrations:ro
+      # One employee-service migration loads a class from here by relative path.
+      - ./services/employee-service/app/Services:/src/employee-service/app/Services:ro
+      - ./services/ticket-service/database/migrations:/src/ticket-service/database/migrations:ro
+      - ./services/analytics-service/database/migrations:/src/analytics-service/database/migrations:ro
+      - ./services/notification-service/database/migrations:/src/notification-service/database/migrations:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      keygen:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+
+  # The services share one database and each one migrates on start, so they start one at a time.
+  employee-service:
+    <<: *app
+    image: ticketing-perf-employee-service
+    build:
+      context: ./perf/.build/employee-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+    healthcheck: *app-health
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mongodb:
+        condition: service_started
+
+  customer-service:
+    <<: *app
+    image: ticketing-perf-customer-service
+    build:
+      context: ./perf/.build/customer-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+      # Tokens for k6 must outlive the 1 hour soak run.
+      PASSPORT_ACCESS_TOKEN_TTL_MINUTES: 180
+    healthcheck: *app-health
+    depends_on:
+      employee-service:
+        condition: service_healthy
+
+  ticket-service:
+    <<: *app
+    image: ticketing-perf-ticket-service
+    build:
+      context: ./perf/.build/ticket-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+    healthcheck: *app-health
+    depends_on:
+      customer-service:
+        condition: service_healthy
+
+  configuration-service:
+    <<: *app
+    image: ticketing-perf-configuration-service
+    build:
+      context: ./perf/.build/configuration-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+      BREVO_BASE_URL: http://stub:8090/v3
+    healthcheck: *app-health
+    depends_on:
+      ticket-service:
+        condition: service_healthy
+
+  notification-service:
+    <<: *app
+    image: ticketing-perf-notification-service
+    build:
+      context: ./perf/.build/notification-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+    healthcheck: *app-health
+    depends_on:
+      configuration-service:
+        condition: service_healthy
+
+  analytics-service:
+    <<: *app
+    image: ticketing-perf-analytics-service
+    build:
+      context: ./perf/.build/analytics-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+    healthcheck: *app-health
+    depends_on:
+      notification-service:
+        condition: service_healthy
+
+  attachment-service:
+    <<: *app
+    image: ticketing-perf-attachment-service
+    build:
+      context: ./perf/.build/attachment-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: 3310
+    healthcheck: *app-health
+    depends_on:
+      analytics-service:
+        condition: service_healthy
+
+  ai-service:
+    <<: *app
+    image: ticketing-perf-ai-service
+    build:
+      context: ./perf/.build/AI-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+      GEMINI_API_KEY: perf-stub
+      GEMINI_BASE_URL: http://stub:8090/v1beta/models
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: 3310
+    healthcheck: *app-health
+    depends_on:
+      attachment-service:
+        condition: service_healthy
+
+  messaging-service:
+    <<: *app
+    image: ticketing-perf-messaging-service
+    build:
+      context: ./perf/.build/messaging-service
+    command: ["start-app"]
+    environment:
+      <<: *app-env
+      DB_CONNECTION: mongodb
+      MONGODB_URI: mongodb://mongodb:27017/messaging_perf
+      MONGODB_DATABASE: messaging_perf
+      PASSPORT_CONNECTION: mysql
+      REVERB_HOST: messaging-reverb
+      REVERB_PORT: 6002
+    healthcheck: *app-health
+    depends_on:
+      ai-service:
+        condition: service_healthy
+
+  # Workers and schedulers, the same set as production.
+  customer-service-queue:
+    <<: *app
+    image: ticketing-perf-customer-service
+    pull_policy: never
+    command: ["php", "artisan", "queue:work", "redis", "--queue=customer-service", "--sleep=1", "--tries=3", "--timeout=90", "--max-jobs=1000", "--max-time=3600"]
+    environment:
+      <<: *app-env
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  ticket-service-queue:
+    <<: *app
+    image: ticketing-perf-ticket-service
+    pull_policy: never
+    command: ["php", "artisan", "queue:work", "redis", "--queue=ticket-service", "--sleep=1", "--tries=3", "--timeout=90", "--max-jobs=1000", "--max-time=3600"]
+    environment:
+      <<: *app-env
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  ticket-scheduler:
+    <<: *app
+    image: ticketing-perf-ticket-service
+    pull_policy: never
+    command: ["php", "artisan", "schedule:work"]
+    environment:
+      <<: *app-env
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  employee-scheduler:
+    <<: *app
+    image: ticketing-perf-employee-service
+    pull_policy: never
+    command: ["php", "artisan", "schedule:work"]
+    environment:
+      <<: *app-env
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  notification-scheduler:
+    <<: *app
+    image: ticketing-perf-notification-service
+    pull_policy: never
+    command: ["php", "artisan", "schedule:work"]
+    environment:
+      <<: *app-env
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  analytics-scheduler:
+    <<: *app
+    image: ticketing-perf-analytics-service
+    pull_policy: never
+    command: ["php", "artisan", "schedule:work"]
+    environment:
+      <<: *app-env
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  ticketing-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    restart: unless-stopped
+    networks: [perf-internal, perf-edge]
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  ticketing-web:
+    build:
+      context: ./frontend/web
+      args:
+        VITE_BASE_PATH: /ticketing/
+        VITE_APP_MODE: employee
+        # Reverb has no port on localhost here. Without this, the browser would connect to the
+        # development Reverb on ports 6001 and 6002. k6 tests the sockets directly.
+        VITE_REALTIME_ENABLED: "false"
+        VITE_CUSTOMER_PORTAL_URL: http://localhost:8089
+    restart: unless-stopped
+    environment:
+      NGINX_PORT: 5005
+    ports:
+      - "127.0.0.1:8088:5005"
+    networks: [perf-internal, perf-edge]
+    depends_on:
+      - ticketing-gateway
+
+  customer-ticketing-web:
+    build:
+      context: ./frontend/web
+      args:
+        VITE_BASE_PATH: /
+        VITE_APP_MODE: customer
+        VITE_REALTIME_ENABLED: "false"
+    restart: unless-stopped
+    environment:
+      NGINX_PORT: 5006
+    ports:
+      - "127.0.0.1:8089:5006"
+    networks: [perf-internal, perf-edge]
+    depends_on:
+      messaging-service:
+        condition: service_healthy
+
+  # ── Tools, started by perf/perf.mjs ────────────────────────────────────────────────────────────
+  seed:
+    <<: *app
+    image: ticketing-perf-ticket-service
+    pull_policy: never
+    profiles: [tools]
+    restart: "no"
+    command: ["php", "-d", "memory_limit=512M", "/perf/seed/seed.php"]
+    environment:
+      <<: *app-env
+      PERF_SEED_SIZE: ${PERF_SEED_SIZE:-small}
+    volumes:
+      - perf_keys:/perf-keys:ro
+      - ./perf/seed:/perf/seed:ro
+
+  seed-messages:
+    <<: *app
+    image: ticketing-perf-messaging-service
+    pull_policy: never
+    profiles: [tools]
+    restart: "no"
+    command: ["php", "-d", "memory_limit=512M", "/perf/seed/messages.php"]
+    environment:
+      <<: *app-env
+      MONGODB_URI: mongodb://mongodb:27017/messaging_perf
+      MONGODB_DATABASE: messaging_perf
+      PERF_SEED_SIZE: ${PERF_SEED_SIZE:-small}
+    volumes:
+      - perf_keys:/perf-keys:ro
+      - ./perf/seed:/perf/seed:ro
+
+  # Runs in the customer-service image, because customer tokens are Passport tokens.
+  tokens:
+    <<: *app
+    image: ticketing-perf-customer-service
+    pull_policy: never
+    profiles: [tools]
+    restart: "no"
+    command: ["php", "/perf/seed/tokens.php"]
+    environment:
+      <<: *app-env
+      PASSPORT_ACCESS_TOKEN_TTL_MINUTES: 180
+    volumes:
+      - perf_keys:/perf-keys:ro
+      - perf_tokens:/perf-tokens
+      - ./perf/seed:/perf/seed:ro
+
+  k6:
+    image: grafana/k6:1.3.0
+    profiles: [tools]
+    environment:
+      K6_NO_USAGE_REPORT: "true"
+      GIT_SHA: ${GIT_SHA:-unknown}
+      RUN_ID: ${RUN_ID:-manual}
+      SEED_SIZE: ${PERF_SEED_SIZE:-small}
+      PERF_VUS: ${PERF_VUS:-100}
+    volumes:
+      - ./perf/k6:/k6:ro
+      - ./perf/results:/results
+      - perf_tokens:/perf-tokens:ro
+    networks: [perf-internal]
+
+volumes:
+  perf_db:
+  perf_redis:
+  perf_mongo:
+  perf_keys:
+  perf_tokens:
+
+networks:
+  perf-internal:
+    internal: true
+  perf-edge:

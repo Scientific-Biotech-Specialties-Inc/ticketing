@@ -1,0 +1,11 @@
+{
+  "runs": 3,
+  "version": "12.8.2",
+  "pages": [
+    { "name": "customer landing", "url": "http://localhost:8089/" },
+    { "name": "customer sign in", "url": "http://localhost:8089/customer" },
+    { "name": "cs incoming queue", "url": "http://localhost:8088/ticketing/cs/incoming", "account": "customer_service" },
+    { "name": "employee dashboard", "url": "http://localhost:8088/ticketing/employee/dashboard", "account": "engineers" },
+    { "name": "admin dashboard", "url": "http://localhost:8088/ticketing/admin/dashboard", "account": "admins" }
+  ]
+}

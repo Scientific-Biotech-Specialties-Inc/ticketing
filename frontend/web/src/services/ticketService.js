@@ -714,8 +714,10 @@ export const getCSQueuePage = async ({
   assignment,
   sortBy,
   sortDir,
+  forceRefresh = false,
 } = {}) => {
-  const params = { scope, page, limit, forceRefresh: true };
+  const params = { scope, page, limit };
+  if (forceRefresh) params.forceRefresh = true;
   const optional = {
     tab,
     search: search?.trim(),

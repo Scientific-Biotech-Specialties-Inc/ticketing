@@ -3,7 +3,8 @@ FROM nginx:alpine
 # Copy template and custom entrypoint that supports both local defaults and cloud env overrides
 COPY nginx.gateway.conf.template /etc/nginx/templates/default.conf.template
 COPY entrypoint.gateway.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Strip Windows line endings in case the files were checked out with CRLF.
+RUN sed -i 's/\r$//' /entrypoint.sh /etc/nginx/templates/default.conf.template && chmod +x /entrypoint.sh
 
 EXPOSE 80
 

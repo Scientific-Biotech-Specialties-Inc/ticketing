@@ -138,7 +138,7 @@ services:
       REVERB_HOST: reverb
       REVERB_PORT: 6001
     command: >
-      sh -lc "php artisan queue:work redis --sleep=1 --tries=3 --timeout=90"
+      sh -lc "php artisan queue:work redis --queue=customer-service --sleep=1 --tries=3 --timeout=90"
     depends_on:
       db:
         condition: service_healthy
@@ -309,7 +309,7 @@ services:
       REVERB_HOST: reverb
       REVERB_PORT: 6001
     command: >
-      sh -lc "php artisan queue:work redis --sleep=1 --tries=3 --timeout=90"
+      sh -lc "php artisan queue:work redis --queue=ticket-service --sleep=1 --tries=3 --timeout=90"
     depends_on:
       db:
         condition: service_healthy
