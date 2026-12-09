@@ -372,7 +372,7 @@ class EmailConfigurationController extends Controller
             ?? $this->inferAlertKey($validated['subject']));
 
         if ($alertKey) {
-            $channel = DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
+            $channel = $this->cachedNotificationChannel($alertKey);
             if ($channel === 'in_app') {
                 return response()->json([
                     'status'  => 'skipped',
@@ -434,7 +434,7 @@ class EmailConfigurationController extends Controller
         // TS103 Check delivery channel configuration: if in_app only, skip email dispatch
         $alertKey = $this->mapEventKeyToAlertKey($eventKey);
         if ($alertKey) {
-            $channel = DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
+            $channel = $this->cachedNotificationChannel($alertKey);
             if ($channel === 'in_app') {
                 return response()->json([
                     'status'  => 'skipped',
@@ -443,11 +443,11 @@ class EmailConfigurationController extends Controller
             }
         }
 
-        $template = EmailTemplate::where('event_key', $eventKey)->first();
+        $template = $this->cachedEmailTemplate($eventKey);
 
-        // Spec 0051: a newer event without its own template row falls back to an older template.
+        // Fallback when a newer event reuses an older template row.
         if (!$template && isset(self::TEMPLATE_FALLBACKS[$eventKey])) {
-            $template = EmailTemplate::where('event_key', self::TEMPLATE_FALLBACKS[$eventKey])->first();
+            $template = $this->cachedEmailTemplate(self::TEMPLATE_FALLBACKS[$eventKey]);
         }
 
         // No template for this event: tell the caller so it sends its own branded fallback email
@@ -558,6 +558,42 @@ class EmailConfigurationController extends Controller
             'message' => "Email for \"{$template->event_label}\" dispatched successfully via {$provider}.",
             'id'      => $result['id'],
         ]);
+    }
+
+    private function cachedNotificationChannel(string $alertKey): ?string
+    {
+        try {
+            $value = Cache::remember("config:notification_channel:{$alertKey}", 60, function () use ($alertKey) {
+                return DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel') ?? '__none__';
+            });
+
+            return $value === '__none__' ? null : $value;
+        } catch (\Throwable $e) {
+            return DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
+        }
+    }
+
+    private function cachedEmailTemplate(string $eventKey): ?object
+    {
+        try {
+            $cached = Cache::remember("config:email_template:{$eventKey}", 60, function () use ($eventKey) {
+                $row = EmailTemplate::where('event_key', $eventKey)->first();
+                if (!$row) {
+                    return '__none__';
+                }
+                return [
+                    'event_key' => $row->event_key,
+                    'event_label' => $row->event_label,
+                    'subject' => $row->subject,
+                    'body' => $row->body,
+                    'is_enabled' => (bool) $row->is_enabled,
+                ];
+            });
+
+            return is_array($cached) ? (object) $cached : null;
+        } catch (\Throwable $e) {
+            return EmailTemplate::where('event_key', $eventKey)->first();
+        }
     }
 
     /**

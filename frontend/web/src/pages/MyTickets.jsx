@@ -44,7 +44,7 @@ import { getMaxOpenTicketsLimit, OPEN_STATUS_SET } from '@/data/ticketLimitConfi
 import { parseUTCDate } from '@/utils/dateUtils';
 import TitleCasingModal from '@/components/TitleCasingModal';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import { hasFeedbackBeenSubmitted, fetchFeedbackForTicket } from '@/data/mockFeedbackData';
+import { hasFeedbackBeenSubmitted, fetchFeedbackForTicket, fetchFeedbackForTickets } from '@/data/mockFeedbackData';
 import tokenStore from '@/auth/tokenStore';
 
 const ACTIVE_STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'On Hold', 'Closed'];
@@ -281,13 +281,20 @@ export default function MyTickets({ mode = 'all' }) {
       // Load the feedback state of every closed customer ticket: a closed ticket stays in My Tickets
       // until its feedback is in, so an unchecked ticket would wrongly look like it still needs it.
       // Re-filter once the answers are back.
-      if (tokenStore.getToken() && typeof fetchFeedbackForTicket === 'function') {
+      if (tokenStore.getToken()) {
         const closed = uniqueTickets
           .filter((t) => t.status === 'Closed' && !(t.is_internal || t.ticket_type === 'Internal'))
           .slice(0, 50);
         if (closed.length > 0) {
-          Promise.allSettled(closed.map((t) => fetchFeedbackForTicket(t.ticket_ID || t.id)))
-            .then(() => setFeedbackVersion((v) => v + 1));
+          const closedIds = closed.map((t) => t.ticket_ID || t.id);
+          const loader = typeof fetchFeedbackForTickets === 'function'
+            ? fetchFeedbackForTickets(closedIds)
+            : (typeof fetchFeedbackForTicket === 'function'
+              ? Promise.allSettled(closedIds.map((id) => fetchFeedbackForTicket(id)))
+              : null);
+          if (loader) {
+            loader.then(() => setFeedbackVersion((v) => v + 1));
+          }
         }
       }
     } catch (err) {

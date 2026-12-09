@@ -1693,18 +1693,66 @@ class EmployeeAssignmentService
      */
     public function getEmployeeTickets(string $employeeEmail): array
     {
-        $employeeId = DB::table('employees')->where('email', $employeeEmail)->value('emp_id');
-        if (!$employeeId) {
+        $emp = DB::table('employees')->where('email', $employeeEmail)->first();
+        if (!$emp) {
             return [];
         }
+        $employeeId = (int) $emp->emp_id;
 
-        $emp = DB::table('employees')->where('emp_id', $employeeId)->first();
-        $isManager = $emp && (
+        $isManager = (
             strtolower((string)($emp->position_level ?? '')) === 'manager' ||
             str_contains(strtolower((string)($emp->role ?? '')), 'manager') ||
             str_contains(strtolower((string)($emp->technical_role ?? '')), 'manager')
         );
         $dept = strtolower(trim((string)($emp->department ?? '')));
+
+        // Resolve matching ticket_IDs with separate indexed queries instead of an OR across 9 joins.
+        $assignedByTable = DB::table('ticket_assignments')
+            ->where('employee_ID', $employeeId)
+            ->where('assignment_status', '!=', DepartmentRoutingService::CLOSED_STATUS)
+            ->pluck('ticket_ID', 'ticket_ID')
+            ->all();
+
+        $assignedDirect = DB::table('tickets')
+            ->where('assigned_to', $employeeId)
+            ->pluck('ticket_ID')
+            ->all();
+
+        $matchedTicketIds = array_values(array_unique(array_merge(
+            array_map('intval', array_keys($assignedByTable)),
+            array_map('intval', $assignedDirect)
+        )));
+
+        if ($isManager && $dept !== '') {
+            $managerPendingIds = DB::table('tickets as t')
+                ->leftJoin('problem_categories as pc', 'pc.problem_category_ID', '=', 't.problem_category_ID')
+                ->where('t.ticket_status_ID', 5)
+                ->where(function ($d) use ($dept) {
+                    if (str_contains($dept, 'service')) {
+                        $d->whereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%service%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%biomedical%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%machine%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%maintenance%']);
+                    } elseif (str_contains($dept, 'it')) {
+                        $d->whereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%it%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%software%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%hardware%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%network%'])
+                          ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%system%']);
+                    } else {
+                        $d->whereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ["%{$dept}%"]);
+                    }
+                })
+                ->pluck('t.ticket_ID')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            $matchedTicketIds = array_values(array_unique(array_merge($matchedTicketIds, $managerPendingIds)));
+        }
+
+        if (empty($matchedTicketIds)) {
+            return [];
+        }
 
         $query = DB::table('tickets as t')
             ->leftJoin('ticket_assignments as ta', function ($join) use ($employeeId) {
@@ -1720,32 +1768,7 @@ class EmployeeAssignmentService
             // The employee who raised an internal ticket is its requester, not the created_by client.
             ->leftJoin('employees as req', 'req.emp_id', '=', 't.requested_by')
             ->leftJoin('ticket_types as tt', 'tt.ticket_type_ID', '=', 't.ticket_type_ID')
-            ->where(function ($q) use ($employeeId, $isManager, $dept) {
-                $q->where('ta.employee_ID', $employeeId)
-                  ->orWhere('t.assigned_to', $employeeId);
-
-                if ($isManager && $dept !== '') {
-                    $q->orWhere(function ($sub) use ($dept) {
-                        $sub->where('t.ticket_status_ID', 5)
-                        ->where(function ($d) use ($dept) {
-                            if (str_contains($dept, 'service')) {
-                                $d->whereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%service%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%biomedical%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%machine%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%maintenance%']);
-                            } elseif (str_contains($dept, 'it')) {
-                                $d->whereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%it%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%software%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%hardware%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%network%'])
-                                  ->orWhereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ['%system%']);
-                            } else {
-                                $d->whereRaw('LOWER(COALESCE(pc.category_name, "" )) LIKE ?', ["%{$dept}%"]);
-                            }
-                        });
-                    });
-                }
-            })
+            ->whereIn('t.ticket_ID', $matchedTicketIds)
             ->orderByDesc('t.updated_at')
             ->select(
                 't.ticket_ID',

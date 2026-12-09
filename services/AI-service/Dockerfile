@@ -14,7 +14,7 @@ RUN echo "opcache.enable=1" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.memory_consumption=128" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.interned_strings_buffer=8" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.max_accelerated_files=10000" >> /usr/local/etc/php/conf.d/opcache.ini \
-    && echo "opcache.validate_timestamps=1" >> /usr/local/etc/php/conf.d/opcache.ini \
+    && echo "opcache.validate_timestamps=0" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.revalidate_freq=2" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "opcache.fast_shutdown=1" >> /usr/local/etc/php/conf.d/opcache.ini \
     && echo "variables_order=EGPCS" >> /usr/local/etc/php/conf.d/opcache.ini \
@@ -24,10 +24,17 @@ RUN printf '<?php\ntry {\n  $h = getenv("DB_HOST");\n  if ($h) {\n    $p = geten
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
+COPY composer.json composer.lock ./
+
+# Install dependencies in a dedicated layer (retried for transient GitHub timeouts) before copying app source
+RUN (composer install --no-interaction --no-dev --prefer-dist --no-autoloader --no-scripts \
+    || composer install --no-interaction --no-dev --prefer-dist --no-autoloader --no-scripts \
+    || composer install --no-interaction --no-dev --prefer-dist --no-autoloader --no-scripts)
+
 COPY . .
 
-# Run composer install at build time
-RUN mkdir -p bootstrap/cache storage && composer install --no-interaction --no-dev --prefer-dist --optimize-autoloader
+# Generate optimized autoloader and run package discovery with full app source present
+RUN mkdir -p bootstrap/cache storage && composer dump-autoload --optimize --no-dev
 
 # HTTP runtime: nginx on :8000 in front of php-fpm, replacing the single threaded
 # `php artisan serve`. Startup steps (APP_KEY check, migrations, post-migrate hooks) are in
@@ -44,7 +51,7 @@ COPY docker/runtime/start.sh /usr/local/bin/start-app
 RUN sed -i 's/\r$//' /usr/local/bin/start-app /etc/nginx/conf.d/default.conf /usr/local/etc/php-fpm.d/zz-app.conf \
     && chmod +x /usr/local/bin/start-app
 
-ENV PHP_FPM_MAX_CHILDREN=10
+ENV PHP_FPM_MAX_CHILDREN=15
 EXPOSE 8000
 
 CMD ["start-app"]

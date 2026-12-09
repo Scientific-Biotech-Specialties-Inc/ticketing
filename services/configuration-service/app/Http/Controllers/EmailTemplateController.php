@@ -6,6 +6,7 @@ use App\Models\EmailConfiguration;
 use App\Models\EmailTemplate;
 use App\Contracts\EmailProvider;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -98,6 +99,7 @@ class EmailTemplateController extends Controller
             'body'       => $validated['body'],
             'is_enabled' => $validated['is_enabled'] ?? $template->is_enabled,
         ]);
+        Cache::forget("config:email_template:{$eventKey}");
 
         $this->logAudit(
             $request,
@@ -125,6 +127,7 @@ class EmailTemplateController extends Controller
         $template = EmailTemplate::where('event_key', $eventKey)->firstOrFail();
 
         $template->update(['is_enabled' => $validated['is_enabled']]);
+        Cache::forget("config:email_template:{$eventKey}");
 
         $state = $validated['is_enabled'] ? 'enabled' : 'disabled';
 
@@ -193,6 +196,7 @@ class EmailTemplateController extends Controller
         }
 
         $template->update($defaults[$eventKey]);
+        Cache::forget("config:email_template:{$eventKey}");
 
         $this->logAudit(
             $request,

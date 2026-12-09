@@ -48,4 +48,7 @@ return [
         'secret' => env('INTERNAL_SERVICE_SECRET', env('INTERNAL_TOKEN', '')),
     ],
 
+    // Optional override of the per minute `api` rate limit. Empty keeps the built in limit.
+    'api_rate_limit' => env('API_RATE_LIMIT_PER_MINUTE'),
+
 ];

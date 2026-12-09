@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import tokenStore from '@/auth/tokenStore';
-import { saveFeedback, updateFeedback, deleteFeedback, fetchFeedbackForTicket, feedbackTicketId } from './mockFeedbackData';
+import { saveFeedback, updateFeedback, deleteFeedback, fetchFeedbackForTicket, fetchFeedbackForTickets, feedbackTicketId } from './mockFeedbackData';
 
 /**
  * Spec 0034 (AC-4, AC-11): the analytics service identifies the caller from the verified token only.
@@ -109,5 +109,24 @@ describe('feedback requests to the analytics service (spec 0034)', () => {
   it('uses the numeric ticket_ID, not the display number, for backend calls', () => {
     expect(feedbackTicketId({ id: 'TKT-0012', ticket_ID: 12 })).toBe(12);
     expect(feedbackTicketId({ id: 'TKT-0012' })).toBe('TKT-0012');
+  });
+
+  it('fetches feedback for multiple tickets in one batch request and syncs local state', async () => {
+    global.fetch = vi.fn(async () => okResponse({
+      status: 'success',
+      data: {
+        '10': { id: 1, ticket_id: '10', overall_rating: 5, overall_comment: 'Fast', employee_ratings: [] },
+        '11': null,
+      },
+    }));
+
+    const result = await fetchFeedbackForTickets([10, 11, 10]);
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = global.fetch.mock.calls[0];
+    expect(String(url)).toContain('/api/ticketing/analytics/feedback/tickets?ticket_ids=10%2C11');
+    expect(init.headers.Authorization).toBe('Bearer access-token-123');
+    expect(result['10']?.submitted).toBe(true);
+    expect(result['11']).toBeNull();
   });
 });

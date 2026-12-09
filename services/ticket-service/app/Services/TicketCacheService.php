@@ -11,6 +11,63 @@ class TicketCacheService
     /** Cache key for the intake form options (categories with their branch visibility). */
     public const FORM_OPTIONS_KEY = 'ticket_form_options_cache_v3';
 
+    /** Cache version key for CS incoming/assigned queue pages, allowing O(1) invalidation without SCAN. */
+    public const CS_INCOMING_VERSION_KEY = 'cs_incoming_cache_version';
+
+    /**
+     * Read the current CS incoming queue cache version for a branch scope ('all' when global).
+     */
+    public function csIncomingVersion(?string $branchScope = null): int
+    {
+        $scopeKey = $branchScope ?: 'all';
+        try {
+            $global = (int) Cache::get(self::CS_INCOMING_VERSION_KEY, 1);
+            if ($scopeKey === 'all') {
+                return $global;
+            }
+            $branch = (int) Cache::get(self::CS_INCOMING_VERSION_KEY . ':' . $scopeKey, 1);
+            return $global + $branch;
+        } catch (\Throwable $e) {
+            return 1;
+        }
+    }
+
+    /**
+     * Bump the CS incoming queue cache version in O(1) instead of running Redis SCAN.
+     */
+    public function bumpCsIncomingVersion(?string $branchScope = null): void
+    {
+        try {
+            if ($branchScope) {
+                $key = self::CS_INCOMING_VERSION_KEY . ':' . $branchScope;
+                Cache::put($key, ((int) Cache::get($key, 1)) + 1, 86400);
+                // Also bump the unrestricted ('all') scope version used by Head of CS / Super Admin.
+                $allKey = self::CS_INCOMING_VERSION_KEY . ':all';
+                Cache::put($allKey, ((int) Cache::get($allKey, 1)) + 1, 86400);
+                return;
+            }
+            $next = ((int) Cache::get(self::CS_INCOMING_VERSION_KEY, 1)) + 1;
+            Cache::put(self::CS_INCOMING_VERSION_KEY, $next, 86400);
+        } catch (\Throwable $e) {
+            Log::warning('CS incoming cache version bump failed: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Fast, targeted invalidation for newly created tickets (no Redis SCAN).
+     * Avoids wiping admin/report caches and form options on every new ticket.
+     */
+    public function forgetCachesForNewTicket(int $ticketId, ?string $branchSlug = null): void
+    {
+        $this->forgetCustomerDashboardForTicket($ticketId);
+        $this->bumpCsIncomingVersion($branchSlug);
+        try {
+            Cache::forget('cs_dashboard_counts');
+        } catch (\Throwable $e) {
+            Log::warning('CS dashboard counts cache clear failed: ' . $e->getMessage());
+        }
+    }
+
     /**
      * Drop the cached intake form options so a new or rescoped category shows on the next request.
      * Never throws: a cache outage must not fail the category write that triggered it.
@@ -35,6 +92,8 @@ class TicketCacheService
         if ($ticketId !== null) {
             $this->forgetCustomerDashboardForTicket($ticketId);
         }
+
+        $this->bumpCsIncomingVersion();
 
         try {
             Cache::forget('cs_dashboard_counts');

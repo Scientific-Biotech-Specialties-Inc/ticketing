@@ -402,6 +402,83 @@ export async function deleteFeedback(ticketId) {
   return true;
 }
 
+function syncFeedbackRecord(ticketId, data) {
+  if (!data || !(data.employee_ratings || data.ratings || data.overall_rating || data.id)) {
+    return null;
+  }
+  const local = getTicketFeedback(ticketId);
+  const ratings = { ...(local?.ratings || {}) };
+  const comments = { ...(local?.comments || {}) };
+  if (Array.isArray(data.employee_ratings)) {
+    data.employee_ratings.forEach((er) => {
+      if (er && er.employee_id !== undefined && er.employee_id !== null) {
+        ratings[er.employee_id] = er.rating;
+        ratings[String(er.employee_id)] = er.rating;
+        if (er.comment) {
+          comments[er.employee_id] = er.comment;
+          comments[String(er.employee_id)] = er.comment;
+        }
+      }
+    });
+  }
+  if (data.ratings && typeof data.ratings === 'object') {
+    Object.assign(ratings, data.ratings);
+  }
+  if (data.comments && typeof data.comments === 'object') {
+    Object.assign(comments, data.comments);
+  }
+  const syncedFeedback = {
+    ratings,
+    comments,
+    overallRating: data.overall_rating,
+    overallComment: data.overall_comment || data.overallComment || local?.overallComment || '',
+    employeeRatings: data.employee_ratings || [],
+    questionAnswers: data.question_answers || data.questionAnswers || local?.questionAnswers || {},
+    categoryQuestionsSnapshot: data.category_questions_snapshot || data.categoryQuestionsSnapshot || local?.categoryQuestionsSnapshot || [],
+    submittedAt: data.created_at || data.submittedAt || local?.submittedAt || new Date().toISOString(),
+    updatedAt: data.updated_at || data.updatedAt || local?.updatedAt,
+    submitted: true,
+  };
+  const all = getAllFeedback();
+  all[ticketId] = syncedFeedback;
+  all[String(ticketId)] = syncedFeedback;
+  const num = Number(String(ticketId).replace(/\D/g, ''));
+  if (num) all[num] = syncedFeedback;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+  return syncedFeedback;
+}
+
+export async function fetchFeedbackForTickets(ticketIds = []) {
+  const uniqueIds = [...new Set((ticketIds || []).map((id) => String(id)).filter(Boolean))];
+  if (uniqueIds.length === 0) return {};
+
+  const token = tokenStore.getToken();
+  if (!token) {
+    return Object.fromEntries(uniqueIds.map((id) => [id, getTicketFeedback(id)]));
+  }
+
+  try {
+    const query = encodeURIComponent(uniqueIds.slice(0, 100).join(','));
+    const res = await fetch(`/api/ticketing/analytics/feedback/tickets?ticket_ids=${query}`, {
+      headers: { Accept: 'application/json', ...authHeaders() },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const map = json?.data || {};
+      const out = {};
+      uniqueIds.forEach((id) => {
+        const record = map[id] ? syncFeedbackRecord(id, map[id]) : getTicketFeedback(id);
+        out[id] = record;
+      });
+      return out;
+    }
+  } catch (err) {
+    // Analytics service offline or network issue
+  }
+
+  return Object.fromEntries(uniqueIds.map((id) => [id, getTicketFeedback(id)]));
+}
+
 export async function fetchFeedbackForTicket(ticketId) {
   if (!ticketId) return null;
   const local = getTicketFeedback(ticketId);
@@ -429,47 +506,8 @@ export async function fetchFeedbackForTicket(ticketId) {
     if (res.ok) {
       const json = await res.json();
       const data = json.data || json.feedback || json;
-      if (data && (data.employee_ratings || data.ratings || data.overall_rating || data.id)) {
-        const ratings = { ...(local?.ratings || {}) };
-        const comments = { ...(local?.comments || {}) };
-        if (Array.isArray(data.employee_ratings)) {
-          data.employee_ratings.forEach((er) => {
-            if (er && er.employee_id !== undefined && er.employee_id !== null) {
-              ratings[er.employee_id] = er.rating;
-              ratings[String(er.employee_id)] = er.rating;
-              if (er.comment) {
-                comments[er.employee_id] = er.comment;
-                comments[String(er.employee_id)] = er.comment;
-              }
-            }
-          });
-        }
-        if (data.ratings && typeof data.ratings === 'object') {
-          Object.assign(ratings, data.ratings);
-        }
-        if (data.comments && typeof data.comments === 'object') {
-          Object.assign(comments, data.comments);
-        }
-        const syncedFeedback = {
-          ratings,
-          comments,
-          overallRating: data.overall_rating,
-          overallComment: data.overall_comment || data.overallComment || local?.overallComment || '',
-          employeeRatings: data.employee_ratings || [],
-          questionAnswers: data.question_answers || data.questionAnswers || local?.questionAnswers || {},
-          categoryQuestionsSnapshot: data.category_questions_snapshot || data.categoryQuestionsSnapshot || local?.categoryQuestionsSnapshot || [],
-          submittedAt: data.created_at || data.submittedAt || local?.submittedAt || new Date().toISOString(),
-          updatedAt: data.updated_at || data.updatedAt || local?.updatedAt,
-          submitted: true,
-        };
-        const all = getAllFeedback();
-        all[ticketId] = syncedFeedback;
-        all[String(ticketId)] = syncedFeedback;
-        const num = Number(String(ticketId).replace(/\D/g, ''));
-        if (num) all[num] = syncedFeedback;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
-        return syncedFeedback;
-      }
+      const synced = syncFeedbackRecord(ticketId, data);
+      if (synced) return synced;
     }
   } catch (err) {
     // Analytics service offline or network issue

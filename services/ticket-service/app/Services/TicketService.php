@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Helpers\RoleHelper;
+use App\Jobs\DispatchTicketCreatedSideEffectsJob;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -417,7 +418,7 @@ class TicketService
         }
 
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
-        $this->cacheService->clearTicketCaches();
+        $this->cacheService->forgetCachesForNewTicket($ticketId, $validated['branch_id'] ?? null);
 
         $dashboardTicket = DB::table('tickets as t')
             ->leftJoin('machines as m', 'm.machine_ID', '=', 't.machine_ID')
@@ -425,38 +426,6 @@ class TicketService
             ->select('t.ticket_ID', 't.title', 'm.machine_name', 'm.serial_number', 'ts.status_name')
             ->where('t.ticket_ID', $ticketId)
             ->first();
-
-        $customerId = $clientId;
-        $clientName = DB::table('clients')->where('id', $customerId)->value('client_name') ?? 'Customer';
-        $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
-
-        // Send-time notification routing: dispatch new_ticket alert according to active recipient routing configuration
-        $this->notificationService->dispatchAlert(
-            'new_ticket',
-            'New Ticket Created',
-            "New Ticket {$ticketRef}: \"" . $finalTitle . "\" has been created by {$clientName}.",
-            $ticketId,
-            ['ticket_id' => $ticketId, 'title' => $finalTitle]
-        );
-
-        $this->notificationService->notifyCustomer(
-            $customerId,
-            'Ticket Created',
-            "Your ticket {$ticketRef}: \"" . $finalTitle . "\" has been created successfully. Our team will review it shortly.",
-            $ticketId
-        );
-
-        $categoryName = DB::table('problem_categories')->where('problem_category_ID', $validated['problem_category_ID'])->value('category_name') ?? '';
-        $priorityName = DB::table('ticket_priorities')->where('priority_ID', $validated['priority_ID'] ?? 1)->value('priority_name') ?? '';
-        $this->notificationService->sendCustomerEmail(
-            $customerId,
-            'Ticket Created',
-            "Your ticket {$ticketNumber}: \"" . $finalTitle . "\" has been created successfully.",
-            $ticketId,
-            $finalTitle,
-            $categoryName,
-            $priorityName
-        );
 
         DB::table('ticket_audit_logs')->insert([
             'ticket_ID' => $ticketId,
@@ -481,25 +450,16 @@ class TicketService
             'created_at' => now(),
         ]);
 
-        $statusName = DB::table('ticket_statuses')->where('ticket_status_ID', $statusId)->value('status_name') ?? 'Open';
-        $this->notificationService->broadcastTicketChange('created', $ticketId, [
-            'status' => $statusName,
-            'title' => $finalTitle,
-            'customer_id' => $customerId,
-        ]);
-
-        try {
-            Http::withHeaders([
-                'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
-                'message' => "Hi! I am the Customer Support Assistant. A representative will be with you shortly. For your reference, this chat is for your ticket: {$ticketNumber}.",
-                'sender_name' => 'Customer Support Assistant',
-                'sender_type' => 'cs',
-                'sender_id' => null,
-            ]);
-        } catch (\Exception $e) {
-            Log::error("Failed to send initial internal message: " . $e->getMessage());
-        }
+        DispatchTicketCreatedSideEffectsJob::dispatch(
+            $ticketId,
+            $ticketNumber,
+            $finalTitle,
+            $clientId,
+            false,
+            isset($validated['problem_category_ID']) ? (int) $validated['problem_category_ID'] : null,
+            (int) $priorityId,
+            (int) $statusId
+        );
 
         return [
             'message' => 'Ticket created successfully.',
@@ -717,54 +677,19 @@ class TicketService
             Log::error("Failed to fetch attachments in storeInternalTicket: " . $e->getMessage());
         }
 
-        $ticketRef = $ticketNumber;
-        // Send-time notification routing: dispatch new_ticket alert according to active recipient routing configuration
-        $this->notificationService->dispatchAlert(
-            'new_ticket',
-            'New Internal Ticket Created',
-            "New internal ticket {$ticketRef}: \"" . $cleanTitle . "\" has been created and awaits delegation.",
-            $ticketId,
-            [
-                'ticket_id' => $ticketId,
-                'ticket_ref' => $ticketRef,
-                'title' => $cleanTitle,
-            ]
-        );
-
-        $this->notificationService->notifyRecipient(
-            $empId,
-            'employee',
-            'Internal Ticket Created',
-            "Your internal ticket {$ticketRef}: \"" . $cleanTitle . "\" has been submitted successfully.",
-            $ticketId,
-            [
-                'ticket_id' => $ticketId,
-                'ticket_ref' => $ticketRef,
-                'title' => $cleanTitle,
-            ]
-        );
-
-        $statusName = DB::table('ticket_statuses')->where('ticket_status_ID', $statusId)->value('status_name') ?? 'Open';
-        $this->notificationService->broadcastTicketChange('created', $ticketId, [
-            'status' => $statusName,
-            'title' => $cleanTitle,
-        ]);
-
         $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
-        $this->cacheService->clearTicketCaches();
+        $this->cacheService->forgetCachesForNewTicket($ticketId, $validated['branch_id'] ?? null);
 
-        try {
-            Http::withHeaders([
-                'X-Internal-Token' => env('INTERNAL_TOKEN'),
-            ])->post(config('services.messaging.url') . "/api/internal/tickets/{$ticketId}/messages", [
-                'message' => "Hi! I am the Customer Support Assistant. A representative will be with you shortly. For your reference, this chat is for your ticket: {$ticketNumber}.",
-                'sender_name' => 'Customer Support Assistant',
-                'sender_type' => 'cs',
-                'sender_id' => null,
-            ]);
-        } catch (\Exception $e) {
-            Log::error("Failed to send initial internal message: " . $e->getMessage());
-        }
+        DispatchTicketCreatedSideEffectsJob::dispatch(
+            $ticketId,
+            $ticketNumber,
+            $cleanTitle,
+            $empId,
+            true,
+            isset($validated['problem_category_ID']) ? (int) $validated['problem_category_ID'] : null,
+            (int) $priorityId,
+            (int) $statusId
+        );
 
         return [
             'message' => 'Internal ticket created successfully.',
