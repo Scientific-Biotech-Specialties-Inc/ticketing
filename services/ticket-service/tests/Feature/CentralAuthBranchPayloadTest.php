@@ -526,4 +526,42 @@ class CentralAuthBranchPayloadTest extends TestCase
         $this->assertSame('Manager', $this->signIn('kept_lead@example.com', 'service', 'Service')->position_level);
         $this->assertSame('Manager', $this->signIn('kept_lead@example.com', 'employee', 'Service')->position_level);
     }
+
+    public function test_session_cached_without_emp_id_is_resolved_again_and_repaired(): void
+    {
+        $employee = Employee::create([
+            'first_name' => 'Cached',
+            'last_name' => 'Admin',
+            'email' => 'cached_admin@example.com',
+            'role' => 'admin',
+            'department' => 'Admin',
+            'is_active' => true,
+            'password_hash' => 'secret',
+            'branch' => 'Cebu Testing Branch',
+        ]);
+        $token = $this->generateJwt([
+            'sub' => 5001,
+            'email' => $employee->email,
+            'role' => 'Branch Admin',
+            'department' => 'Admin',
+            'branch' => 'Cebu Testing Branch',
+        ]);
+
+        // What a service without an Employee model, such as analytics-service, leaves in the shared cache.
+        $cacheKey = 'sso_auth_cache:' . hash('sha256', $token);
+        Cache::put($cacheKey, [
+            'jti' => 'cached-without-emp-id',
+            'exp' => time() + 3600,
+            'emp_id' => null,
+            'user' => ['email' => $employee->email, 'role' => 'admin'],
+        ], 3600);
+
+        $request = Request::create('/api/admin/escalations', 'GET');
+        $request->headers->set('Authorization', "Bearer {$token}");
+        $response = (new VerifyEmployeeJwt())->handle($request, fn () => new Response('OK', 200));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertEquals($employee->emp_id, $request->user()->emp_id);
+        $this->assertEquals($employee->emp_id, Cache::get($cacheKey)['emp_id']);
+    }
 }

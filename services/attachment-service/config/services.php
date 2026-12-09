@@ -36,4 +36,7 @@ return [
         'port' => (int) env('CLAMAV_PORT', 3310),
     ],
 
+    // Optional override of the per minute `api` rate limit. Empty keeps the built in limit.
+    'api_rate_limit' => env('API_RATE_LIMIT_PER_MINUTE'),
+
 ];

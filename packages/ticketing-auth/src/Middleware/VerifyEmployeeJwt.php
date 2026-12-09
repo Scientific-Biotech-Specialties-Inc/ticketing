@@ -504,11 +504,18 @@ class VerifyEmployeeJwt
 
     /**
      * Resolve cached session user into an Authenticatable model or DTO.
+     *
+     * All services share this cache, and a service without an Employee model saves the session
+     * without an emp_id. A service that has the model returns null for such an entry, so the token is
+     * verified in full and the entry is replaced by a complete one.
      */
     protected function resolveCachedUser(array $cachedSession)
     {
         $empId = $cachedSession['emp_id'] ?? null;
-        if ($empId && class_exists('App\Models\Employee')) {
+        if (class_exists('App\Models\Employee')) {
+            if (!$empId) {
+                return null;
+            }
             try {
                 $employee = \App\Models\Employee::find($empId);
                 if ($employee) {
