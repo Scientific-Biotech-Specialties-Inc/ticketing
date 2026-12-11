@@ -48,7 +48,8 @@ import { hasFeedbackBeenSubmitted, feedbackTicketId, fetchFeedbackForTicket, fet
 import tokenStore from '@/auth/tokenStore';
 
 const ACTIVE_STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'On Hold', 'Closed'];
-const HISTORY_STATUSES = ['Resolved', 'Closed', 'Discarded by Customer', 'Discarded'];
+const HISTORY_STATUSES = ['Closed', 'Discarded', 'Discarded by Customer'];
+const HISTORY_DROPDOWN_STATUSES = ['Closed', 'Discarded'];
 
 const getStoredUser = () => {
   try {
@@ -406,10 +407,17 @@ export default function MyTickets({ mode = 'all' }) {
   }, [filterOptions.categories, tickets]);
 
   const availableStatuses = useMemo(() => {
-    if (filterOptions.statuses && filterOptions.statuses.length > 0) {
-      return filterOptions.statuses.map((s) => (typeof s === 'string' ? s : (s.status_name || s.name || s.label || String(s.ticket_status_ID))));
+    if (isHistory) {
+      return HISTORY_DROPDOWN_STATUSES;
     }
-    return isHistory ? HISTORY_STATUSES : ACTIVE_STATUSES;
+    if (filterOptions.statuses && filterOptions.statuses.length > 0) {
+      const mapped = filterOptions.statuses.map((s) =>
+        typeof s === 'string' ? s : (s.status_name || s.name || s.label || String(s.ticket_status_ID))
+      );
+      const activeOnly = mapped.filter((s) => !['Resolved', 'Discarded', 'Discarded by Customer'].includes(s));
+      return activeOnly.length > 0 ? activeOnly : ACTIVE_STATUSES;
+    }
+    return ACTIVE_STATUSES;
   }, [filterOptions.statuses, isHistory]);
 
   const activeFilterList = useMemo(() => {
@@ -874,7 +882,10 @@ export default function MyTickets({ mode = 'all' }) {
   const canEditTicket = (t) => {
     if (!t) return false;
     const s = (t.status || '').trim();
-    const hasAssignee = !!(t.assigned_to || t.assigned_employee || t.assigned_to_emp_id);
+    const assignedName = getTicketAssignedEmployee(t);
+    const hasAssignee =
+      (assignedName && assignedName.toLowerCase() !== 'unassigned') ||
+      !!t.assigned_to_emp_id;
     return s === 'Open' && !hasAssignee;
   };
 
@@ -1144,7 +1155,7 @@ export default function MyTickets({ mode = 'all' }) {
     <div className="flex flex-col gap-6 font-sans text-dark-slate w-full min-w-0 max-w-full">
       <PageHeader
         title={isHistory ? 'Ticket History' : 'My Tickets'}
-        subtitle={isHistory ? 'Review completed and discarded tickets.' : 'Track and manage your submitted support tickets.'}
+        subtitle={isHistory ? 'Review your closed and discarded tickets.' : 'Track and manage your submitted support tickets.'}
         actions={
           !isHistory && (
             <Button
@@ -1300,14 +1311,14 @@ export default function MyTickets({ mode = 'all' }) {
                   aria-label="Filter by date"
                   value={filters.date}
                   onChange={(e) => updateFilter('date', e.target.value)}
-                  className="h-10 w-full sm:w-auto min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
+                  className={`h-10 w-full sm:w-auto min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 ${filters.date ? 'pr-9' : ''} text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer`}
                 />
                 {filters.date && (
                   <button
                     type="button"
                     aria-label="Clear date filter"
                     onClick={() => clearFilter('date')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1 font-bold cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1 font-bold cursor-pointer"
                     title="Clear date"
                   >
                     ✕
@@ -1458,6 +1469,9 @@ export default function MyTickets({ mode = 'all' }) {
                               </>
                             ) : (
                               <>
+                                <DropdownMenuItem onClick={() => handleViewTicket(ticket)}>
+                                  View Details
+                                </DropdownMenuItem>
                                 {canEditTicket(ticket) && (
                                   <DropdownMenuItem onClick={() => handleEditTicket(ticket)}>
                                     Edit

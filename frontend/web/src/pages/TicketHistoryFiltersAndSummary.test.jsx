@@ -68,6 +68,12 @@ vi.mock('@/services/ticketService', async (importOriginal) => {
     getTicketDrafts: vi.fn().mockResolvedValue([]),
     deleteTicketDraft: vi.fn(),
     getCustomerTickets: vi.fn().mockResolvedValue([]),
+    getCustomerFilterOptions: vi.fn().mockResolvedValue({
+      statuses: [],
+      machines: [],
+      categories: [],
+      priorities: [],
+    }),
     getTicketFormOptions: vi.fn().mockResolvedValue({
       departments: [],
       categories: [],
@@ -716,5 +722,53 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
     expect(rows[0]).toHaveTextContent('Newest Completed Ticket');
     expect(rows[1]).toHaveTextContent('Older Internal Task');
     expect(rows[2]).toHaveTextContent('Oldest Assigned Ticket');
+  });
+
+  it('only displays Closed and Discarded tickets and status options (no Resolved) in customer Ticket History', async () => {
+    authContextModule.useAuth.mockReturnValue({
+      user: { id: 1, name: 'Hospital User', email: 'user@hospital.org', role: 'customer' },
+      isAuthenticated: true,
+    });
+
+    ticketServiceModule.getCustomerFilterOptions.mockResolvedValue({
+      statuses: [
+        'Open',
+        'Pending Assignment',
+        'In Progress',
+        'Pending',
+        'On Hold',
+        'Escalated',
+        'Pending Evaluation',
+        'Reopened',
+        'Resolved',
+        'Closed',
+        'Discarded',
+        'Discarded by Customer',
+      ],
+      machines: [],
+      categories: [],
+      priorities: ['Low', 'Medium', 'High', 'Critical'],
+    });
+
+    ticketServiceModule.getCustomerTickets.mockResolvedValue([
+      { id: 'TKT-0101', ticket_ID: 101, title: 'Open MRI Issue', status: 'Open', priority: 'High', date: '2026-12-01T08:00:00Z' },
+      { id: 'TKT-0102', ticket_ID: 102, title: 'Discarded CT Request', status: 'Discarded', priority: 'Low', date: '2026-12-02T08:00:00Z' },
+      { id: 'TKT-0103', ticket_ID: 103, title: 'Resolved X-Ray Calibration', status: 'Resolved', priority: 'Medium', date: '2026-12-03T08:00:00Z' },
+      { id: 'TKT-0104', ticket_ID: 104, title: 'Closed Ultrasound Service', status: 'Closed', priority: 'Low', is_internal: true, date: '2026-12-04T08:00:00Z' },
+    ]);
+
+    render(<MyTickets mode="history" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Closed Ultrasound Service')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('Discarded CT Request')).toBeInTheDocument();
+    expect(screen.queryByText('Open MRI Issue')).toBeNull();
+    expect(screen.queryByText('Resolved X-Ray Calibration')).toBeNull();
+
+    const statusSelect = screen.getByRole('combobox', { name: /Filter by status/i });
+    const optionValues = Array.from(statusSelect.querySelectorAll('option')).map((o) => o.value);
+    expect(optionValues).toEqual(['', 'Closed', 'Discarded']);
   });
 });

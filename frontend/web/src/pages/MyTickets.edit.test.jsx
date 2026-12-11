@@ -136,4 +136,48 @@ describe('Customer edit ticket save (spec 0043 AC-16)', () => {
     await waitFor(() => expect(ticketService.updateTicket).toHaveBeenCalled());
     expect(ticketService.updateTicket.mock.calls[0][0]).toMatchObject({ ticketId: 7, machine_ID: '9' });
   });
+
+  it('shows View Details, Edit, and Cancel Ticket for Open unassigned tickets, and only View Details for others', async () => {
+    ticketService.getCustomerTickets.mockResolvedValue([
+      { ...ticket7, id: 'TKT-0007', ticket_ID: 7, title: 'Open Unassigned Ticket', status: 'Open', assigned_to: 'Unassigned' },
+    ]);
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <MyTickets />
+      </MemoryRouter>
+    );
+
+    await screen.findByText('Open Unassigned Ticket');
+    const openActionBtn = screen.getByRole('button', { name: 'Actions' });
+    await act(async () => {
+      fireEvent.pointerDown(openActionBtn, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.click(openActionBtn);
+    });
+    expect(await screen.findByRole('menuitem', { name: 'View Details' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Edit' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Cancel Ticket' })).toBeInTheDocument();
+
+    unmount();
+
+    ticketService.getCustomerTickets.mockResolvedValue([
+      { ...ticket7, id: 'TKT-0008', ticket_ID: 8, title: 'In Progress Ticket', status: 'In Progress', assigned_to: 'Alex Tech' },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <MyTickets />
+      </MemoryRouter>
+    );
+
+    await screen.findByText('In Progress Ticket');
+    const inProgressActionBtn = screen.getByRole('button', { name: 'Actions' });
+    await act(async () => {
+      fireEvent.pointerDown(inProgressActionBtn, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.click(inProgressActionBtn);
+    });
+    expect(await screen.findByRole('menuitem', { name: 'View Details' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Cancel Ticket' })).toBeNull();
+  });
 });

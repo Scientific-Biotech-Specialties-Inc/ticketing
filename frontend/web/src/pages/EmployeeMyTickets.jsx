@@ -36,7 +36,7 @@ import { DepartmentQueuePanel, useDepartmentQueue } from '@/components/Departmen
 import Pagination from '@/components/Pagination';
 
 const STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'Resolved', 'Closed', 'Discarded', 'On Hold'];
-const HISTORY_STATUSES = ['Resolved', 'Closed', 'Discarded by Customer', 'Discarded'];
+const HISTORY_STATUSES = ['Resolved', 'Closed'];
 
 const formatDate = (value) => {
   if (!value) return '-';
@@ -681,13 +681,13 @@ export default function EmployeeMyTickets({ roleContext }) {
                     const v = event.target.value;
                     setFilters((c) => ({ ...c, dateFrom: v, dateTo: v }));
                   }}
-                  className="h-10 w-full sm:w-auto min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
+                  className={`h-10 w-full sm:w-auto min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 ${filters.dateFrom ? 'pr-9' : ''} text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer`}
                 />
                 {filters.dateFrom && (
                   <button
                     type="button"
                     onClick={() => setFilters((c) => ({ ...c, dateFrom: '', dateTo: '' }))}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1 font-bold cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1 font-bold cursor-pointer"
                     title="Clear date"
                   >
                     ✕
