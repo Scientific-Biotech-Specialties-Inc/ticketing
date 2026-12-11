@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Inbox, RefreshCw, Undo2, UserCheck, Users } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, RefreshCw, Undo2, UserCheck, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { PriorityBadge } from '@/components/ui/priority-badge';
@@ -75,11 +75,15 @@ export function useDepartmentQueue() {
  */
 /**
  * True for a GET /manager/tickets row that waits on this team lead without having been routed
- * to the department: escalated to them, or assigned to them and not yet accepted. Routed tickets
- * are excluded because the queue already lists them with Accept, Assign Members and Return.
+ * to the department: escalated to them, or assigned to them and not yet accepted. Tickets they
+ * already accepted are excluded (My Tickets lists them), and so are routed tickets, which the
+ * queue already lists on its own.
  */
 export function belongsInTeamLeadQueue(ticket) {
   if (!ticket || ticket.routed_to_department) return false;
+  // Already accepted by this team lead (taken over, or worked and then escalated on): it is
+  // theirs to work and lives in My Tickets, so it must not show in the queue as well.
+  if (ticket.assigned_to_me && !ticket.can_accept) return false;
   const escalatedToMe = Boolean(ticket.is_escalated) && Boolean(ticket.escalated_to_me);
   return escalatedToMe || Boolean(ticket.can_accept);
 }
@@ -120,20 +124,21 @@ export function DepartmentQueueSwitch({
 
   const showDepartmentTab = queue.available || (queue.loading && view === 'department');
   const departmentTab = showDepartmentTab
-    ? [{ key: 'department', label: queue.loading ? 'Department Queue' : `Department Queue (${queue.tickets.length + extraQueueTickets.length})` }]
+    ? [{ key: 'department', label: 'Department Queue', count: queue.loading ? null : queue.tickets.length + extraQueueTickets.length }]
     : [];
 
   const tabs = [
     { key: 'all', label: allLabel },
     ...departmentTab,
-    ...extraTabs.map(({ key, label, icon }) => ({ key, label, icon })),
+    ...extraTabs.map(({ key, label, icon, count }) => ({ key, label, icon, count })),
   ];
   const extra = extraTabs.find((tab) => tab.key === view);
   const activeView = tabs.some((tab) => tab.key === view) ? view : 'all';
 
   return (
     <div className="space-y-4">
-      <div role="tablist" aria-label="Ticket views" className="flex gap-4 border-b border-border">
+      {/* Same tab strip as the CS Incoming page: text tabs with a count pill. */}
+      <div role="tablist" aria-label="Ticket views" className="flex border-b border-border gap-2 overflow-x-auto scrollbar-none">
         {tabs.map((tab) => {
           const isActive = activeView === tab.key;
           return (
@@ -144,13 +149,19 @@ export function DepartmentQueueSwitch({
               aria-selected={isActive}
               onClick={() => setView(tab.key)}
               data-testid={`queue-view-${tab.key}`}
-              className={`text-xs font-bold pb-2 px-1 border-b-2 transition-all flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                isActive ? 'border-primary text-primary' : 'border-transparent text-slate-muted hover:text-slate-dark'
+              className={`pb-3 px-4 text-sm font-semibold border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isActive ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
               }`}
             >
-              {tab.key === 'department' && <Inbox className="w-4 h-4" />}
               {tab.icon}
-              {tab.label}
+              <span>{tab.label}</span>
+              {typeof tab.count === 'number' && (
+                <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${
+                  isActive ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+                }`}>
+                  {tab.count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -217,15 +228,13 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
   const departmentName = queue.department?.name || 'your department';
 
   return (
-    <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden" data-testid="department-queue">
-      <div className="flex items-center justify-between gap-4 p-4 border-b border-border">
-        <div>
-          <h2 className="text-sm font-bold text-slate-dark">Department Queue</h2>
-          <p className="text-xs text-slate-muted">
-            Tickets CS routed to {departmentName}, and tickets escalated or assigned to you. Accept one, assign it to your team, or return it to CS.
-          </p>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => queue.reload()} disabled={queue.loading} className="text-xs gap-2 cursor-pointer">
+    <div className="space-y-3" data-testid="department-queue">
+      {/* The tab already names the view, so only the helper line and Refresh sit above the table. */}
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-sm text-muted-foreground">
+          Tickets CS routed to {departmentName}, and tickets escalated or assigned to you. Accept one, assign it to your team, or return it to CS.
+        </p>
+        <Button variant="outline" size="sm" onClick={() => queue.reload()} disabled={queue.loading} className="h-10 text-xs gap-2 shrink-0 cursor-pointer">
           <RefreshCw className={`w-4 h-4 ${queue.loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
         </Button>
@@ -234,7 +243,7 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
       {notice && (
         <div
           role="status"
-          className={`m-4 p-4 rounded-xl border text-xs flex items-start gap-2 ${
+          className={`p-4 rounded-xl border text-sm flex items-start gap-2 ${
             notice.tone === 'error' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
@@ -245,23 +254,23 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
       )}
 
       {queue.error && !queue.loading && (
-        <div className="m-4 p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-center gap-2" role="alert">
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800 flex items-center gap-2" role="alert">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span className="flex-1">{queue.error}</span>
           <Button variant="outline" size="sm" onClick={() => queue.reload()} className="text-xs border-red-300 text-red-800 hover:bg-red-100">Retry</Button>
         </div>
       )}
 
-      <div className="overflow-x-auto">
-        <Table>
+      <div className="rounded-xl border border-border bg-card shadow-xs overflow-x-auto">
+        <Table className="min-w-[960px] w-full">
           <TableHeader>
-            <TableRow className="bg-page border-b border-border">
-              <TableHead className="w-32 font-semibold text-xs">Ticket</TableHead>
-              <TableHead className="min-w-[240px] font-semibold text-xs">Subject &amp; Category</TableHead>
-              <TableHead className="w-24 font-semibold text-xs">Priority</TableHead>
-              <TableHead className="w-28 font-semibold text-xs">SLA</TableHead>
-              <TableHead className="min-w-[180px] font-semibold text-xs">Routed By</TableHead>
-              <TableHead className="w-72 text-right font-semibold text-xs">Actions</TableHead>
+            <TableRow>
+              <TableHead className="w-[140px]">Ticket ID</TableHead>
+              <TableHead className="min-w-[200px]">Subject</TableHead>
+              <TableHead className="w-[100px]">Priority</TableHead>
+              <TableHead className="w-[160px]">SLA Compliance</TableHead>
+              <TableHead className="min-w-[180px]">Routed By</TableHead>
+              <TableHead className="w-[160px] text-right">Action</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -279,44 +288,40 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
                   key={t.ticket_id}
                   data-testid={`department-queue-row-${t.ticket_id}`}
                   onClick={() => setDetailTicket(t)}
-                  className="cursor-pointer hover:bg-slate-50/80 transition-colors duration-150"
+                  className="cursor-pointer hover:bg-muted/50 transition-colors duration-150"
                 >
-                  <TableCell className="font-mono text-xs font-bold text-primary">{t.ticket_number}</TableCell>
+                  <TableCell className="font-semibold text-primary whitespace-nowrap">{t.ticket_number}</TableCell>
                   <TableCell>
-                    <p className="font-semibold text-xs text-slate-dark line-clamp-1">{t.title}</p>
-                    <p className="text-[11px] text-slate-muted flex items-center gap-2">
-                      {t.category || 'Uncategorized'}
-                      {t.on_hold && (
-                        <Badge variant="outline" size="sm" data-testid={`department-queue-on-hold-${t.ticket_id}`}>On Hold</Badge>
-                      )}
-                    </p>
-                    {t.note && <p className="text-[11px] text-slate-muted italic line-clamp-2">Note: {t.note}</p>}
+                    <p className="font-medium text-foreground truncate max-w-[18rem]" title={t.title}>{t.title}</p>
+                    {/* Every ticket here belongs to the team lead's department, so the category is left out. */}
+                    {t.on_hold && (
+                      <p className="flex items-center gap-2">
+                        <Badge variant="outline" data-testid={`department-queue-on-hold-${t.ticket_id}`}>On Hold</Badge>
+                      </p>
+                    )}
+                    {t.note && <p className="text-xs text-muted-foreground italic line-clamp-2">Note: {t.note}</p>}
                   </TableCell>
                   <TableCell>
-                    {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" /> : <span className="text-xs text-slate-muted">None</span>}
+                    {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} /> : <span className="text-muted-foreground">None</span>}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={getStatusBadgeVariant(t.sla_label)} size="sm">{t.sla_label}</Badge>
+                    <Badge variant={getStatusBadgeVariant(t.sla_label)}>{t.sla_label}</Badge>
                   </TableCell>
                   <TableCell>
-                    <p className="text-xs font-medium text-slate-dark">{t.routed_by}</p>
-                    <p className="text-[11px] text-slate-muted">{t.routed_at ? formatDisplayDate(t.routed_at) : ''}</p>
+                    <p className="text-foreground">{t.routed_by}</p>
+                    <p className="text-xs text-muted-foreground">{t.routed_at ? formatDisplayDate(t.routed_at) : ''}</p>
                   </TableCell>
                   <TableCell className="text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <Button size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setClaimTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
-                        <UserCheck className="w-4 h-4 mr-1" /> Accept
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setDelegateTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
-                        <Users className="w-4 h-4 mr-1" /> Assign Members
-                      </Button>
-                      {/* An On Hold ticket cannot go back to CS: its SLA is paused. */}
-                      {!t.on_hold && (
-                        <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); setNotice(null); setReturnTicket(t); }} className="text-[11px] h-8 px-2 cursor-pointer">
-                          <Undo2 className="w-4 h-4 mr-1" /> Return
-                        </Button>
-                      )}
-                    </div>
+                    {/* One button keeps the row short; the ticket modal it opens offers Accept,
+                        Assign Members and Return (Return only when the ticket is not On Hold). */}
+                    <Button
+                      size="sm"
+                      onClick={(e) => { e.stopPropagation(); setNotice(null); setDetailTicket(t); }}
+                      className="text-xs h-8 px-3 cursor-pointer"
+                      data-testid={`department-queue-reassign-${t.ticket_id}`}
+                    >
+                      <Users className="w-4 h-4 mr-1" /> Reassign
+                    </Button>
                   </TableCell>
                 </TableRow>
               )).concat(extraTickets.map((t) => {
@@ -326,31 +331,30 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
                     key={`extra-${t.ticket_ID}`}
                     data-testid={`department-queue-row-${t.ticket_ID}`}
                     onClick={() => onOpenExtra?.(t)}
-                    className="cursor-pointer hover:bg-slate-50/80 transition-colors duration-150"
+                    className="cursor-pointer hover:bg-muted/50 transition-colors duration-150"
                   >
-                    <TableCell className="font-mono text-xs font-bold text-primary">
+                    <TableCell className="font-semibold text-primary whitespace-nowrap">
                       {t.id || `TKT-${String(t.ticket_ID).padStart(4, '0')}`}
                     </TableCell>
                     <TableCell>
-                      <p className="font-semibold text-xs text-slate-dark line-clamp-1">{t.title}</p>
-                      <p className="text-[11px] text-slate-muted flex items-center gap-2">
-                        {t.category || 'Uncategorized'}
-                        <Badge variant={escalated ? 'destructive' : 'outline'} size="sm" data-testid={`department-queue-kind-${t.ticket_ID}`}>
+                      <p className="font-medium text-foreground truncate max-w-[18rem]" title={t.title}>{t.title}</p>
+                      <p className="flex items-center gap-2">
+                        <Badge variant={escalated ? 'destructive' : 'outline'} data-testid={`department-queue-kind-${t.ticket_ID}`}>
                           {escalated ? 'Escalated' : 'Assigned to You'}
                         </Badge>
                       </p>
                       {escalated && t.escalation_reason && (
-                        <p className="text-[11px] text-slate-muted italic line-clamp-2">Reason: {t.escalation_reason}</p>
+                        <p className="text-xs text-muted-foreground italic line-clamp-2">Reason: {t.escalation_reason}</p>
                       )}
                     </TableCell>
                     <TableCell>
-                      {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} size="sm" /> : <span className="text-xs text-slate-muted">None</span>}
+                      {t.priority ? <PriorityBadge priority={t.priority} color={t.priority_color} /> : <span className="text-muted-foreground">None</span>}
                     </TableCell>
                     <TableCell>
                       <SlaStatusBadge ticket={t} dueDate={t.dueDate} />
                     </TableCell>
                     <TableCell>
-                      <p className="text-xs font-medium text-slate-dark">{escalated ? 'Escalated to you' : 'Assigned to you'}</p>
+                      <p className="text-foreground">{escalated ? 'Escalated to you' : 'Assigned to you'}</p>
                     </TableCell>
                     <TableCell className="text-right">
                       {renderExtraActions ? renderExtraActions(t) : null}

@@ -19,6 +19,16 @@ vi.mock('@/services/ticketService', () => ({
   takeOverTicket: vi.fn(() => Promise.resolve({})),
   escalateTicketToBranchAdmin: vi.fn(() => Promise.resolve({})),
 }));
+vi.mock('@/components/employee/HoldRequestModal', () => ({
+  default: ({ isOpen, ticket: t, onSubmitted }) => (
+    isOpen ? (
+      <div data-testid="mock-hold-request-modal">
+        <span>Hold {t?.id}</span>
+        <button type="button" onClick={() => onSubmitted?.({ id: 99 })}>Submit Hold</button>
+      </div>
+    ) : null
+  ),
+}));
 
 const ticket = (overrides = {}) => ({
   ticket_ID: 31,
@@ -137,5 +147,44 @@ describe('ManagerTicketActions', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
 
     await waitFor(() => expect(onError).toHaveBeenCalledWith('Resume refused.'));
+  });
+
+  it('puts Resolve and On Hold for the team lead’s own ticket inside More actions', async () => {
+    const onResolve = vi.fn();
+    const onDone = vi.fn();
+    const own = ticket({ status: 'In Progress' });
+    render(<ManagerTicketActions ticket={own} onResolve={onResolve} onDone={onDone} />);
+
+    expect(screen.queryByRole('button', { name: /^Resolve$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^On Hold$/i })).not.toBeInTheDocument();
+
+    openMenu();
+    fireEvent.click(await screen.findByTestId('manager-action-request-hold'));
+    expect(screen.getByTestId('mock-hold-request-modal')).toHaveTextContent('Hold TCK-0031');
+    fireEvent.click(screen.getByText('Submit Hold'));
+    expect(onDone).toHaveBeenCalledWith(expect.stringContaining('On Hold request sent for TCK-0031'));
+
+    openMenu();
+    fireEvent.click(await screen.findByTestId('manager-action-resolve'));
+    expect(onResolve).toHaveBeenCalledWith(own);
+  });
+
+  it('disables Resolve and offers Resume on the team lead’s own On Hold ticket', async () => {
+    render(<ManagerTicketActions ticket={ticket({ status: 'On Hold' })} onResolve={vi.fn()} onDone={vi.fn()} />);
+    openMenu();
+
+    expect(await screen.findByTestId('manager-action-resolve')).toHaveAttribute('data-disabled');
+    expect(screen.queryByTestId('manager-action-request-hold')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('manager-action-resume'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(resumeTicket).toHaveBeenCalledWith(31));
+  });
+
+  it('shows only the direct hold when the server grants it, not a second request item', async () => {
+    render(<ManagerTicketActions ticket={ticket({ status: 'In Progress', can_hold: true })} onResolve={vi.fn()} />);
+    openMenu();
+
+    expect(await screen.findByTestId('manager-action-hold')).toBeInTheDocument();
+    expect(screen.queryByTestId('manager-action-request-hold')).not.toBeInTheDocument();
   });
 });

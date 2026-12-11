@@ -51,7 +51,7 @@ function EscalationTrail({ ticket }) {
   steps.push('Branch Admin');
 
   return (
-    <p className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground" data-testid="escalation-trail">
+    <p className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground" data-testid="escalation-trail">
       {steps.map((s, i) => (
         <React.Fragment key={s}>
           {i > 0 && <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />}
@@ -68,15 +68,15 @@ function Outcome({ ticket }) {
     const to = ticket.returned.target === 'team_lead' ? 'Team Lead' : 'Customer Service';
     return (
       <div className="space-y-1">
-        <Badge variant="medium-muted" className="text-[10px]">Returned to {to}</Badge>
+        <Badge variant="medium-muted">Returned to {to}</Badge>
         {ticket.returned.note && (
-          <p className="text-[11px] text-muted-foreground line-clamp-2" title={ticket.returned.note}>{ticket.returned.note}</p>
+          <p className="text-xs text-muted-foreground line-clamp-2" title={ticket.returned.note}>{ticket.returned.note}</p>
         )}
       </div>
     );
   }
   return (
-    <Badge variant={getStatusBadgeVariant(ticket.status)} className="text-[10px]">
+    <Badge variant={getStatusBadgeVariant(ticket.status)}>
       {ticket.status}
     </Badge>
   );
@@ -260,7 +260,8 @@ export default function AdminEscalations() {
         }
       />
 
-      <div role="tablist" aria-label="Escalation views" className="flex gap-4 border-b border-border">
+      {/* Same tab strip as the CS Incoming page: text tabs with a count pill. */}
+      <div role="tablist" aria-label="Escalation views" className="flex border-b border-border gap-2 overflow-x-auto scrollbar-none">
         {TABS.map((t) => {
           const isActive = tab === t.key;
           return (
@@ -272,57 +273,56 @@ export default function AdminEscalations() {
               onClick={() => setTab(t.key)}
               data-testid={`escalations-tab-${t.key}`}
               className={cn(
-                'text-xs font-bold pb-2 px-1 border-b-2 transition-all flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                isActive ? 'border-primary text-primary' : 'border-transparent text-slate-muted hover:text-slate-dark'
+                'pb-3 px-4 text-sm font-semibold border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                isActive ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
               )}
             >
-              {t.label}
-              {t.key === 'open' && openCount > 0 && (
-                <span className="rounded-full bg-[#2E85D8] px-2 text-[10px] leading-4 text-white">{openCount}</span>
+              <span>{t.label}</span>
+              {t.key === 'open' && (
+                <span className={cn('px-2 py-0.5 rounded-full text-xs font-bold', isActive ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground')}>
+                  {openCount}
+                </span>
               )}
             </button>
           );
         })}
       </div>
 
-      <div className="bg-card rounded-xl border border-border p-4 shadow-xs">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-            <input
-              type="text"
-              aria-label="Search escalations"
-              placeholder="Search by ticket ID, subject, customer, reason..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-8 pr-4 py-2 text-xs rounded-lg border border-border bg-page text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-            />
-          </div>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground font-medium">
-            Priority:
-            <select
-              value={priorityFilter}
-              onChange={(e) => setPriorityFilter(e.target.value)}
-              className="h-9 rounded-lg border border-border bg-page px-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-            >
-              <option value="All">All Priorities</option>
-              {['Critical', 'High', 'Medium', 'Low'].map((p) => <option key={p} value={p}>{p}</option>)}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground font-medium">
-            Department:
-            <select
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="h-9 rounded-lg border border-border bg-page px-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-            >
-              <option value="All">All Departments</option>
-              {departmentOptions.map((d) => <option key={d} value={d}>{d}</option>)}
-            </select>
-          </label>
+      {/* Same filter toolbar as the CS Incoming page: a full-width search, then one row of filters. */}
+      <div className="w-full space-y-3">
+        <div className="relative w-full">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+          <input
+            type="text"
+            aria-label="Search escalations"
+            placeholder="Search by ticket ID, subject, customer, reason..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full rounded-lg border border-border bg-card pl-9 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 w-full">
+          <select
+            aria-label="Priority"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+          >
+            <option value="All">All Priorities</option>
+            {['Critical', 'High', 'Medium', 'Low'].map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+          <select
+            aria-label="Department"
+            value={departmentFilter}
+            onChange={(e) => setDepartmentFilter(e.target.value)}
+            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+          >
+            <option value="All">All Departments</option>
+            {departmentOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
           {hasActiveFilters && (
-            <Button variant="outline" size="sm" onClick={resetFilters} className="h-9 text-xs gap-2 cursor-pointer">
-              <RotateCcw className="w-4 h-4" />
+            <Button variant="ghost" size="sm" onClick={resetFilters} className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer">
+              <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset</span>
             </Button>
           )}
@@ -335,18 +335,18 @@ export default function AdminEscalations() {
         </div>
       )}
 
-      <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden min-h-[480px] flex flex-col justify-between">
+      <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
-          <Table>
+          <Table className="min-w-[960px] w-full">
             <TableHeader>
-              <TableRow className="bg-muted/50 border-b border-border">
-                <TableHead className="w-28 font-semibold text-xs">Ticket ID</TableHead>
-                <TableHead className="min-w-[240px] font-semibold text-xs">Subject &amp; Customer</TableHead>
-                <TableHead className="w-24 font-semibold text-xs">Priority</TableHead>
-                <TableHead className="min-w-[260px] font-semibold text-xs">Escalation</TableHead>
-                <TableHead className="min-w-[160px] font-semibold text-xs">Assigned</TableHead>
-                <TableHead className="w-32 font-semibold text-xs">{isOpenTab ? 'SLA' : 'Outcome'}</TableHead>
-                <TableHead className="w-56 text-right font-semibold text-xs">{isOpenTab ? 'Action' : ''}</TableHead>
+              <TableRow>
+                <TableHead className="w-[140px]">Ticket ID</TableHead>
+                <TableHead className="min-w-[200px]">Subject &amp; Customer</TableHead>
+                <TableHead className="w-[100px]">Priority</TableHead>
+                <TableHead className="min-w-[240px]">Escalation</TableHead>
+                <TableHead className="min-w-[160px]">Assigned</TableHead>
+                <TableHead className="w-[160px]">{isOpenTab ? 'SLA Compliance' : 'Outcome'}</TableHead>
+                <TableHead className="w-[140px] text-right">{isOpenTab ? 'Action' : ''}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -370,33 +370,33 @@ export default function AdminEscalations() {
                     key={t.ticket_ID}
                     onClick={() => setDetailTicket(t)}
                     className={cn(
-                      'cursor-pointer hover:bg-slate-50/80 transition-colors duration-150',
+                      'cursor-pointer hover:bg-muted/50 transition-colors duration-150',
                       isOpenTab && t.is_breached && 'bg-rose-50/20 hover:bg-rose-50/40'
                     )}
                   >
-                    <TableCell className="font-mono text-xs font-bold text-primary">{ticketLabel(t)}</TableCell>
+                    <TableCell className="font-semibold text-primary whitespace-nowrap">{ticketLabel(t)}</TableCell>
 
                     <TableCell>
                       <div className="space-y-1">
-                        <p className="text-xs font-bold text-foreground line-clamp-1" title={t.title}>{t.title}</p>
-                        <p className="text-[11px] text-muted-foreground line-clamp-1">{t.customer}</p>
+                        <p className="font-medium text-foreground truncate max-w-[18rem]" title={t.title}>{t.title}</p>
+                        <p className="text-xs text-muted-foreground line-clamp-1">{t.customer}</p>
                       </div>
                     </TableCell>
 
                     <TableCell>
-                      <PriorityBadge priority={t.priority} color={t.priority_color} className="text-[10px]" />
+                      <PriorityBadge priority={t.priority} color={t.priority_color} />
                     </TableCell>
 
                     <TableCell>
                       <div className="space-y-1">
-                        <p className="text-xs font-semibold text-foreground">
+                        <p className="text-foreground">
                           {t.escalated_automatically ? 'Moved up automatically' : `By ${t.escalated_by}`}
                           {t.escalated_at && (
-                            <span className="font-normal text-muted-foreground"> · {formatDateTime(t.escalated_at)}</span>
+                            <span className="text-xs text-muted-foreground"> · {formatDateTime(t.escalated_at)}</span>
                           )}
                         </p>
                         {t.escalation_reason && (
-                          <p className="text-[11px] text-muted-foreground line-clamp-2" title={t.escalation_reason}>
+                          <p className="text-xs text-muted-foreground line-clamp-2" title={t.escalation_reason}>
                             {t.escalation_reason}
                           </p>
                         )}
@@ -406,15 +406,15 @@ export default function AdminEscalations() {
 
                     <TableCell>
                       {(t.assignees || []).length === 0 ? (
-                        <span className="inline-flex items-center px-2 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
                           Unassigned
-                        </span>
+                        </Badge>
                       ) : (
                         <div className="space-y-1">
-                          <p className="text-xs font-semibold text-foreground line-clamp-1">
+                          <p className="text-foreground line-clamp-1">
                             {t.assignees.map((a) => a.name).join(', ')}
                           </p>
-                          <p className="text-[11px] text-muted-foreground">{(t.departments || []).join(', ')}</p>
+                          <p className="text-xs text-muted-foreground">{(t.departments || []).join(', ')}</p>
                         </div>
                       )}
                     </TableCell>
@@ -430,7 +430,7 @@ export default function AdminEscalations() {
                           <Button
                             size="sm"
                             onClick={() => setDetailTicket(t)}
-                            className="text-xs h-7 px-2 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium gap-1 cursor-pointer"
+                            className="text-xs h-8 px-3 bg-[#252578] hover:bg-[#1d1d60] text-white font-medium gap-1 cursor-pointer"
                             data-testid="admin-escalation-manage"
                           >
                             <UserCheck className="w-3 h-3" />
@@ -447,9 +447,9 @@ export default function AdminEscalations() {
         </div>
 
         {!loading && filteredTickets.length > 0 && (
-          <div className="px-4 py-2 border-t border-border bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="px-4 py-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-foreground">
             <span>
-              Showing {(page - 1) * ITEMS_PER_PAGE + 1} to {Math.min(page * ITEMS_PER_PAGE, filteredTickets.length)} of{' '}
+              Showing {(page - 1) * ITEMS_PER_PAGE + 1} - {Math.min(page * ITEMS_PER_PAGE, filteredTickets.length)} of{' '}
               {filteredTickets.length} escalations
             </span>
             <Pagination
