@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\TicketLimitConfigurationUnavailableException;
+use App\Exceptions\DuplicateTicketException;
 use App\Exceptions\TicketLimitExceededException;
 use App\Services\TicketCacheService;
 use App\Services\TicketDashboardService;
@@ -172,6 +173,13 @@ class TicketController extends Controller
 
         try {
             $result = app(\App\Actions\Tickets\CreateTicketAction::class)->execute($validated, $user, $department['id'] ?? null);
+        } catch (DuplicateTicketException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'code' => 'DUPLICATE_TICKET',
+                'existing_ticket_id' => $e->existingTicketId,
+                'existing_ticket_number' => $e->existingTicketNumber,
+            ], 409);
         } catch (TicketLimitExceededException $e) {
             return response()->json([
                 'message' => $e->getMessage(),
