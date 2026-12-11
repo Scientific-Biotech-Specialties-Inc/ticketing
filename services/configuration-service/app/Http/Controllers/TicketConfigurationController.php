@@ -41,7 +41,7 @@ class TicketConfigurationController extends Controller
         // Keys must match the backend TicketStateMachine states (ticket-service / employee-service).
         'transitions' => [
             'Open' => [
-                'allowed' => ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'Closed', 'Cancelled', 'Escalated'],
+                'allowed' => ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Closed', 'Cancelled', 'Escalated'],
                 'type' => 'editable',
                 'description' => 'Initial ticket state upon customer or internal creation.',
             ],

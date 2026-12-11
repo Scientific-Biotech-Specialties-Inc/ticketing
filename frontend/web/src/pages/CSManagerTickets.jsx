@@ -659,6 +659,11 @@ export default function CSManagerTickets() {
           onSave={handleAssignSave}
           onCloseTicket={handleCloseTicket}
           onCancelTicket={handleCancelTicket}
+          onHeld={async (heldTicket) => {
+            setModal(null);
+            showNotice('success', `Ticket ${heldTicket?.ticket_number || heldTicket?.id || ''} placed on hold.`);
+            await loadTickets({ silent: true });
+          }}
           onRouted={async (routedTicket, meta) => {
             setModal(null);
             showNotice('success', `Ticket ${routedTicket?.ticket_number || routedTicket?.id || ''} routed to ${meta?.departmentName || 'department'}.`);

@@ -30,9 +30,10 @@ describe('transition matrix: structurally impossible transitions', () => {
     ['In Progress (CS-owned)', 'Assigned', 'Closed', 'Escalated'].forEach((from) => {
       expect(isTransitionPossible(from, 'Open')).toBe(false);
     });
-    ['Open', 'Resolved', 'Closed', 'Escalated'].forEach((from) => {
+    ['Resolved', 'Closed', 'Escalated'].forEach((from) => {
       expect(isTransitionPossible(from, 'On Hold/Pending')).toBe(false);
     });
+    expect(isTransitionPossible('Open', 'On Hold/Pending')).toBe(true);
     expect(isTransitionPossible('Assigned', 'On Hold/Pending')).toBe(true);
     expect(isTransitionPossible('Resolved', 'Escalated')).toBe(false);
     expect(isTransitionPossible('Closed', 'Escalated')).toBe(false);

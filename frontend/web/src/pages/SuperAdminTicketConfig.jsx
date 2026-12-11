@@ -535,8 +535,8 @@ export const TRANSITION_TARGET_ALLOWED_SOURCES = {
   Reassigned: ['Assigned', 'In Progress (Employee-owned)', 'Escalated'],
   // Needs someone to have worked the ticket.
   Resolved: ['In Progress (CS-owned)', 'In Progress (Employee-owned)', 'Escalated'],
-  // Resume returns to the held state, so holding from anywhere else would orphan the ticket.
-  'On Hold/Pending': ['In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
+  // Resume returns to the held state, so holding from finished or escalated states is disallowed.
+  'On Hold/Pending': ['Open', 'In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
   // Only active work can be escalated.
   Escalated: ['Open', 'In Progress (CS-owned)', 'Assigned', 'Reassigned', 'In Progress (Employee-owned)'],
   // Discard only before any employee is delegated (still with CS).
@@ -571,7 +571,7 @@ export function impossibleTransitionReason(sourceStatus, targetStatus) {
 
 // Mirrors TicketStateMachine::DEFAULT_TRANSITIONS on the backend.
 export const DEFAULT_STATE_MACHINE_TRANSITION_RULES = {
-  'Open': { allowed: ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[0].description },
+  'Open': { allowed: ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[0].description },
   'In Progress (CS-owned)': { allowed: ['On Hold/Pending', 'Assigned', 'Resolved', 'Closed', 'Cancelled', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[1].description },
   'Assigned': { allowed: ['Reassigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[2].description },
   'Reassigned': { allowed: ['In Progress (Employee-owned)', 'Assigned', 'On Hold/Pending', 'Escalated'], type: 'editable', description: STATE_MACHINE_TRANSITION_STATES[3].description },

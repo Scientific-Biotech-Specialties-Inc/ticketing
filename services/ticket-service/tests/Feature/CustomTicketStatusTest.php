@@ -117,10 +117,11 @@ class CustomTicketStatusTest extends TestCase
 
         $this->assertSame('#AA5500', $status['color_code']);
         // Every row that allows On Hold now allows the custom key, plus the On Hold row itself.
+        $this->assertContains($key, $this->rules['Open']['allowed']);
         $this->assertContains($key, $this->rules['In Progress (CS-owned)']['allowed']);
         $this->assertContains($key, $this->rules['Assigned']['allowed']);
         $this->assertContains($key, $this->rules['On Hold/Pending']['allowed']);
-        $this->assertNotContains($key, $this->rules['Open']['allowed']);
+        $this->assertNotContains($key, $this->rules['Closed']['allowed']);
     }
 
     public function test_duplicate_names_are_refused_ignoring_case_and_system_names(): void

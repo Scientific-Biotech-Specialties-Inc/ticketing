@@ -148,6 +148,9 @@ class TicketStateMachine
     public function resolveResumeTarget($ticket): string
     {
         $heldFrom = $ticket ? (int) ($ticket->held_from_status_ID ?? 0) : 0;
+        if ($heldFrom === self::STATUS_ID_OPEN) {
+            return self::STATE_OPEN;
+        }
         if ($heldFrom === self::STATUS_ID_PENDING_ASSIGNMENT) {
             return self::STATE_ASSIGNED;
         }
@@ -506,8 +509,8 @@ class TicketStateMachine
      * - Reopened: needs a finished ticket.
      * - Reassigned: needs an employee already on the ticket.
      * - Resolved: needs someone to have worked the ticket.
-     * - On Hold/Pending: resume goes back to the held In Progress or assignment state, so holding
-     *   from anywhere else would resume into an employee owned state with no employee.
+     * - On Hold/Pending: resume goes back to the held state (Open, Assigned, or In Progress),
+     *   so holding from anywhere else would resume into an invalid state.
      * - Escalated: only active work can be escalated, never a finished ticket.
      * - Cancelled (discard): only while no employee has been delegated, i.e. still with CS.
      */
@@ -516,7 +519,7 @@ class TicketStateMachine
         self::STATE_REOPENED => [self::STATE_CLOSED, self::STATE_RESOLVED],
         self::STATE_REASSIGNED => [self::STATE_ASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ESCALATED],
         self::STATE_RESOLVED => [self::STATE_IN_PROGRESS_CS, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ESCALATED],
-        self::STATE_ON_HOLD => [self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
+        self::STATE_ON_HOLD => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
         self::STATE_ESCALATED => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS, self::STATE_ASSIGNED, self::STATE_REASSIGNED, self::STATE_IN_PROGRESS_EMPLOYEE],
         self::STATE_CANCELLED => [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS],
     ];
@@ -587,6 +590,7 @@ class TicketStateMachine
             // Not Cancelled: a held ticket may already be delegated, and discard is only allowed
             // before delegation (Open or In Progress (CS-owned)).
             return in_array($toState, [
+                self::STATE_OPEN,
                 self::STATE_ASSIGNED,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
@@ -672,6 +676,7 @@ class TicketStateMachine
         // 3. Contextual resume check for On Hold/Pending
         if ($fromState === self::STATE_ON_HOLD) {
             $validResumes = [
+                self::STATE_OPEN,
                 self::STATE_ASSIGNED,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
@@ -681,7 +686,7 @@ class TicketStateMachine
                     $fromState,
                     $toState,
                     $validResumes,
-                    "Cannot transition ticket on hold to '{$toState}'. Tickets on hold can only resume to 'Assigned', 'In Progress (CS-owned)' or 'In Progress (Employee-owned)'."
+                    "Cannot transition ticket on hold to '{$toState}'. Tickets on hold can only resume to 'Open', 'Assigned', 'In Progress (CS-owned)' or 'In Progress (Employee-owned)'."
                 );
             }
             return;
@@ -824,7 +829,7 @@ class TicketStateMachine
             case self::STATE_OPEN:
                 $updateFields['ticket_status_ID'] = self::STATUS_ID_OPEN;
                 $updateFields['in_progress_owner'] = null;
-                $auditAction = 'create';
+                $auditAction = ($currentState === self::STATE_ON_HOLD) ? 'resume' : 'create';
                 break;
 
             case self::STATE_ASSIGNED:
@@ -885,7 +890,8 @@ class TicketStateMachine
                 $updateFields['held_from_status_ID'] = (int) $ticketRecord->ticket_status_ID;
                 $updateFields['hold_reason'] = $context['reason'] ?? null;
                 // Save previous owner so contextual resume knows where to return
-                $updateFields['previous_in_progress_owner'] = $ticketRecord->in_progress_owner ?? self::OWNER_EMPLOYEE;
+                $updateFields['previous_in_progress_owner'] = $ticketRecord->in_progress_owner
+                    ?? ((int) $ticketRecord->ticket_status_ID === self::STATUS_ID_OPEN ? self::OWNER_CS : self::OWNER_EMPLOYEE);
                 $updateFields['in_progress_owner'] = null;
                 $auditAction = 'hold';
                 if (!empty($context['reason'])) {
@@ -1070,7 +1076,7 @@ class TicketStateMachine
             DB::table('ticket_audit_logs')->insert([
                 'ticket_ID' => $ticketId,
                 'action_type' => $auditAction,
-                'event_type' => in_array($auditAction, ['hold', 'resume', 'reopen', 'close', 'resolve'], true) ? $auditAction : 'status_change',
+                'event_type' => in_array($auditAction, ['hold', 'resume', 'reopen', 'close', 'resolve', 'cancel'], true) ? $auditAction : 'status_change',
                 'action_by_ID' => $actorId,
                 'actor_type' => $actorType,
                 'actor_role' => in_array(strtolower($actorType), ['employee', 'superadmin', 'admin', 'cs', 'systemadministrator', 'itadmin'], true) ? $actorType : null,
