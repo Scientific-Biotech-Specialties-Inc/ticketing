@@ -621,7 +621,7 @@ class EmailConfigurationController extends Controller
     {
         $normalized = strtolower($text);
         if (str_contains($normalized, 'reassign')) return 'reassignment';
-        if (str_contains($normalized, 'escalat') || str_contains($normalized, 'delegat') || str_contains($normalized, 'assign')) return 'escalation_delegation';
+        if (str_contains($normalized, 'escalat') || str_contains($normalized, 'delegat') || str_contains($normalized, 'assign') || str_contains($normalized, 'rout') || str_contains($normalized, 'returned to cs')) return 'escalation_delegation';
         if (
             str_contains($normalized, 'status') ||
             str_contains($normalized, 'resolv') ||
@@ -630,7 +630,14 @@ class EmailConfigurationController extends Controller
             str_contains($normalized, 'reject') ||
             str_contains($normalized, 'approv') ||
             str_contains($normalized, 'complet') ||
-            str_contains($normalized, 'proof')
+            str_contains($normalized, 'proof') ||
+            // Progress on an existing ticket. Without these, "Ticket Accepted" or "New Remark Added"
+            // fell through to the New Ticket channel and was emailed even with Status Update set to in-app only.
+            str_contains($normalized, 'accept') ||
+            str_contains($normalized, 'progress') ||
+            str_contains($normalized, 'pending') ||
+            str_contains($normalized, 'remark') ||
+            str_contains($normalized, 'internal note')
         ) return 'status_update';
         if (str_contains($normalized, 'message') || str_contains($normalized, 'chat')) return 'new_message';
         if (str_contains($normalized, 'overdue') || str_contains($normalized, 'breach') || str_contains($normalized, 'sla')) return 'overdue_sla_breach';
