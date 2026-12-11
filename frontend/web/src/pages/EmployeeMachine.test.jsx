@@ -185,4 +185,53 @@ describe('EmployeeMachine Component Tests (SLA Status Display & Filtering)', () 
       expect(screen.queryByText('X-Ray Calibration Routine Check')).not.toBeInTheDocument();
     });
   });
+
+  it('marks an accepted ticket whose reassignment CS rejected as Reassignment Failed, keeping its status', async () => {
+    ticketService.getEmployeeAssignedTickets.mockResolvedValueOnce([
+      {
+        ...mockTickets[2],
+        deniedReassignment: true,
+        disapprovalReason: 'You are the only certified X-Ray engineer on site',
+        reassignmentDenyReason: 'You are the only certified X-Ray engineer on site',
+      },
+      mockTickets[1],
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/ticketing/employee/machine']}>
+        <Routes>
+          <Route path="/ticketing/employee/machine" element={<EmployeeMachine />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('X-Ray Calibration Routine Check')).toBeInTheDocument();
+    });
+
+    // Only the rejected ticket carries the marker, and it is still listed under its real status.
+    expect(screen.getAllByText('Reassignment Failed')).toHaveLength(1);
+    expect(screen.getByText(/Reassignment rejected: "You are the only certified X-Ray engineer on site"/)).toBeInTheDocument();
+    expect(screen.getAllByText('In Progress').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not mark a ticket with a new pending reassignment request as Reassignment Failed', async () => {
+    ticketService.getEmployeeAssignedTickets.mockResolvedValueOnce([
+      { ...mockTickets[2], reassignmentRequested: true, deniedReassignment: false },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/ticketing/employee/machine']}>
+        <Routes>
+          <Route path="/ticketing/employee/machine" element={<EmployeeMachine />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('X-Ray Calibration Routine Check')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText('Reassignment Failed')).not.toBeInTheDocument();
+  });
 });

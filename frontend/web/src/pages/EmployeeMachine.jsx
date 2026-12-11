@@ -10,7 +10,7 @@ import { formatDisplayDate } from '@/utils/dateUtils';
 import { useAuth } from '@/context/AuthContext';
 import { getEmployeeAssignedTickets, clearEmployeeTicketsCache } from '@/services/ticketService';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
-import { hasPendingReassignment } from '@/utils/reassignmentUtils';
+import { hasPendingReassignment, isReassignmentDenied, getReassignmentDisapprovalReason } from '@/utils/reassignmentUtils';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
@@ -643,6 +643,9 @@ export default function EmployeeMachine() {
                   : isPendingEvaluationTicket(t)
                   ? 'Pending Evaluation'
                   : getDisplayStatus(t);
+                // CS turned down the employee's reassignment request, so the ticket stays with them.
+                const reassignmentFailed = !hasPendingReassignment(t) && isReassignmentDenied(t);
+                const reassignmentDenyReason = reassignmentFailed ? getReassignmentDisapprovalReason(t) : '';
 
                 return (
                   <TableRow
@@ -667,6 +670,11 @@ export default function EmployeeMachine() {
                         {t.proofRejected && (
                           <p className="text-xs text-rose-600 font-medium truncate" title={`Proof rejected: ${t.rejectionReason || 'No reason provided'}`}>
                             Rejection reason: &quot;{t.rejectionReason || 'Proof rejected by CS'}&quot;
+                          </p>
+                        )}
+                        {reassignmentFailed && reassignmentDenyReason && (
+                          <p className="text-xs text-rose-600 font-medium truncate" title={`Reassignment rejected: ${reassignmentDenyReason}`}>
+                            Reassignment rejected: &quot;{reassignmentDenyReason}&quot;
                           </p>
                         )}
                       </div>
@@ -696,6 +704,12 @@ export default function EmployeeMachine() {
                           <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs">
                             <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
                             Proof Rejected
+                          </span>
+                        )}
+                        {reassignmentFailed && (
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 shadow-2xs">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                            Reassignment Failed
                           </span>
                         )}
                       </div>
