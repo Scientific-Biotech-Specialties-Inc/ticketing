@@ -106,4 +106,10 @@ return [
     // Optional override of the per minute `api` rate limit. Empty keeps the built in limit.
     'api_rate_limit' => env('API_RATE_LIMIT_PER_MINUTE'),
 
+    // Base URL of the AI service (chat handoff and linking a ticket to its AI chat). Docker
+    // Compose serves it on port 8000; Azure Container Apps serves it on port 80.
+    'ai' => [
+        'url' => env('AI_SERVICE_URL', 'http://ai-service:8000'),
+    ],
+
 ];
