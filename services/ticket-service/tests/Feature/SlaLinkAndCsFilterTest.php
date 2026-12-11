@@ -381,6 +381,32 @@ class SlaLinkAndCsFilterTest extends TestCase
         $this->assertSame([$t['closed']], $this->ids(['scope' => 'assigned', 'tab' => 'resolved_closed']));
     }
 
+    /**
+     * An employee who asks to be taken off before accepting leaves the ticket in Pending Assignment
+     * with nobody holding it, so CS triages the request on Incoming. A request from an employee who
+     * accepted (the ticket is In Progress) stays on Assigned under Reassigned.
+     */
+    public function test_reassign_request_before_accepting_stays_on_incoming(): void
+    {
+        $emp = $this->employeeId();
+        $unaccepted = $this->ticket(['ticket_status_ID' => $this->statusId('Pending Assignment')]);
+        $this->assign($unaccepted, $emp, 'reassign_requested');
+        $held = $this->ticket(['ticket_status_ID' => $this->statusId('In Progress')]);
+        $this->assign($held, $emp, 'reassign_requested');
+        foreach ([$unaccepted, $held] as $ticketId) {
+            DB::table('reassignment_requests')->insert([
+                'ticket_id' => $ticketId, 'employee_id' => $emp, 'reason' => 'Not my area', 'status' => 'pending',
+                'requested_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $this->assertSame([$unaccepted], $this->ids(['scope' => 'incoming']));
+        $this->assertSame([$unaccepted], $this->ids(['scope' => 'incoming', 'tab' => 'pending_assignment']));
+        $this->assertSame([$unaccepted], $this->ids(['scope' => 'incoming', 'assignment' => 'pending_reassign']));
+        $this->assertSame([$held], $this->ids(['scope' => 'assigned', 'tab' => 'reassigned']));
+        $this->assertSame([$held], $this->ids(['scope' => 'assigned', 'tab' => 'active']));
+    }
+
     /** AC-15: each card equals its rows. AC-16: Incoming's Paused count only covers Incoming tickets. */
     public function test_scoped_summary_cards_equal_their_filtered_rows(): void
     {
