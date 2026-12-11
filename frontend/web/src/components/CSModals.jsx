@@ -95,6 +95,7 @@ import {
   hasOtherAssignee,
   resolveTicketSlaDueDate,
   formatTicketResponseSla,
+  withoutMessageDuplicates,
 } from './ticket-modal';
 import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 import CustomerTicketDetailModal from './CustomerTicketDetailModal';
@@ -1395,7 +1396,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
   }, [csTicketNumericId]);
 
   const allFiles = useMemo(() => {
-    return [...normalizedAttachments, ...messageFiles, ...proofFiles];
+    return [...withoutMessageDuplicates(normalizedAttachments, messageFiles), ...messageFiles, ...proofFiles];
   }, [normalizedAttachments, messageFiles, proofFiles]);
 
   // Message thread redirection

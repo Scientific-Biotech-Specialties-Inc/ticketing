@@ -1422,6 +1422,16 @@ class TicketService
             ->orderBy('ta.assignment_ID')
             ->get();
 
+        // Feedback still rates everyone who worked the ticket, including people a reopen
+        // released, so it keeps the full history.
+        $assignmentHistory = $assignedEmployees;
+
+        // Rows a reopen ended ('reopened_unassigned') are history: until CS assigns someone
+        // again, the reopened ticket has no current assignee.
+        $assignedEmployees = $assignedEmployees
+            ->reject(fn ($e) => $e->assignment_status === 'reopened_unassigned')
+            ->values();
+
         $assigned = $assignedEmployees->pluck('id')->map(fn($id) => (int)$id)->all();
         $primaryAssignedName = $assignedEmployees->first()?->name;
 
@@ -1445,7 +1455,7 @@ class TicketService
         }
         $department = $assignedDepartments[0] ?? null;
 
-        $feedbackPersonnel = $this->feedbackPersonnel($ticketId, $ticket->status_name ?? '', $assignedEmployees);
+        $feedbackPersonnel = $this->feedbackPersonnel($ticketId, $ticket->status_name ?? '', $assignmentHistory);
 
         $equipmentType = $ticket->equipment_type ?: ($ticket->category_name ? ($ticket->category_name . ' Equipment') : 'Medical Equipment');
 

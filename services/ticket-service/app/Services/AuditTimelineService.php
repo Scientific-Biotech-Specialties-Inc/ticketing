@@ -414,7 +414,7 @@ class AuditTimelineService
             case 'internal_note_added':
                 return 'Internal note added';
             case 'reopen':
-                return 'Ticket reopened';
+                return 'Ticket reopened' . ($reason ? ": {$reason}" : '');
             case 'reminder_sent':
                 return 'Reminder sent';
             case 'proof_uploaded':
