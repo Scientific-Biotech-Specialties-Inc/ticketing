@@ -838,8 +838,11 @@ function AISupportPage() {
     if (!convId) return;
     setAssetOptions([]);
 
-    // Handle local draft conversations that have not been persisted to the backend yet
-    const isLocalDraft = String(convId).startsWith('draft-') && !(conversationsRef.current || []).some(c => c.id === convId);
+    // Draft ids exist only in the browser (they are never sent to the AI service),
+    // so always restore them from local state. The draft is normally in the sidebar
+    // list too, so list membership must not route it to the backend: that fetch
+    // would prepend the greeting pair again and show it twice.
+    const isLocalDraft = String(convId).startsWith('draft-');
     if (isLocalDraft) {
       const saved = conversationStateRef.current[convId];
       if (saved) {
