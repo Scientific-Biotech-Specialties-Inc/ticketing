@@ -627,6 +627,62 @@ function DeleteConfirmModal({ isOpen, onClose, onConfirm, doc, title, isDeleting
   );
 }
 
+/**
+ * The duplicate details from a 409 DUPLICATE_ARTICLE response, or null for any other error.
+ * The AI service refuses an article whose title and machine, or whose content, another article
+ * already covers.
+ */
+function duplicateNoticeFrom(err) {
+  const data = err?.response?.data;
+  if (err?.response?.status !== 409 || data?.error_code !== 'DUPLICATE_ARTICLE') return null;
+  return {
+    message: data.message || 'A knowledge base article already covers this.',
+    existingId: data.existing_article_id ?? null,
+  };
+}
+
+function DuplicateArticleModal({ notice, onClose, onViewExisting }) {
+  useLockBodyScroll(Boolean(notice));
+  if (!notice) return null;
+  return (
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="kb-duplicate-title"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain rounded-xl bg-white p-6 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100">
+          <AlertTriangle size={24} className="text-amber-600" />
+        </div>
+        <h2 id="kb-duplicate-title" className="mt-4 text-lg font-bold text-gray-900 text-center">
+          Article Already Exists
+        </h2>
+        <p className="mt-2 text-sm text-gray-600 text-center">{notice.message}</p>
+        <div className="mt-6 flex justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-sm font-semibold text-gray-600 hover:bg-gray-100 transition-all cursor-pointer"
+          >
+            Go Back
+          </button>
+          {notice.existingId != null && typeof onViewExisting === 'function' && (
+            <button
+              type="button"
+              onClick={() => onViewExisting(notice.existingId)}
+              className="px-4 py-2 rounded-xl text-sm font-semibold text-white bg-[#252578] hover:bg-[#3A3A85] transition-all cursor-pointer"
+            >
+              View Existing Article
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function DiscardConfirmModal({ isOpen, onClose, onConfirm, title, description }) {
   useLockBodyScroll(isOpen);
   if (!isOpen) return null;
@@ -778,7 +834,7 @@ function PipelineProgressView({
   );
 }
 
-function ReplaceConfirmModal({ isOpen, doc, onClose, onReplaceComplete, onProcessingStatusChange }) {
+function ReplaceConfirmModal({ isOpen, doc, onClose, onReplaceComplete, onProcessingStatusChange, onDuplicate }) {
   useLockBodyScroll(Boolean(isOpen && doc));
   const [step, setStep] = useState('form');
   const [selectedFile, setSelectedFile] = useState(null);
@@ -956,6 +1012,17 @@ function ReplaceConfirmModal({ isOpen, doc, onClose, onReplaceComplete, onProces
       }
     } catch (err) {
       console.error('Failed to replace article file on backend:', err);
+      const duplicate = duplicateNoticeFrom(err);
+      if (duplicate && typeof onDuplicate === 'function') {
+        // Back to file selection so another file can be picked once the notice is closed.
+        setStep('form');
+        setUploadError('');
+        if (onProcessingStatusChange) {
+          onProcessingStatusChange(doc.id, 'Ready for AI Search');
+        }
+        onDuplicate(duplicate);
+        return;
+      }
       const errMsg = err.response?.data?.message || err.message || 'File replacement failed.';
       setUploadError(errMsg);
       if (err.response?.data?.error_code === 'MALWARE_DETECTED') {
@@ -1373,82 +1440,7 @@ function CreateArticleConfirmModal({ isOpen, onClose, onConfirm, form, selectedF
   );
 }
 
-function CategoriesManager({ isOpen, onClose }) {
-  useLockBodyScroll(isOpen);
-  const [categories, setCategories] = useState(MOCK_CATEGORIES);
-  const [newCat, setNewCat] = useState('');
-  const [editingIdx, setEditingIdx] = useState(null);
-  const [editVal, setEditVal] = useState('');
-
-  if (!isOpen) return null;
-
-  const handleAdd = () => {
-    const trimmed = newCat.trim();
-    if (trimmed) { setCategories(prev => [...prev, trimmed]); setNewCat(''); }
-  };
-
-  const handleEdit = (idx) => {
-    const trimmed = editVal.trim();
-    if (trimmed) {
-      setCategories(prev => prev.map((c, i) => i === idx ? trimmed : c));
-      setEditingIdx(null);
-    }
-  };
-
-  const handleDelete = (idx) => {
-    setCategories(prev => prev.filter((_, i) => i !== idx));
-    if (editingIdx === idx) setEditingIdx(null);
-  };
-
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
-      <div className="w-full max-w-lg rounded-xl bg-white shadow-2xl max-h-[80vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 flex-shrink-0">
-          <h2 className="text-lg font-bold text-gray-900">Manage Categories</h2>
-          <button onClick={onClose} className="p-1 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 cursor-pointer"><X size={20} /></button>
-        </div>
-        <div className="p-6 overflow-y-auto overscroll-contain flex-1 space-y-3">
-          {categories.map((cat, idx) => (
-            <div key={idx} className="flex items-center gap-2">
-              {editingIdx === idx ? (
-                <input
-                  type="text" value={editVal} autoFocus
-                  onChange={e => setEditVal(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') handleEdit(idx); if (e.key === 'Escape') setEditingIdx(null); }}
-                  className="flex-1 rounded-lg border border-gray-200 px-3 py-1.5 text-sm outline-none focus:border-transparent focus:ring-2 focus:ring-[#252578]"
-                />
-              ) : (
-                <span className="flex-1 text-sm text-gray-700">{cat}</span>
-              )}
-              {editingIdx === idx ? (
-                <div className="flex gap-1">
-                  <button onClick={() => handleEdit(idx)} className="px-2 py-1 text-xs font-semibold text-white bg-[#252578] rounded-lg hover:bg-[#1f1f66] cursor-pointer">Save</button>
-                  <button onClick={() => setEditingIdx(null)} className="px-2 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-100 rounded-lg cursor-pointer">Cancel</button>
-                </div>
-              ) : (
-                <div className="flex gap-1">
-                  <button onClick={() => { setEditingIdx(idx); setEditVal(cat); }} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-[#252578] cursor-pointer"><Edit3 size={14} /></button>
-                  <button onClick={() => handleDelete(idx)} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-red-500 cursor-pointer"><Trash2 size={14} /></button>
-                </div>
-              )}
-            </div>
-          ))}
-          <div className="flex items-center gap-2 pt-3 border-t border-gray-100">
-            <input
-              type="text" value={newCat} placeholder="New category name..."
-              onChange={e => setNewCat(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleAdd(); }}
-              className="flex-1 rounded-lg border border-gray-200 px-3 py-2 text-sm outline-none focus:border-transparent focus:ring-2 focus:ring-[#252578]"
-            />
-            <button onClick={handleAdd} disabled={!newCat.trim()} className="flex items-center gap-1.5 px-4 py-2 bg-[#252578] text-white rounded-lg text-sm font-semibold hover:bg-[#1f1f66] transition-all disabled:opacity-40 cursor-pointer"><Plus size={16} />Add</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual' }) {
+function UploadModal({ isOpen, onClose, onUploadComplete, onDuplicate, initialMode = 'manual' }) {
   useLockBodyScroll(isOpen);
   const [uploadMode, setUploadMode] = useState(initialMode || 'manual'); // 'manual' | 'file' | 'bulk'
   const [step, setStep] = useState('form');
@@ -1700,6 +1692,19 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
     setShowConfirmModal(true);
   };
 
+  // A duplicate article goes back to the form, with everything typed kept, and opens the
+  // "Article Already Exists" modal. Returns false for any other error.
+  const showDuplicateNotice = (err) => {
+    const duplicate = duplicateNoticeFrom(err);
+    if (!duplicate || typeof onDuplicate !== 'function') return false;
+    setStep('form');
+    setUploadError('');
+    setProgress(0);
+    setCurrentStepIdx(0);
+    onDuplicate(duplicate);
+    return true;
+  };
+
   const startSimulatedUpload = async () => {
     setShowConfirmModal(false);
     setStep('uploading');
@@ -1743,6 +1748,7 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
         }
       } catch (err) {
         console.error('Failed to create article:', err);
+        if (showDuplicateNotice(err)) return;
         const errMsg = err.response?.data?.message || err.message || 'Failed to create and index article.';
         setUploadError(errMsg);
         return;
@@ -1941,6 +1947,7 @@ function UploadModal({ isOpen, onClose, onUploadComplete, initialMode = 'manual'
       }
     } catch (err) {
       console.error('Failed to upload document:', err);
+      if (showDuplicateNotice(err)) return;
       const errMsg = err.response?.data?.message || err.message || 'Failed to process document file.';
       setUploadError(errMsg);
       return;
@@ -3524,9 +3531,10 @@ function AIKnowledgeBase() {
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showReplaceModal, setShowReplaceModal] = useState(false);
   const [showArchiveModal, setShowArchiveModal] = useState(false);
-  const [showCategories, setShowCategories] = useState(false);
   const [selectedDoc, setSelectedDoc] = useState(null);
-  const [selectedDocs, setSelectedDocs] = useState([]);
+  const [duplicateNotice, setDuplicateNotice] = useState(null);
+  // The article just published: shown highlighted on the Published tab for a few seconds.
+  const [highlightedDocId, setHighlightedDocId] = useState(null);
   const [deleteBlockedMsg, setDeleteBlockedMsg] = useState('');
   const [publishBlockedMsg, setPublishBlockedMsg] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
@@ -3656,6 +3664,17 @@ function AIKnowledgeBase() {
     return docs;
   }, [documents, activeTab, search, filterCategory, filterStatus, filterMachine, filterFileType, sortOrder]);
 
+  // Scroll the just published article into view once its row is on screen, then drop the highlight.
+  useEffect(() => {
+    if (highlightedDocId == null) return;
+    document.getElementById(`kb-doc-row-${highlightedDocId}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [highlightedDocId, activeTab]);
+  useEffect(() => {
+    if (highlightedDocId == null) return undefined;
+    const timer = setTimeout(() => setHighlightedDocId(null), 4000);
+    return () => clearTimeout(timer);
+  }, [highlightedDocId]);
+
   const summary = useMemo(() => ({
     total: documents.length,
     published: documents.filter(d => (d.publishState || d.status) === 'Published' || d.status === 'Ready').length,
@@ -3743,6 +3762,15 @@ function AIKnowledgeBase() {
   // TS080: Publish action (Draft/Archived -> Published)
   // Direct state update (no confirmation modal needed per spec).
   // Blocked if content was not successfully processed (processingStatus !== 'Ready for AI Search').
+  // After a publish: switch to the Published tab with filters cleared, so the article is in the
+  // list, close the detail view, and highlight its row until the highlight times out.
+  const showPublishedDoc = (docId) => {
+    setActiveTab('published');
+    handleResetFilters();
+    setShowDetailModal(false);
+    setHighlightedDocId(docId);
+  };
+
   const handlePublish = async (doc) => {
     if (!doc) return;
     const isReady = (doc.processingStatus === 'Ready for AI Search' || doc.processingStatus === 'Ready') && doc.status !== 'Processing';
@@ -3804,6 +3832,7 @@ function AIKnowledgeBase() {
           return next;
         });
         setSelectedDoc((prev) => (prev && prev.id === doc.id) ? normalized : prev);
+        showPublishedDoc(doc.id);
 
         // Spec 0036 (AC-5): published, but its own title and description did not rank it highly.
         if (res.data?.low_retrievability) {
@@ -3935,6 +3964,7 @@ function AIKnowledgeBase() {
   // Appends { type: 'metadata', timestamp, actor: 'Super Admin' } to document's history.
   const handleSaveEdit = (form) => {
     if (!selectedDoc) return;
+    const docBeforeEdit = selectedDoc;
     const now = new Date().toISOString();
     const historyEntry = {
       id: Date.now(),
@@ -3984,7 +4014,31 @@ function AIKnowledgeBase() {
       content: form.content,
     }).catch((err) => {
       console.warn('Failed to update article on AI service:', err);
+      const duplicate = duplicateNoticeFrom(err);
+      if (!duplicate) return;
+      // The server kept the article as it was, so put the list back the same way.
+      setDocuments((prev) => {
+        const next = prev.map(d => d.id === docBeforeEdit.id ? docBeforeEdit : d);
+        try { localStorage.setItem('ai_kb_documents', JSON.stringify(next)); } catch { }
+        return next;
+      });
+      setSelectedDoc((prev) => (prev && prev.id === docBeforeEdit.id) ? docBeforeEdit : prev);
+      setDuplicateNotice(duplicate);
     });
+  };
+
+  // "View Existing Article" in the duplicate modal: close whatever was open and show that article.
+  const handleViewExistingArticle = (articleId) => {
+    const existing = documents.find(d => String(d.id) === String(articleId));
+    setDuplicateNotice(null);
+    setShowUploadModal(false);
+    setShowReplaceModal(false);
+    setShowEditModal(false);
+    if (existing) {
+      setActiveTab(isPublishedDoc(existing) ? 'published' : 'draft');
+      setSelectedDoc(existing);
+      setShowDetailModal(true);
+    }
   };
 
   // File replacement completion handler:
@@ -4162,9 +4216,6 @@ function AIKnowledgeBase() {
     }
   };
 
-  const toggleSelectDoc = (id) => {
-    setSelectedDocs(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
-  };
 
   return (
     <div className="space-y-6">
@@ -4174,14 +4225,6 @@ function AIKnowledgeBase() {
         subtitle="Manage documents for the AI Support Assistant"
         actions={
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowCategories(true)}
-            >
-              <FolderOpen size={15} />
-              Categories
-            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -4380,14 +4423,6 @@ function AIKnowledgeBase() {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-gray-100 bg-gray-50/50">
-                      <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider w-8">
-                        <input
-                          type="checkbox"
-                          onChange={e => setSelectedDocs(e.target.checked ? documents.map(d => d.id) : [])}
-                          checked={selectedDocs.length === documents.length && documents.length > 0}
-                          className="rounded border-gray-300"
-                        />
-                      </th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider">Document Title</th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Category</th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Machine Model</th>
@@ -4407,21 +4442,23 @@ function AIKnowledgeBase() {
                       const PublishIcon = publishStateIcons[displayPublishState] || FileText;
                       const showLowRetrievability = isPublishedDoc(doc) && doc.lowRetrievability && !hasIndexFailed;
                       const showPublishStatePill = activeTab !== 'published' && !(activeTab === 'draft' && displayPublishState === 'Draft');
+                      const isHighlighted = highlightedDocId === doc.id;
 
                       return (
-                        <tr key={doc.id} className="border-b border-gray-50 hover:bg-gray-50/50 transition-all">
-                          <td className="px-3 py-2.5 w-8">
-                            <input
-                              type="checkbox"
-                              checked={selectedDocs.includes(doc.id)}
-                              onChange={() => toggleSelectDoc(doc.id)}
-                              className="rounded border-gray-300"
-                            />
-                          </td>
+                        <tr
+                          key={doc.id}
+                          id={`kb-doc-row-${doc.id}`}
+                          data-highlighted={isHighlighted ? 'true' : undefined}
+                          className={`border-b transition-all duration-700 ${
+                            isHighlighted
+                              ? 'border-[#2E85D8]/30 bg-[#2E85D8]/10 ring-2 ring-inset ring-[#2E85D8]'
+                              : 'border-gray-50 hover:bg-gray-50/50'
+                          }`}
+                        >
                           <td className="px-3 py-2.5">
                             <div className="flex items-center gap-2">
-                              <FileIcon size={15} className="text-muted-slate flex-shrink-0" />
-                              <span className="text-xs font-semibold text-dark-slate truncate max-w-[160px]" title={doc.title}>
+                              <FileIcon size={15} className={`flex-shrink-0 ${isHighlighted ? 'text-[#2E85D8]' : 'text-muted-slate'}`} />
+                              <span className={`text-xs font-semibold truncate max-w-[320px] ${isHighlighted ? 'text-[#252578]' : 'text-dark-slate'}`} title={doc.title}>
                                 {doc.title}
                               </span>
                             </div>
@@ -4545,7 +4582,6 @@ function AIKnowledgeBase() {
 
             <div className="px-4 py-2.5 border-t border-gray-100 flex items-center justify-between text-xs text-muted-slate">
               <span>{filteredDocs.length} of {documents.length} documents</span>
-              {selectedDocs.length > 0 && <span>{selectedDocs.length} selected</span>}
             </div>
           </div>
       </div>
@@ -4555,6 +4591,7 @@ function AIKnowledgeBase() {
         initialMode={uploadModalMode}
         onClose={() => setShowUploadModal(false)}
         onUploadComplete={handleDocumentCreated}
+        onDuplicate={setDuplicateNotice}
       />
       <DocumentDetailModal
         isOpen={showDetailModal}
@@ -4607,8 +4644,13 @@ function AIKnowledgeBase() {
         onClose={() => setShowReplaceModal(false)}
         onReplaceComplete={handleReplaceComplete}
         onProcessingStatusChange={handleProcessingStatusChange}
+        onDuplicate={setDuplicateNotice}
       />
-      <CategoriesManager isOpen={showCategories} onClose={() => setShowCategories(false)} />
+      <DuplicateArticleModal
+        notice={duplicateNotice}
+        onClose={() => setDuplicateNotice(null)}
+        onViewExisting={handleViewExistingArticle}
+      />
     </div>
   );
 }
