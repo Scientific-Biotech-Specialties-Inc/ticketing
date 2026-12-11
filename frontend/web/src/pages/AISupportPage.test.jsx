@@ -175,6 +175,36 @@ Step 2: Restart the machine`;
     });
   });
 
+  describe('First message in a new chat', () => {
+    it('replaces the draft with the saved conversation instead of listing the chat twice', async () => {
+      let saved = false;
+      axiosInstance.get.mockImplementation(() => Promise.resolve({
+        data: {
+          success: true,
+          conversations: saved
+            ? [{ id: 'conv-99', title: 'Support Inquiry', updated_at: '2026-12-11T12:38:00Z', message_count: 2 }]
+            : [],
+        },
+      }));
+      axiosInstance.post.mockImplementation(() => {
+        saved = true;
+        return Promise.resolve({ data: { success: true, conversation_id: 'conv-99', content: 'Hello! How can I help?' } });
+      });
+
+      render(<AISupportPage />);
+      await waitFor(() => expect(screen.queryByTestId('chat-messages-skeleton')).toBeNull());
+      expect(screen.getAllByText('New Conversation').length).toBeGreaterThan(0);
+
+      const textarea = screen.getByPlaceholderText(/type a message/i);
+      fireEvent.change(textarea, { target: { value: 'hi' } });
+      fireEvent.click(textarea.nextElementSibling);
+
+      await screen.findByText('Support Inquiry');
+      expect(screen.getByText('Hello! How can I help?')).toBeDefined();
+      expect(screen.queryAllByText('New Conversation')).toHaveLength(0);
+    });
+  });
+
   describe('Conversation deletion confirmation modal', () => {
     const sampleConversations = [
       {

@@ -1025,7 +1025,13 @@ function AISupportPage() {
               title: c.title ? c.title.replace(/^(?:\d+[\.\)\-:](?!\d)|\b[qQ]\d+[:\.]|\b(?:machine|problem|issue|item)[:\-])\s*/i, '').trim() : 'AI Support Session'
             }));
           setConversations(prev => {
-            const activeDraft = prev.find(c => String(c.id).startsWith('draft-'));
+            // Keep a browser-only draft only while it is still unsent or is the chat on screen.
+            // A sent draft lives on as the server conversation in cleanConvs; keeping both
+            // would list the same chat twice.
+            const activeDraft = prev.find(c =>
+              String(c.id).startsWith('draft-') &&
+              (c.id === activeConvIdRef.current || !c.messageCount || c.messageCount <= 2)
+            );
             return activeDraft ? [activeDraft, ...cleanConvs] : cleanConvs;
           });
         }
@@ -1196,9 +1202,18 @@ function AISupportPage() {
       .then(res => {
         clearPending(sendingConvId);
         const returnedConvId = res.data.conversation_id || activeConversationId;
+        const wasActive = activeConvIdRef.current === sendingConvId;
+        // The server saved the draft as a real conversation, so the draft is now a stale copy
+        // holding the customer's message without the reply. Remove it, or the sidebar shows the
+        // chat twice and sending from the copy starts yet another conversation.
+        if (String(sendingConvId).startsWith('draft-') && returnedConvId !== sendingConvId) {
+          setConversations(prev => prev.filter(c => c.id !== sendingConvId));
+          delete conversationStateRef.current[sendingConvId];
+          if (wasActive) activeConvIdRef.current = returnedConvId;
+        }
         // The customer moved to another chat while waiting. The backend already saved the reply,
         // so only refresh the list; the reply shows when they open that chat again.
-        if (activeConvIdRef.current !== sendingConvId) {
+        if (!wasActive) {
           delete conversationStateRef.current[sendingConvId];
           fetchConversationsListOnly();
           return;
