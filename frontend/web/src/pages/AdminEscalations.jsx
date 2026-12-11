@@ -321,7 +321,7 @@ export default function AdminEscalations() {
             {departmentOptions.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>
           {hasActiveFilters && (
-            <Button variant="ghost" size="sm" onClick={resetFilters} className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer">
+            <Button variant="outline" size="sm" onClick={resetFilters} className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer">
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset</span>
             </Button>

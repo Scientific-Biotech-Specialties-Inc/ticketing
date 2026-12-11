@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/table';
 import { DataTableSkeleton, DataTablePagination } from '@/components/ui/data-table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { useToast } from '@/context/ToastContext';
 import BranchContext from '@/context/BranchContext';
 import {
@@ -764,6 +765,8 @@ function EmployeesSection({
   const [loading, setLoading] = useState(true);
   const [busyRow, setBusyRow] = useState(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [pendingToggle, setPendingToggle] = useState(null);
+  const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
 
   // Debounce name or email search.
   useEffect(() => {
@@ -888,7 +891,7 @@ function EmployeesSection({
         </div>
         <Button
           variant="outline"
-          onClick={handleBulk}
+          onClick={() => setConfirmBulkOpen(true)}
           disabled={!filters.department}
           loading={bulkBusy}
           title={filters.department ? undefined : 'Pick a department first'}
@@ -971,8 +974,17 @@ function EmployeesSection({
             ))}
           </select>
           {hasActiveFilters && (
-            <Button type="button" variant="ghost" size="sm" onClick={resetFilters} aria-label="Reset filters" title="Reset filters" className="h-10 shrink-0 px-3 text-muted-slate">
-              <RotateCcw className="h-4 w-4" />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+              aria-label="Reset filters"
+              title="Reset filters"
+              className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reset</span>
             </Button>
           )}
         </div>
@@ -1031,7 +1043,7 @@ function EmployeesSection({
                         checked={row.is_ticketing_employee}
                         disabled={busyRow === row.emp_id}
                         label={`${row.name || row.email} is a ticketing employee`}
-                        onCheckedChange={(next) => handleToggle(row, next)}
+                        onCheckedChange={(next) => setPendingToggle({ row, next })}
                       />
                     </TableCell>
                   </TableRow>
@@ -1048,6 +1060,40 @@ function EmployeesSection({
         totalItems={result.total}
         pageSize={PER_PAGE}
         onPageChange={setPage}
+      />
+
+      <ConfirmationModal
+        isOpen={Boolean(pendingToggle)}
+        onClose={() => { if (!busyRow) setPendingToggle(null); }}
+        onConfirm={async () => {
+          if (!pendingToggle) return;
+          const { row, next } = pendingToggle;
+          await handleToggle(row, next);
+          setPendingToggle(null);
+        }}
+        loading={Boolean(pendingToggle && busyRow === pendingToggle.row?.emp_id)}
+        variant={pendingToggle?.next ? 'primary' : 'warning'}
+        title={pendingToggle?.next ? 'Designate Ticketing Employee?' : 'Remove Ticketing Employee Status?'}
+        description={
+          pendingToggle?.next
+            ? `Grant ticketing employee status to ${pendingToggle.row?.name || pendingToggle.row?.email}? They will be eligible to be assigned tickets.`
+            : `Remove ticketing employee status from ${pendingToggle?.row?.name || pendingToggle?.row?.email}? They will no longer be eligible for new ticket assignments.`
+        }
+        confirmLabel={pendingToggle?.next ? 'Designate' : 'Remove Status'}
+      />
+
+      <ConfirmationModal
+        isOpen={confirmBulkOpen}
+        onClose={() => { if (!bulkBusy) setConfirmBulkOpen(false); }}
+        onConfirm={async () => {
+          await handleBulk();
+          setConfirmBulkOpen(false);
+        }}
+        loading={bulkBusy}
+        variant="primary"
+        title={`Add Everyone in ${filters.department}?`}
+        description={`Designate all active staff in ${filters.department} as ticketing employees? They will become eligible to receive ticket assignments.`}
+        confirmLabel="Designate All"
       />
     </section>
   );
