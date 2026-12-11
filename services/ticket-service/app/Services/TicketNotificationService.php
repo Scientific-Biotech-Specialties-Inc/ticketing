@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Events\TicketChanged;
+use App\Jobs\DispatchNotificationJob;
 use App\Mail\TicketNotificationMail;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -11,6 +12,105 @@ use Illuminate\Support\Facades\Mail;
 
 class TicketNotificationService
 {
+    private bool $dispatchingSync = false;
+
+    /**
+     * Execute notification calls directly without re-queueing (used inside queue jobs).
+     */
+    public function runSynchronously(callable $callback): mixed
+    {
+        $previous = $this->dispatchingSync;
+        $this->dispatchingSync = true;
+        try {
+            return $callback();
+        } finally {
+            $this->dispatchingSync = $previous;
+        }
+    }
+
+    /**
+     * Queue (or defer after HTTP response when no queue worker container is enabled) a notification job.
+     */
+    private function dispatchAsyncMethod(string $method, array $args): void
+    {
+        $useQueueWorker = filter_var(env('NOTIFICATION_USE_QUEUE', false), FILTER_VALIDATE_BOOLEAN);
+        if (app()->runningUnitTests() || $useQueueWorker) {
+            DispatchNotificationJob::dispatch($method, $args);
+            return;
+        }
+
+        DispatchNotificationJob::dispatchAfterResponse($method, $args);
+    }
+
+    /**
+     * Execute a deferred status notification via CustomerStatusNotifier inside the queue worker.
+     */
+    public function dispatchStatusNotification(
+        int $ticketId,
+        string $label,
+        string $startedAt,
+        int $actorId = 0,
+        ?string $previousLabel = null
+    ): void {
+        app(CustomerStatusNotifier::class)->send($ticketId, $label, $startedAt, $actorId, $previousLabel);
+    }
+
+    /**
+     * Queue (or run immediately when already inside a worker) a ticket reminder in-app + email.
+     */
+    public function sendReminderNotification(
+        int $empId,
+        int $ticketId,
+        string $ticketTitle,
+        string $notificationTitle,
+        string $notificationDesc,
+        array $notificationData,
+        string $slaStatus,
+        ?string $dueAt,
+        string $customMessage
+    ): void {
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, func_get_args());
+            return;
+        }
+
+        $now = now();
+        try {
+            DB::table('notifications')->insert([
+                'recipient_id'   => $empId,
+                'recipient_type' => 'employee',
+                'title'          => $notificationTitle,
+                'message'        => $notificationDesc,
+                'ticket_id'      => $ticketId,
+                'data'           => json_encode($notificationData),
+                'is_read'        => false,
+                'created_at'     => $now,
+                'updated_at'     => $now,
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning("Failed to insert in-app reminder notification for employee {$empId}: " . $e->getMessage());
+        }
+
+        try {
+            $assignedEmp = DB::table('employees')->where('emp_id', $empId)->first();
+            if ($assignedEmp && !empty($assignedEmp->email)) {
+                $configServiceUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
+                $portalUrl = rtrim((string) env('EMPLOYEE_PORTAL_URL', env('EMPLOYEE_FRONTEND_URL', 'http://localhost:5006/ticketing')), '/');
+                Http::timeout(5)
+                    ->withHeaders(['X-Internal-Token' => (string) env('INTERNAL_TOKEN', '')])
+                    ->post("{$configServiceUrl}/api/email/dispatch", [
+                        'to' => $assignedEmp->email,
+                        'subject' => "[Reminder] Action Pending: Ticket #{$ticketId} - {$ticketTitle}",
+                        'html' => "<p>Hello {$assignedEmp->first_name},</p><p>Customer Service has sent a reminder regarding <strong>Ticket #{$ticketId}: {$ticketTitle}</strong>.</p><p><strong>Current SLA Status:</strong> {$slaStatus}</p>"
+                            . ($dueAt ? "<p><strong>Due Date:</strong> {$dueAt}</p>" : '')
+                            . ($customMessage !== '' ? "<p><strong>Message:</strong> \"{$customMessage}\"</p>" : '')
+                            . "<p><a href=\"{$portalUrl}/employee/history/{$ticketId}\">Click here to view the ticket</a>.</p>",
+                    ]);
+            }
+        } catch (\Throwable $e) {
+            Log::info('Email reminder dispatch bypassed or failed: ' . $e->getMessage());
+        }
+    }
     /**
      * Maps subject/title to an alert type key for channel lookup.
      */
@@ -18,9 +118,16 @@ class TicketNotificationService
     {
         $normalized = strtolower($text);
         if (str_contains($normalized, 'reassign')) return 'reassignment';
-        if (str_contains($normalized, 'escalat') || str_contains($normalized, 'delegat') || str_contains($normalized, 'assign')) return 'escalation_delegation';
+        if (str_contains($normalized, 'overdue') || str_contains($normalized, 'breach') || str_contains($normalized, 'sla')) return 'overdue_sla_breach';
         if (
             str_contains($normalized, 'status') ||
+            str_contains($normalized, 'hold') ||
+            str_contains($normalized, 'resum') ||
+            str_contains($normalized, 'cancel') ||
+            str_contains($normalized, 'discard') ||
+            str_contains($normalized, 'reclassif') ||
+            str_contains($normalized, 'classification') ||
+            str_contains($normalized, 'updat') ||
             str_contains($normalized, 'resolv') ||
             str_contains($normalized, 'close') ||
             str_contains($normalized, 'reopen') ||
@@ -29,8 +136,8 @@ class TicketNotificationService
             str_contains($normalized, 'complet') ||
             str_contains($normalized, 'proof')
         ) return 'status_update';
+        if (str_contains($normalized, 'escalat') || str_contains($normalized, 'delegat') || str_contains($normalized, 'assign')) return 'escalation_delegation';
         if (str_contains($normalized, 'message') || str_contains($normalized, 'chat')) return 'new_message';
-        if (str_contains($normalized, 'overdue') || str_contains($normalized, 'breach') || str_contains($normalized, 'sla')) return 'overdue_sla_breach';
         if (str_contains($normalized, 'system') || str_contains($normalized, 'critical')) return 'system_alert';
         if (str_contains($normalized, 'creat') || str_contains($normalized, 'new')) return 'new_ticket';
         return 'new_ticket';
@@ -56,6 +163,8 @@ class TicketNotificationService
 
     /**
      * Looks up the configured delivery channel ('email', 'in_app', 'both') for an alert key.
+     * Read directly from the database so updates in configuration-service take effect immediately
+     * across services without waiting on mismatched cache prefixes.
      */
     public function getDeliveryChannel(?string $alertKey): string
     {
@@ -64,21 +173,12 @@ class TicketNotificationService
         }
 
         try {
-            $channel = \Illuminate\Support\Facades\Cache::remember("notification_channel:{$alertKey}", 60, function () use ($alertKey) {
-                return DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel') ?? 'both';
-            });
+            $channel = DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
             if ($channel && in_array($channel, ['email', 'in_app', 'both'], true)) {
                 return $channel;
             }
         } catch (\Throwable $e) {
-            try {
-                $channel = DB::table('notification_channels')->where('alert_key', $alertKey)->value('channel');
-                if ($channel && in_array($channel, ['email', 'in_app', 'both'], true)) {
-                    return $channel;
-                }
-            } catch (\Throwable $inner) {
-                // Default to 'both' if table is unavailable
-            }
+            // Default to 'both' if table is unavailable
         }
 
         return 'both';
@@ -127,6 +227,11 @@ class TicketNotificationService
         ?string $alertKey = null
     ): void {
         if (empty($recipients)) {
+            return;
+        }
+
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [$recipients, $title, $message, $ticketId, $data, $alertKey]);
             return;
         }
 
@@ -181,6 +286,11 @@ class TicketNotificationService
         ?array $data = null,
         ?string $alertKey = null
     ): void {
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [$recipientId, $recipientType, $title, $message, $ticketId, $data, $alertKey]);
+            return;
+        }
+
         $key = $alertKey ?? $this->inferAlertKey($title);
         $channel = $this->getDeliveryChannel($key);
 
@@ -409,6 +519,11 @@ class TicketNotificationService
         array $data = [],
         array $context = []
     ): void {
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [$alertKey, $title, $message, $ticketId, $data, $context]);
+            return;
+        }
+
         $recipients = $this->resolveRecipientsForAlert($alertKey, $ticketId, $context);
         if (empty($recipients)) {
             return;
@@ -483,6 +598,11 @@ class TicketNotificationService
      */
     public function notifyCS(string $title, string $message, ?int $ticketId = null, ?array $data = null, ?int $excludeUserId = null, ?string $alertKey = null): void
     {
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [$title, $message, $ticketId, $data, $excludeUserId, $alertKey]);
+            return;
+        }
+
         $csUsers = DB::table('employees')
             ->where(function ($q) {
                 $q->whereRaw('LOWER(role) IN (?, ?, ?, ?, ?, ?)', [
@@ -513,6 +633,11 @@ class TicketNotificationService
      */
     public function notifySuperAdmin(string $title, string $message, ?array $data = null): void
     {
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [$title, $message, $data]);
+            return;
+        }
+
         $admins = DB::table('employees')
             ->whereRaw('LOWER(role) IN (?, ?, ?, ?)', ['super admin', 'superadmin', 'admin', 'administrator'])
             ->pluck('emp_id');
@@ -571,6 +696,12 @@ class TicketNotificationService
      */
     public function notifyCustomer(int $customerId, string $title, string $message, ?int $ticketId = null, ?array $data = null, ?string $alertKey = null, ?int $actorClientId = null): void
     {
+        $actorClientId = $actorClientId ?? $this->actingClientId();
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [$customerId, $title, $message, $ticketId, $data, $alertKey, $actorClientId]);
+            return;
+        }
+
         $ticket = $ticketId
             ? DB::table('tickets')->where('ticket_ID', $ticketId)->first(['requested_by', 'is_internal'])
             : null;
@@ -591,19 +722,46 @@ class TicketNotificationService
     }
 
     /**
+     * Load category and priority display names for a ticket's email templates.
+     *
+     * @return array{category: string, priority: string}
+     */
+    public function ticketEmailContext(object $ticket): array
+    {
+        $category = !empty($ticket->problem_category_ID)
+            ? (string) (DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '')
+            : '';
+        $priority = (string) (DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '');
+
+        return ['category' => $category, 'priority' => $priority];
+    }
+
+    /**
      * Maps subject/action to an event template key.
      */
     protected function inferEventKey(string $subject): ?string
     {
         $normalized = strtolower($subject);
         if (str_contains($normalized, 'created')) return 'ticket_created';
-        if (str_contains($normalized, 'assign')) return 'ticket_assigned';
-        if (str_contains($normalized, 'status')) return 'ticket_status_changed';
+        if (str_contains($normalized, 'escalat')) return 'ticket_escalated';
         if (str_contains($normalized, 'resolved')) return 'ticket_resolved';
         if (str_contains($normalized, 'closed')) return 'ticket_closed';
-        if (str_contains($normalized, 'escalat')) return 'ticket_escalated';
+        if (
+            str_contains($normalized, 'status') ||
+            str_contains($normalized, 'hold') ||
+            str_contains($normalized, 'resum') ||
+            str_contains($normalized, 'cancel') ||
+            str_contains($normalized, 'discard') ||
+            str_contains($normalized, 'reopen') ||
+            str_contains($normalized, 'reclassif') ||
+            str_contains($normalized, 'classification') ||
+            str_contains($normalized, 'updat') ||
+            str_contains($normalized, 'reject') ||
+            str_contains($normalized, 'approv')
+        ) return 'ticket_status_changed';
+        if (str_contains($normalized, 'assign')) return 'ticket_assigned';
         if (str_contains($normalized, 'message')) return 'new_message';
-        if (str_contains($normalized, 'sla')) return 'sla_breach_warning';
+        if (str_contains($normalized, 'sla') || str_contains($normalized, 'overdue') || str_contains($normalized, 'breach')) return 'sla_breach_warning';
         return null;
     }
 
@@ -689,6 +847,23 @@ class TicketNotificationService
         ?object $prefetchedEmployee = null,
         ?string $prefetchedTicketNumber = null
     ): void {
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [
+                $empId,
+                $subject,
+                $message,
+                $ticketId,
+                $ticketTitle,
+                $category,
+                $priority,
+                $eventKey,
+                $extraData,
+                null,
+                $prefetchedTicketNumber,
+            ]);
+            return;
+        }
+
         $employee = $prefetchedEmployee ?? DB::table('employees')->where('emp_id', $empId)->first();
         if (!$employee || !$employee->email) {
             return;
@@ -770,6 +945,23 @@ class TicketNotificationService
         array $extraData = [],
         ?int $actorClientId = null
     ): void {
+        $actorClientId = $actorClientId ?? $this->actingClientId();
+        if (!$this->dispatchingSync) {
+            $this->dispatchAsyncMethod(__FUNCTION__, [
+                $customerId,
+                $subject,
+                $message,
+                $ticketId,
+                $ticketTitle,
+                $category,
+                $priority,
+                $eventKey,
+                $extraData,
+                $actorClientId,
+            ]);
+            return;
+        }
+
         // Internal tickets: email the employee who filed it, never the placeholder client in created_by.
         $internal = DB::table('tickets')->where('ticket_ID', $ticketId)->first(['is_internal', 'requested_by']);
         if ($internal && !empty($internal->is_internal)) {

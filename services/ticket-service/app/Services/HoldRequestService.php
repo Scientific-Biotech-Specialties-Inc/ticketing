@@ -505,15 +505,33 @@ class HoldRequestService
     {
         try {
             $ref = TicketNumberGeneratorService::refFor($ticketId);
+            $message = str_replace('{ref}', $ref, $template);
+            $data = ['type' => $type, 'ticket_id' => $ticketId, 'ticket_ref' => $ref, 'hold_request_id' => $requestId];
             $this->notificationService->notifyRecipient(
                 $empId,
                 'employee',
                 $title,
-                str_replace('{ref}', $ref, $template),
+                $message,
                 $ticketId,
-                ['type' => $type, 'ticket_id' => $ticketId, 'ticket_ref' => $ref, 'hold_request_id' => $requestId],
+                $data,
                 'status_update'
             );
+
+            $ticket = DB::table('tickets')->where('ticket_ID', $ticketId)->first();
+            if ($ticket) {
+                $context = $this->notificationService->ticketEmailContext($ticket);
+                $this->notificationService->sendTicketEmail(
+                    $empId,
+                    $title,
+                    $message,
+                    $ticketId,
+                    (string) ($ticket->title ?? ''),
+                    $context['category'],
+                    $context['priority'],
+                    'ticket_status_changed',
+                    $data
+                );
+            }
         } catch (\Throwable $e) {
             Log::warning("Failed to notify requester of hold request {$requestId}: " . $e->getMessage());
         }

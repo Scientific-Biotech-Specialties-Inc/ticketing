@@ -153,7 +153,7 @@ class TicketReminderController extends Controller
             ? "{$senderName}: \"{$customMessage}\" (SLA: {$slaStatus})"
             : "{$senderName} prompted an update on Ticket #{$ticketId} (SLA: {$slaStatus}).";
 
-        $notificationData = json_encode([
+        $notificationData = [
             'type' => 'ticket_reminder',
             'ticket_id' => $ticketId,
             'sla_status' => $slaStatus,
@@ -162,38 +162,21 @@ class TicketReminderController extends Controller
             'sender_id' => $empId,
             'sender_name' => $senderName,
             'link' => "/employee/history/{$ticketId}",
-        ]);
+        ];
 
-        try {
-            DB::table('notifications')->insert([
-                'recipient_id'   => $assignedEmpId,
-                'recipient_type' => 'employee',
-                'title'          => $notificationTitle,
-                'message'        => $notificationDesc,
-                'ticket_id'      => $ticketId,
-                'data'           => $notificationData,
-                'is_read'        => false,
-                'created_at'     => $now,
-                'updated_at'     => $now,
-            ]);
-        } catch (\Throwable $e) {
-            Log::warning("Failed to insert in-app reminder notification for employee {$assignedEmpId}: " . $e->getMessage());
-        }
+        $assignedEmp = DB::table('employees')->where('emp_id', $assignedEmpId)->first();
 
-        // 8. Attempt email dispatch via configuration-service / notification-service
-        try {
-            $assignedEmp = DB::table('employees')->where('emp_id', $assignedEmpId)->first();
-            if ($assignedEmp && !empty($assignedEmp->email)) {
-                $configServiceUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
-                Http::timeout(5)->withHeaders(['X-Internal-Token' => (string) env('INTERNAL_TOKEN', '')])->post("{$configServiceUrl}/api/email/dispatch", [
-                    'to' => $assignedEmp->email,
-                    'subject' => "[Reminder] Action Pending: Ticket #{$ticketId} - {$ticketTitle}",
-                    'html' => "<p>Hello {$assignedEmp->first_name},</p><p>Customer Service has sent a reminder regarding <strong>Ticket #{$ticketId}: {$ticketTitle}</strong>.</p><p><strong>Current SLA Status:</strong> {$slaStatus}</p>" . ($dueAt ? "<p><strong>Due Date:</strong> {$dueAt}</p>" : "") . ($customMessage !== '' ? "<p><strong>Message:</strong> \"{$customMessage}\"</p>" : "") . "<p><a href=\"" . rtrim((string) env('EMPLOYEE_PORTAL_URL', env('EMPLOYEE_FRONTEND_URL', 'http://localhost:5006/ticketing')), '/') . "/employee/history/{$ticketId}\">Click here to view the ticket</a>.</p>",
-                ]);
-            }
-        } catch (\Throwable $e) {
-            Log::info("Email reminder dispatch bypassed or failed: " . $e->getMessage());
-        }
+        app(\App\Services\TicketNotificationService::class)->sendReminderNotification(
+            $assignedEmpId,
+            $ticketId,
+            $ticketTitle,
+            $notificationTitle,
+            $notificationDesc,
+            $notificationData,
+            $slaStatus,
+            $dueAt,
+            $customMessage
+        );
 
         // 9. Record event in ticket_audit_logs
         try {

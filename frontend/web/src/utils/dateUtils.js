@@ -108,3 +108,53 @@ export const getManilaDateString = (date = new Date()) => {
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   return `${map.year}-${map.month}-${map.day}`;
 };
+
+const TICKET_RECENCY_FIELDS = [
+  'resolved_at',
+  'closed_at',
+  'updated_at',
+  'last_updated',
+  'lastUpdate',
+  'date_created',
+  'date',
+  'created_at',
+];
+
+/**
+ * Extracts a numeric epoch millisecond timestamp representing a ticket's most recent activity.
+ */
+export const getTicketRecencyTimestamp = (ticket) => {
+  if (!ticket || typeof ticket !== 'object') return 0;
+  for (const field of TICKET_RECENCY_FIELDS) {
+    const raw = ticket[field];
+    if (!raw || raw === '—' || raw === '-') continue;
+    const parsed = parseUTCDate(raw);
+    if (parsed && !isNaN(parsed.getTime())) {
+      return parsed.getTime();
+    }
+  }
+  return 0;
+};
+
+/**
+ * Extracts the numeric ticket identifier for descending tie-breaking when timestamps match.
+ */
+const getNumericTicketId = (ticket) => {
+  if (!ticket || typeof ticket !== 'object') return 0;
+  const raw = ticket.ticket_ID ?? ticket.id ?? 0;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const digits = String(raw).replace(/\D/g, '');
+  return digits ? Number(digits) : 0;
+};
+
+/**
+ * Returns a new array of tickets sorted from most recent to oldest.
+ */
+export const sortTicketsByMostRecent = (tickets) => {
+  if (!Array.isArray(tickets)) return [];
+  return [...tickets].sort((a, b) => {
+    const timeDiff = getTicketRecencyTimestamp(b) - getTicketRecencyTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    return getNumericTicketId(b) - getNumericTicketId(a);
+  });
+};

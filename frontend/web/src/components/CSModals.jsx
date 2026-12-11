@@ -2985,6 +2985,11 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   } = useMemo(() => getEscalationState(ticket), [ticket]);
   const canEscalateInAssign = !lockedDept && canEscalateFromStatus && !isAlreadyEscalated;
   const [title, setTitle] = useState(ticket?.title || '');
+  const [descExpanded, setDescExpanded] = useState(false);
+  const ticketKey = ticket?.ticket_ID ?? ticket?.id ?? null;
+  useEffect(() => {
+    setDescExpanded(false);
+  }, [ticketKey]);
   const [category, setCategory] = useState(ticket?.category || 'Biomedical Equipment');
   const [priority, setPriority] = useState(ticket?.priority || 'Low');
   // Only IT and Service are assignable; any other stored department starts as "all eligible".
@@ -3343,6 +3348,7 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   const isDepartmentMode = departmentRoutingAvailable && assignMode === 'department';
   const currentRule = eligibilityData?.rule || null;
   const ticketBranch = ticket?.branch || ticket?.branch_name || 'Main Branch';
+  const ticketDescription = typeof ticket?.description === 'string' ? ticket.description.trim() : '';
 
   return (
     <>
@@ -3397,6 +3403,45 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                   {ticket.sla || 'Standard SLA'}
                 </Badge>
               </div>
+            </div>
+
+            {/* Customer / Ticket Description (collapsible with chevron) */}
+            <div className="mb-4 rounded-xl border border-border bg-page overflow-hidden" data-testid="assign-description-section">
+              <button
+                type="button"
+                onClick={() => setDescExpanded((prev) => !prev)}
+                aria-expanded={descExpanded}
+                data-testid="assign-description-toggle"
+                className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left cursor-pointer hover:bg-muted/40 transition-colors"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-muted">
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>Description</span>
+                  </div>
+                  {!descExpanded && (
+                    <p
+                      className="mt-1 text-xs text-slate-dark line-clamp-2 break-words"
+                      data-testid="assign-description-preview"
+                    >
+                      {ticketDescription || 'No description provided.'}
+                    </p>
+                  )}
+                </div>
+                {descExpanded ? (
+                  <ChevronUp className="w-4 h-4 text-slate-muted shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-muted shrink-0" />
+                )}
+              </button>
+              {descExpanded && (
+                <div
+                  className="px-4 pb-3.5 pt-2.5 text-xs sm:text-sm text-slate-dark leading-relaxed whitespace-pre-wrap break-words border-t border-border/60"
+                  data-testid="assign-description-full"
+                >
+                  {ticketDescription || 'No description provided.'}
+                </div>
+              )}
             </div>
 
             {/* Requester: who raised the ticket, and a shortcut to their conversation */}

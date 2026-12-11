@@ -418,6 +418,7 @@ class TicketStateMachine
         }
 
         [$actorId, $actorType] = $this->actorIdentity($actor);
+        $startedAt = now()->startOfSecond();
         $baseName = app(CustomTicketStatusService::class)->baseLabel($ticketBase);
         $fromLabel = $currentLabel['name'] ?? $baseName;
         $toLabel = $row['name'] ?? $baseName;
@@ -471,6 +472,19 @@ class TicketStateMachine
             ]);
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast custom status change for ticket {$ticketId}: " . $e->getMessage());
+        }
+
+        try {
+            app(CustomerStatusNotifier::class)->scheduleCustomStatusFor(
+                $ticketId,
+                $fromLabel,
+                $toLabel,
+                (string) $actorType,
+                (int) $actorId,
+                $startedAt
+            );
+        } catch (\Throwable $e) {
+            Log::warning("Failed to schedule custom status notification for ticket {$ticketId}: " . $e->getMessage());
         }
 
         return ['status' => 200, 'data' => [
@@ -1103,7 +1117,7 @@ class TicketStateMachine
 
         // Tell the customer about a status they can see, unless the action already did.
         try {
-            app(CustomerStatusNotifier::class)->scheduleFor($ticketId, $currentState, $resolvedTargetState, (string) $actorType, $transitionStartedAt);
+            app(CustomerStatusNotifier::class)->scheduleFor($ticketId, $currentState, $resolvedTargetState, (string) $actorType, $transitionStartedAt, (int) $actorId);
         } catch (\Throwable $e) {
             Log::warning("Failed to schedule the customer status notification for ticket {$ticketId}: " . $e->getMessage());
         }
