@@ -183,4 +183,42 @@ class TransitionMatrixEnforcementTest extends TestCase
         $this->assertSame(422, $result['status']);
         $this->assertSame('INVALID_TICKET_TRANSITION', $result['data']['code']);
     }
+
+    public function test_default_matrix_allows_holding_open_ticket_and_resuming_to_open(): void
+    {
+        $this->assertContains('On Hold/Pending', TicketConfigurationService::DEFAULT_TRANSITIONS['Open']['allowed']);
+
+        $this->useMatrix([]);
+        $ticketId = $this->createOpenTicket();
+
+        $holdResult = app(TicketService::class)->holdTicket($ticketId, $this->csUser(), 'Awaiting customer confirmation');
+        $this->assertSame(200, $holdResult['status'], json_encode($holdResult['data']));
+        $this->assertSame(
+            TicketStateMachine::STATUS_ID_ON_HOLD,
+            (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_status_ID')
+        );
+        $this->assertSame(
+            TicketStateMachine::STATUS_ID_OPEN,
+            (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('held_from_status_ID')
+        );
+
+        $resumeResult = app(TicketService::class)->resumeTicket($ticketId, $this->csUser());
+        $this->assertSame(200, $resumeResult['status'], json_encode($resumeResult['data']));
+        $this->assertSame(
+            TicketStateMachine::STATUS_ID_OPEN,
+            (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('ticket_status_ID')
+        );
+        $this->assertNull(DB::table('tickets')->where('ticket_ID', $ticketId)->value('in_progress_owner'));
+    }
+
+    public function test_holding_open_ticket_is_rejected_when_matrix_disallows_it(): void
+    {
+        $this->useMatrix(['Open' => ['allowed' => ['Assigned'], 'type' => 'editable']]);
+        $ticketId = $this->createOpenTicket();
+
+        $result = app(TicketService::class)->holdTicket($ticketId, $this->csUser(), 'Awaiting customer confirmation');
+
+        $this->assertSame(422, $result['status']);
+        $this->assertSame('INVALID_TICKET_TRANSITION', $result['data']['code']);
+    }
 }

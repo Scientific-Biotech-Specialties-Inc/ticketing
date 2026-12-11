@@ -707,6 +707,7 @@ export default function CSIncoming() {
     if (t.reassignmentRequested) return true;
     const rawStatus = String(t.status || '').toLowerCase().trim();
     if (rawStatus === 'pending assignment' || rawStatus === 'open') return false;
+    if (rawStatus === 'on hold') return true;
     if (Array.isArray(t.assigned_employees) && t.assigned_employees.length > 0) return true;
     if (Array.isArray(t.assigned) && t.assigned.length > 0) return true;
     if (t.assigned_to && String(t.assigned_to).toLowerCase() !== 'unassigned') return true;
@@ -1226,9 +1227,10 @@ export default function CSIncoming() {
             )));
             setModal((prev) => (prev ? { ...prev, ticket: { ...prev.ticket, ...updatedFields } } : null));
 
-            // If the status is 'On Hold' or if classification was updated,
-            // the dedicated endpoint (POST /hold or PATCH /classification) was already executed directly in TicketSummary.
-            if (updatedFields.status === 'On Hold' || updatedFields.status === 'Escalated' || updatedFields.category || updatedFields.priority) {
+            // If the status is 'On Hold', resumed, or classification was updated,
+            // the dedicated endpoint (POST /hold, POST /resume, or PATCH /classification) was already executed directly in TicketSummary.
+            if (updatedFields.status === 'On Hold' || updatedFields.status === 'Escalated' || updatedFields.hold_reason !== undefined || updatedFields.category || updatedFields.priority) {
+              loadLiveData({ forceRefresh: true, source: 'poll' });
               return;
             }
 
@@ -1282,6 +1284,19 @@ export default function CSIncoming() {
           onSave={handleSave}
           onCloseTicket={handleCloseWithoutAssigning}
           onCancelTicket={handleCancelTicket}
+          onHeld={(heldTicket) => {
+            const targetId = heldTicket.ticket_ID || Number(String(heldTicket.id || '').replace(/\D/g, ''));
+            setTickets((prev) =>
+              prev.map((t) => {
+                const rowId = t.ticket_ID || Number(String(t.id || '').replace(/\D/g, ''));
+                return rowId === targetId ? { ...t, ...heldTicket, status: 'On Hold', triage_lock: null } : t;
+              })
+            );
+            loadLiveData({ forceRefresh: true, source: 'poll' });
+            closeModal({ skipRelease: true });
+            setCloseNotice(`Ticket ${heldTicket.ticket_number || heldTicket.id} was placed on hold.`);
+            setTimeout(() => setCloseNotice(''), 5000);
+          }}
           onRouted={() => {
             activeTriageLockIdRef.current = null;
             loadLiveData({ forceRefresh: true, source: 'poll' });

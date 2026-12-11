@@ -75,7 +75,7 @@ const MOCK_DOCUMENTS = [
     uploadedBy: 'Admin',
     uploadDate: '2026-06-15',
     size: '4.2 MB',
-    status: 'Ready',
+    status: 'Published',
     publishState: 'Published',
     processingStatus: 'Ready for AI Search',
     tags: ['manual', 'canon'],
@@ -95,7 +95,7 @@ const MOCK_DOCUMENTS = [
     uploadedBy: 'Admin',
     uploadDate: '2026-06-14',
     size: '1.8 MB',
-    status: 'Ready',
+    status: 'Published',
     publishState: 'Published',
     processingStatus: 'Ready for AI Search',
     tags: ['troubleshooting'],
@@ -2989,13 +2989,14 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
   const indexFailed = !indexing && isIndexingFailed(doc);
   const lowRetrievability = !indexFailed && isPublishedDoc(doc) && doc.lowRetrievability;
 
-  const isPublished = (doc.publishState || doc.status) === 'Published';
+  const isPublished = isPublishedDoc(doc);
+  const displayPublishState = isPublished ? 'Published' : (doc.publishState || doc.status || 'Draft');
   const canPublish = (doc.processingStatus === 'Ready for AI Search' || doc.processingStatus === 'Ready') && doc.status !== 'Processing';
   // A published, healthy article only needs to say it is live; the step checklist is shown while
   // indexing runs, after a failure, or for drafts and archived articles.
   const showCompactAiStatus = isPublished && isIndexReady(doc) && !indexing && !indexFailed && !lowRetrievability;
   const liveChunkCount = Number(doc.chunks_count ?? 0);
-  const PublishStateIcon = publishStateIcons[doc.publishState || 'Draft'] || FileText;
+  const PublishStateIcon = publishStateIcons[displayPublishState] || FileText;
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1.5px] overscroll-none">
@@ -3003,9 +3004,9 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 flex-shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <h2 className="text-lg font-bold text-gray-900 truncate" title={doc.title}>{doc.title}</h2>
-            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border flex-shrink-0 ${publishStateColors[doc.publishState || 'Draft']}`}>
+            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border flex-shrink-0 ${publishStateColors[displayPublishState] || publishStateColors.Draft}`}>
               {PublishStateIcon && <PublishStateIcon size={10} />}
-              {doc.publishState || 'Draft'}
+              {displayPublishState}
             </span>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
@@ -3061,9 +3062,9 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
             <div><p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">File Size</p><p className="text-sm font-medium text-gray-800 mt-0.5">{doc.size}</p></div>
             <div>
               <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Publish State</p>
-              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border mt-1 ${publishStateColors[doc.publishState || 'Draft']}`}>
+              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border mt-1 ${publishStateColors[displayPublishState] || publishStateColors.Draft}`}>
                 {PublishStateIcon && <PublishStateIcon size={10} />}
-                {doc.publishState || 'Draft'}
+                {displayPublishState}
               </span>
             </div>
           </div>
@@ -3076,17 +3077,17 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
           <div className="border-t border-gray-100 pt-4">
             <div className="flex items-center justify-between mb-3">
               <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">AI Processing Status</p>
-              {(doc.publishState || doc.status) === 'Draft' && (
+              {displayPublishState === 'Draft' && (
                 <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
                   Publish State: Draft (Excluded from AI Chatbot)
                 </span>
               )}
-              {(doc.publishState || doc.status) === 'Archived' && (
+              {displayPublishState === 'Archived' && (
                 <span className="text-[10px] font-semibold text-gray-600 bg-gray-100 border border-gray-200 px-2.5 py-0.5 rounded-full">
                   Publish State: Archived (Excluded from AI Chatbot)
                 </span>
               )}
-              {(doc.publishState || doc.status) === 'Published' && (
+              {isPublished && (
                 <span className="text-[10px] font-semibold text-green-700 bg-green-50 border border-green-200 px-2.5 py-0.5 rounded-full">
                   Publish State: Published (Active in AI Chatbot)
                 </span>
@@ -3492,8 +3493,8 @@ function AIKnowledgeBase() {
   const normalizeDocs = (rawDocs) => {
     return rawDocs.map((doc, idx) => {
       const publishState = doc.publishState || (
-        doc.status === 'Ready'
-          ? (doc.id === 1 || doc.id === 2 ? 'Published' : 'Draft')
+        doc.status === 'Ready' || doc.status === 'Published'
+          ? 'Published'
           : doc.status === 'Archived'
             ? 'Archived'
             : 'Draft'
@@ -3502,7 +3503,7 @@ function AIKnowledgeBase() {
       return {
         ...doc,
         publishState,
-        status: doc.status === 'Processing' ? 'Processing' : (publishState === 'Published' ? 'Ready' : publishState),
+        status: doc.status === 'Processing' ? 'Processing' : publishState,
         processingStatus: doc.processingStatus || (doc.status === 'Processing' ? 'Processing' : 'Ready for AI Search'),
         history: Array.isArray(doc.history) && doc.history.length > 0 ? doc.history : [
           {
@@ -3553,7 +3554,7 @@ function AIKnowledgeBase() {
         const res = await aiKbClient.get('/articles');
         if (res.data?.success && Array.isArray(res.data.data)) {
           const mapped = res.data.data.map((item) => {
-            const publishState = item.status;
+            const publishState = item.publishState || item.publish_state || (item.status === 'Ready' ? 'Published' : item.status) || 'Draft';
             return {
               id: item.id,
               title: item.title,
@@ -3564,9 +3565,9 @@ function AIKnowledgeBase() {
               size: item.size || item.file_size || '1.0 MB',
               uploadedBy: item.uploaded_by || 'Super Admin',
               uploadDate: fileUploadedAt(item) || '2026-06-15',
-              status: publishState === 'Published' ? 'Ready' : publishState,
+              status: publishState,
               publishState,
-              processingStatus: item.processing_status || (publishState === 'Published' ? 'Ready for AI Search' : 'Ready'),
+              processingStatus: item.processing_status || item.processingStatus || 'Ready for AI Search',
               tags: Array.isArray(item.tags) ? item.tags : [],
               description: item.description || '',
               content: item.content || '',
@@ -3694,7 +3695,9 @@ function AIKnowledgeBase() {
       .then((res) => {
         if (!(res.data?.success && res.data?.data)) return;
         const fresh = res.data.data;
+        const freshPublishState = fresh.publishState || fresh.publish_state || (fresh.status === 'Ready' ? 'Published' : fresh.status);
         const freshFields = {
+          ...(freshPublishState ? { publishState: freshPublishState, status: freshPublishState } : {}),
           processingStatus: fresh.processing_status,
           chunks_count: fresh.chunks_count,
           embeddings_count: fresh.embeddings_count,
@@ -3703,6 +3706,7 @@ function AIKnowledgeBase() {
         };
         setSelectedDoc((prev) => (prev?.id !== id ? prev : {
           ...prev,
+          ...(freshPublishState ? { publishState: freshPublishState, status: freshPublishState } : {}),
           content: fresh.content || prev?.content || '',
           description: fresh.description || prev?.description || '',
           file_path: fresh.file_path || prev?.file_path || null,
@@ -3778,7 +3782,7 @@ function AIKnowledgeBase() {
       const next = prev.map(d => d.id === doc.id ? {
         ...d,
         publishState: 'Published',
-        status: 'Ready',
+        status: 'Published',
         history: [historyEntry, ...(d.history || [])],
       } : d);
       try { localStorage.setItem('ai_kb_documents', JSON.stringify(next)); } catch { }
@@ -3788,7 +3792,7 @@ function AIKnowledgeBase() {
     setSelectedDoc((prev) => (prev && prev.id === doc.id) ? {
       ...prev,
       publishState: 'Published',
-      status: 'Ready',
+      status: 'Published',
       history: [historyEntry, ...(prev.history || [])],
     } : prev);
 
@@ -3799,12 +3803,13 @@ function AIKnowledgeBase() {
       });
       if (res.data?.success && res.data?.data) {
         const backendDoc = res.data.data;
+        const resolvedPublishState = backendDoc.publishState || backendDoc.publish_state || (backendDoc.status === 'Ready' ? 'Published' : backendDoc.status) || 'Published';
         const normalized = {
           ...doc,
           ...backendDoc,
-          status: backendDoc.publishState === 'Published' || backendDoc.status === 'Published' ? 'Ready' : backendDoc.status,
-          publishState: backendDoc.publishState || 'Published',
-          processingStatus: backendDoc.processing_status || doc.processingStatus,
+          status: resolvedPublishState,
+          publishState: resolvedPublishState,
+          processingStatus: backendDoc.processing_status || backendDoc.processingStatus || doc.processingStatus,
           ...indexingFields(backendDoc),
           history: Array.isArray(backendDoc.history) && backendDoc.history.length > 0 ? backendDoc.history : [historyEntry, ...(doc.history || [])],
         };
@@ -4402,10 +4407,12 @@ function AIKnowledgeBase() {
                       const FileIcon = fileTypeIcons[doc.fileType] || FileText;
                       const isMidProcess = isIndexingInProgress(doc) || retryingIds.includes(doc.id);
                       const hasIndexFailed = !isMidProcess && isIndexingFailed(doc);
-                      const isPublished = (doc.publishState || doc.status) === 'Published';
+                      const isPublished = isPublishedDoc(doc);
+                      const displayPublishState = isPublished ? 'Published' : (doc.publishState || 'Draft');
                       const canPublish = (doc.processingStatus === 'Ready for AI Search' || doc.processingStatus === 'Ready') && doc.status !== 'Processing';
-                      const PublishIcon = publishStateIcons[doc.publishState || 'Draft'] || FileText;
+                      const PublishIcon = publishStateIcons[displayPublishState] || FileText;
                       const showLowRetrievability = isPublishedDoc(doc) && doc.lowRetrievability && !hasIndexFailed;
+                      const showPublishStatePill = activeTab !== 'published' && !(activeTab === 'draft' && displayPublishState === 'Draft');
 
                       return (
                         <tr key={doc.id} className="border-b border-gray-50 hover:bg-gray-50/50 transition-all">
@@ -4436,10 +4443,12 @@ function AIKnowledgeBase() {
                           <td className="px-3 py-2.5 text-xs text-muted-slate whitespace-nowrap font-medium">{formatUploadDate(doc.uploadDate)}</td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${publishStateColors[doc.publishState || 'Draft']}`}>
-                                {PublishIcon && <PublishIcon size={10} />}
-                                {doc.publishState || 'Draft'}
-                              </span>
+                              {showPublishStatePill && (
+                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${publishStateColors[displayPublishState] || publishStateColors.Draft}`}>
+                                  {PublishIcon && <PublishIcon size={10} />}
+                                  {displayPublishState}
+                                </span>
+                              )}
                               <span
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                                   isMidProcess

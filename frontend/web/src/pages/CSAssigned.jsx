@@ -1081,6 +1081,7 @@ export default function CSAssigned() {
           onSave={handleSave}
           onCloseTicket={handleCloseTicket}
           onCancelTicket={handleCancelTicket}
+          onHeld={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
           onRouted={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
           onEscalated={() => loadLiveData({ forceRefresh: true, source: 'poll' })}
         />

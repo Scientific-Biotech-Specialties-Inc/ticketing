@@ -128,4 +128,25 @@ describe('TicketActivityTimeline (spec 0028 AC-16 to AC-19)', () => {
       expect(ticketService.getTicketTimeline).toHaveBeenLastCalledWith(7, { page: 1, per_page: 4, order: 'asc' })
     );
   });
+
+  it('shows the cancellation reason and Ticket Cancelled label for cancel entries', async () => {
+    ticketService.getTicketTimeline.mockResolvedValue({
+      data: [
+        entry({
+          log_id: 9,
+          action_type: 'cancel',
+          event_type: 'cancel',
+          description: 'Ticket cancelled: Duplicate ticket: same as TKT-00012',
+          before_state: { state: 'Open' },
+          after_state: { state: 'Cancelled' },
+        }),
+      ],
+      pagination: { current_page: 1, last_page: 1, total: 1 },
+    });
+
+    render(<TicketActivityTimeline ticket={{ ticket_ID: 7 }} showFilter={false} />);
+
+    await screen.findByText('Ticket cancelled: Duplicate ticket: same as TKT-00012');
+    expect(screen.getByText('Ticket Cancelled')).toBeInTheDocument();
+  });
 });

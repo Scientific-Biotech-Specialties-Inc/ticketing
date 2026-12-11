@@ -227,14 +227,18 @@ class AuditTimelineService
                 $afterState = [$field => $this->resolveFieldValue($field, $detailsDecoded['new'] ?? null)];
             }
 
-            $description = $this->describeEvent((string) ($row->event_type ?: $row->action_type), $detailsDecoded, $beforeState, $afterState);
+            $eventType = ($row->action_type === 'cancel' && (empty($row->event_type) || $row->event_type === 'status_change'))
+                ? 'cancel'
+                : (string) ($row->event_type ?: $row->action_type);
+
+            $description = $this->describeEvent($eventType, $detailsDecoded, $beforeState, $afterState);
 
             return [
                 'log_id' => (int) $row->log_id,
                 'ticket_id' => (int) $row->ticket_id,
                 'ticket_number' => $row->ticket_number ?? ($ticket->ticket_number ?? null),
                 'action_type' => $row->action_type,
-                'event_type' => $row->event_type ?: $row->action_type,
+                'event_type' => $eventType,
                 'actor' => [
                     'id' => (int) $row->actor_id,
                     'name' => $actorName,
@@ -418,7 +422,7 @@ class AuditTimelineService
             case 'message_edit':
                 return 'Message edited';
             case 'cancel':
-                return 'Ticket cancelled';
+                return 'Ticket cancelled' . ($reason ? ": {$reason}" : '');
             case 'status_change':
                 return 'Status changed';
             case 'custom_status_change':

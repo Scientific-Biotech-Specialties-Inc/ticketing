@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Client;
 use App\Models\Employee;
 use App\Services\TicketConfigurationService;
 use App\Services\TicketService;
@@ -93,8 +94,56 @@ class CancelTicketReasonTest extends TestCase
             ->where('action_type', 'cancel')
             ->first();
         $this->assertNotNull($log);
+        $this->assertSame('cancel', $log->event_type);
         $details = json_decode((string) ($log->details ?? '{}'), true) ?: [];
         $this->assertSame('Duplicate ticket: same as TKT-1', $details['reason'] ?? null);
+
+        $clientId = (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('created_by');
+        $client = Client::find($clientId);
+        $this->assertNotNull($client);
+
+        $timeline = $this->actingAs($client, 'api')
+            ->getJson("/api/tickets/{$ticketId}/timeline")
+            ->assertOk()
+            ->json('data');
+
+        $cancelEntry = collect($timeline)->firstWhere('action_type', 'cancel');
+        $this->assertNotNull($cancelEntry);
+        $this->assertSame('cancel', $cancelEntry['event_type']);
+        $this->assertSame('Ticket cancelled: Duplicate ticket: same as TKT-1', $cancelEntry['description']);
+    }
+
+    public function test_customer_timeline_shows_cancel_reason_for_legacy_status_change_rows(): void
+    {
+        $ticketId = $this->createTicket(TicketStateMachine::STATUS_ID_CANCELLED);
+        $clientId = (int) DB::table('tickets')->where('ticket_ID', $ticketId)->value('created_by');
+        $client = Client::find($clientId);
+        $this->assertNotNull($client);
+
+        DB::table('ticket_audit_logs')->insert([
+            'ticket_ID' => $ticketId,
+            'action_type' => 'cancel',
+            'event_type' => 'status_change',
+            'action_by_ID' => $this->csUser()->emp_id,
+            'actor_type' => 'cs',
+            'actor_role' => 'cs',
+            'before_state' => json_encode(['state' => 'Open']),
+            'after_state' => json_encode(['state' => 'Cancelled']),
+            'details' => json_encode(['reason' => 'Raised in error: created twice']),
+            'is_system' => 0,
+            'is_internal' => 0,
+            'created_at' => now(),
+        ]);
+
+        $timeline = $this->actingAs($client, 'api')
+            ->getJson("/api/tickets/{$ticketId}/timeline")
+            ->assertOk()
+            ->json('data');
+
+        $cancelEntry = collect($timeline)->firstWhere('action_type', 'cancel');
+        $this->assertNotNull($cancelEntry);
+        $this->assertSame('cancel', $cancelEntry['event_type']);
+        $this->assertSame('Ticket cancelled: Raised in error: created twice', $cancelEntry['description']);
     }
 
     public function test_matrix_still_blocks_cancel_outside_open(): void

@@ -49,7 +49,7 @@ class TicketConfigurationService
 
     public const DEFAULT_TRANSITIONS = [
         'Open' => [
-            'allowed' => ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'Closed', 'Cancelled', 'Escalated'],
+            'allowed' => ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Closed', 'Cancelled', 'Escalated'],
             'type' => 'editable',
             'description' => 'Initial ticket state upon customer or internal creation.',
         ],

@@ -57,6 +57,7 @@ function eventLabel(entry) {
   if (entry.is_system) return 'System Action';
   if (type === 'create') return 'Ticket Created';
   if (type === 'reminder_sent') return 'CS Reminder';
+  if (type === 'cancel' || entry.action_type === 'cancel') return 'Ticket Cancelled';
   return titleCase(type) || 'Update';
 }
 

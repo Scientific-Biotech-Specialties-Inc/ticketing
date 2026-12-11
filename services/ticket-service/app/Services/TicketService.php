@@ -2608,6 +2608,7 @@ class TicketService
             $result = $this->stateMachine->applyTransition($ticketId, 'hold', $holdContext, $user);
 
             if (($result['status'] ?? 0) === 200 && !empty($result['data']['transitioned'])) {
+                app(\Ticketing\Auth\Triage\TicketTriageLockStore::class)->clearLock($ticketId);
                 try {
                     $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
                     $customerHoldData = [

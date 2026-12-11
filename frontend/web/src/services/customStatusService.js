@@ -114,6 +114,8 @@ export const allowedCustomStatuses = (active, state, baseState) => {
 export const ticketMatrixState = (ticket) => {
   const statusId = Number(ticket?.ticket_status_ID ?? ticket?.ticket_status_id ?? 0);
   const owner = ticket?.in_progress_owner;
+  if (statusId === 1) return 'Open';
+  if (statusId === 10) return 'Assigned';
   if (statusId === 11 || statusId === 7) return 'On Hold/Pending';
   if (statusId === 2) {
     return owner === 'cs' ? 'In Progress (CS-owned)' : 'In Progress (Employee-owned)';
@@ -122,6 +124,8 @@ export const ticketMatrixState = (ticket) => {
 
   // Rows without a status id: fall back to the system status name.
   const text = String(ticket?.status || '').toLowerCase();
+  if (text === 'open') return 'Open';
+  if (text === 'pending assignment') return 'Assigned';
   if (text === 'on hold' || text === 'pending') return 'On Hold/Pending';
   if (text === 'in progress') {
     if (owner === 'cs') return 'In Progress (CS-owned)';

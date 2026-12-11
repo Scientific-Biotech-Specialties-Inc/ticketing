@@ -46,7 +46,7 @@ class TicketStateMachine
 
     public const DEFAULT_TRANSITIONS = [
         'Open' => [
-            'allowed' => ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'Closed', 'Cancelled'],
+            'allowed' => ['In Progress (CS-owned)', 'Assigned', 'In Progress (Employee-owned)', 'On Hold/Pending', 'Closed', 'Cancelled'],
             'type' => 'editable',
         ],
         'In Progress (CS-owned)' => [
@@ -168,6 +168,9 @@ class TicketStateMachine
     public function resolveResumeTarget($ticket): string
     {
         $heldFrom = $ticket ? (int) ($ticket->held_from_status_ID ?? 0) : 0;
+        if ($heldFrom === self::STATUS_ID_OPEN) {
+            return self::STATE_OPEN;
+        }
         if ($heldFrom === self::STATUS_ID_PENDING_ASSIGNMENT) {
             return self::STATE_ASSIGNED;
         }
@@ -208,6 +211,7 @@ class TicketStateMachine
 
         if ($fromState === self::STATE_ON_HOLD) {
             return in_array($toState, [
+                self::STATE_OPEN,
                 self::STATE_IN_PROGRESS_CS,
                 self::STATE_IN_PROGRESS_EMPLOYEE,
                 self::STATE_ASSIGNED,
@@ -245,13 +249,13 @@ class TicketStateMachine
         }
 
         if ($fromState === self::STATE_ON_HOLD) {
-            $validResumes = [self::STATE_IN_PROGRESS_CS, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ASSIGNED, self::STATE_CANCELLED];
+            $validResumes = [self::STATE_OPEN, self::STATE_IN_PROGRESS_CS, self::STATE_IN_PROGRESS_EMPLOYEE, self::STATE_ASSIGNED, self::STATE_CANCELLED];
             if (!in_array($toState, $validResumes, true)) {
                 throw new InvalidTicketTransitionException(
                     $fromState,
                     $toState,
                     $validResumes,
-                    "Cannot transition ticket on hold to '{$toState}'. Tickets on hold can only resume to 'In Progress (CS-owned)' or 'In Progress (Employee-owned)'."
+                    "Cannot transition ticket on hold to '{$toState}'. Tickets on hold can only resume to 'Open', 'Assigned', 'In Progress (CS-owned)' or 'In Progress (Employee-owned)'."
                 );
             }
             return;

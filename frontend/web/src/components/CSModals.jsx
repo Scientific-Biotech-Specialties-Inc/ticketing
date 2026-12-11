@@ -443,12 +443,20 @@ export function ConfirmDialog({ onConfirm, onCancel, isSaving = false, title = "
 /* ─────────────────────────────────────────────
    HOLD TICKET DIALOG
 ───────────────────────────────────────────── */
-export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false, ticketState = null }) {
+export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false, serverError = '', ticketState = null }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   // An optional On Hold based custom status (e.g. Pending Parts); '' keeps plain On Hold.
   const [customStatusId, setCustomStatusId] = useState('');
   useLockBodyScroll(isOpen);
+
+  useEffect(() => {
+    if (isOpen) {
+      setReason('');
+      setError('');
+      setCustomStatusId('');
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -514,7 +522,7 @@ export function HoldTicketDialog({ isOpen, onClose, onConfirm, isSaving = false,
               <span>Minimum 3 characters</span>
               <span>{reason.length}/1000</span>
             </div>
-            {error && <p className="text-xs text-red-600 mt-1 font-medium">{error}</p>}
+            {(error || serverError) && <p className="text-xs text-red-600 mt-1 font-medium">{error || serverError}</p>}
           </div>
 
           <div className="flex gap-3 pt-2">
@@ -1632,10 +1640,15 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     setIsProcessing(true);
     try {
       const ticketId = cleanTicketId || ticket.ticket_ID || ticket.id;
-      await resumeTicket(ticketId);
+      const resumeRes = await resumeTicket(ticketId);
       setShowResumeConfirm(false);
       const timestamp = new Date().toISOString();
-      const nextStatus = isTicketAssigned ? 'In Progress' : 'Pending Assignment';
+      const resumedState = resumeRes?.state || resumeRes?.data?.state;
+      const nextStatus = resumedState === 'Open'
+        ? 'Open'
+        : resumedState === 'Assigned'
+        ? 'Pending Assignment'
+        : (isTicketAssigned ? 'In Progress' : (Number(ticket?.held_from_status_ID) === 1 ? 'Open' : 'Pending Assignment'));
       const resumeTimelineEvent = {
         id: `resume-${Date.now()}`,
         type: 'status',
@@ -2940,7 +2953,7 @@ const isTeamLeadOrManager = (emp) => {
 /* ─────────────────────────────────────────────
    ASSIGN MODAL
 ───────────────────────────────────────────── */
-export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onCancelTicket, onRouted, onEscalated, excludeEmployeeIds = [], lockedDepartment = '' }) {
+export function AssignModal({ ticket, employees, departments, priorityOptions, onClose, onSave, onCloseTicket, onCancelTicket, onHoldTicket, onHeld, onRouted, onEscalated, excludeEmployeeIds = [], lockedDepartment = '' }) {
   const { user } = useAuth() || {};
   // A department manager (Service or IT) only sees and picks staff from their own department.
   const lockedDept = String(lockedDepartment || '').trim();
@@ -2974,6 +2987,13 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelError, setCancelError] = useState('');
+  const canHoldInAssign = !lockedDept
+    && String(ticket?.status || '').trim() !== 'On Hold'
+    && Array.isArray(ticket?.allowed_transitions)
+    && ticket.allowed_transitions.includes('On Hold/Pending');
+  const [showHoldModal, setShowHoldModal] = useState(false);
+  const [isHolding, setIsHolding] = useState(false);
+  const [holdError, setHoldError] = useState('');
   const [showEscalateModal, setShowEscalateModal] = useState(false);
   const [isEscalating, setIsEscalating] = useState(false);
   const [escalateError, setEscalateError] = useState('');
@@ -3312,6 +3332,34 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
     setAssignMode(mode);
     setValidationError('');
     setSaveError('');
+  };
+
+  const handleConfirmHoldInAssign = async (reason, customStatusId = null) => {
+    setIsHolding(true);
+    setHoldError('');
+    try {
+      const ticketId = ticket?.ticket_ID || Number(String(ticket?.id || '').replace(/\D/g, ''));
+      const holdResult = typeof onHoldTicket === 'function'
+        ? await onHoldTicket(ticket, reason, customStatusId)
+        : await holdTicket(ticketId, reason, customStatusId);
+      const appliedLabel = holdResult?.custom_status || null;
+      const heldTicket = {
+        ...ticket,
+        ticket_ID: ticketId,
+        status: 'On Hold',
+        custom_status: appliedLabel,
+        hold_reason: reason,
+        sla_status: 'Paused',
+      };
+      window.dispatchEvent(new Event('notifications:updated'));
+      setShowHoldModal(false);
+      await onHeld?.(heldTicket, { reason, customStatusId });
+      onClose();
+    } catch (err) {
+      setHoldError(err?.response?.data?.message || 'Failed to place ticket on hold. Please try again.');
+    } finally {
+      setIsHolding(false);
+    }
   };
 
   const handleConfirmEscalate = async ({ managers = [], departments: escDepts = [], reason }) => {
@@ -4056,13 +4104,13 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
             </div>
             {/* Less frequent actions share one menu so Assign stays the clear primary action.
                 Escalate comes first; the two actions that end the ticket sit below a divider. */}
-            {(canEscalateInAssign || canCloseWithoutAssigning || canCancelTicket) && (
+            {(canEscalateInAssign || canHoldInAssign || canCloseWithoutAssigning || canCancelTicket) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={isSaving || isClosing || isEscalating || isCancelling}
+                    disabled={isSaving || isClosing || isEscalating || isCancelling || isHolding}
                     data-testid="assign-more-actions"
                   >
                     More actions
@@ -4080,7 +4128,17 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                       Escalate
                     </DropdownMenuItem>
                   )}
-                  {canEscalateInAssign && (canCloseWithoutAssigning || canCancelTicket) && <DropdownMenuSeparator />}
+                  {canHoldInAssign && (
+                    <DropdownMenuItem
+                      onSelect={() => { setHoldError(''); setShowHoldModal(true); }}
+                      title="Place this ticket on hold and pause its SLA clock"
+                      data-testid="assign-hold-ticket"
+                    >
+                      <PauseCircle className="w-4 h-4 mr-2 text-amber-600" />
+                      Place on Hold
+                    </DropdownMenuItem>
+                  )}
+                  {(canEscalateInAssign || canHoldInAssign) && (canCloseWithoutAssigning || canCancelTicket) && <DropdownMenuSeparator />}
                   {canCloseWithoutAssigning && (
                     <DropdownMenuItem
                       destructive
@@ -4171,6 +4229,15 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
           }}
         />
       )}
+      {/* Hold Modal */}
+      <HoldTicketDialog
+        isOpen={showHoldModal}
+        onClose={() => { setShowHoldModal(false); setHoldError(''); }}
+        onConfirm={handleConfirmHoldInAssign}
+        isSaving={isHolding}
+        serverError={holdError}
+        ticketState={ticketMatrixState(ticket)}
+      />
       {/* Escalate Modal */}
       <EscalateTicketModal
         isOpen={showEscalateModal}

@@ -804,6 +804,7 @@ export default function CSDashboard() {
           priorityOptions={['Low', 'Medium', 'High', 'Critical']}
           onClose={() => setAssignModalTicket(null)}
           onSave={handleAssignSave}
+          onHeld={() => loadDashboardData()}
           onEscalated={() => loadDashboardData()}
         />
       )}
