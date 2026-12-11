@@ -89,21 +89,26 @@ export default function SecurityIncidentModal({ incident, onClose, onNavigateAud
   const mergedIncident = detailData?.incident || rawData;
   const context = detailData?.context || rawData.context || {};
 
-  const isMalware = Boolean(
-    mergedIncident.threat_name ||
-    mergedIncident.file?.threat_name ||
-    rawData.file?.threat_name ||
-    rawData.event === 'malware_detected' ||
-    /malware|quarantine/i.test(mergedIncident.title || mergedIncident.message || '')
-  );
+  // An explicit category from the backend is authoritative: a token reuse or SQL error
+  // incident must never fall through to the antivirus quarantine view.
+  const explicitCategory = (mergedIncident.category || rawData.category || '').toLowerCase();
+  const isMalware = explicitCategory
+    ? explicitCategory === 'malware_detected'
+    : Boolean(
+        mergedIncident.threat_name ||
+        mergedIncident.file?.threat_name ||
+        rawData.file?.threat_name ||
+        rawData.event === 'malware_detected' ||
+        /malware|quarantine/i.test(mergedIncident.title || mergedIncident.message || '')
+      );
 
-  const category = (mergedIncident.category || rawData.category || (isMalware ? 'malware_detected' : 'system_alert')).toLowerCase();
+  const category = explicitCategory || (isMalware ? 'malware_detected' : 'system_alert');
   const severity = (mergedIncident.severity || rawData.severity || 'high').toLowerCase();
   const burstCount = Number(mergedIncident.burst_count || rawData.burst_count || 1);
-  const service = mergedIncident.service || rawData.service || 'ticket-service';
+  const service = mergedIncident.service || rawData.service || 'Not recorded';
   const endpoint = mergedIncident.endpoint || rawData.endpoint || '';
   const httpMethod = mergedIncident.http_method || rawData.http_method || '';
-  const clientIp = mergedIncident.client_ip || rawData.client_ip || rawData.uploader?.ip_address || '127.0.0.1';
+  const clientIp = mergedIncident.client_ip || rawData.client_ip || rawData.uploader?.ip_address || 'Not recorded';
   const userAgent = mergedIncident.user_agent || rawData.user_agent || '';
   const userId = mergedIncident.user_id || rawData.user_id || rawData.uploader?.email || rawData.user || 'System';
   const timestamp = mergedIncident.created_at || rawData.timestamp || incident.created_at || new Date().toISOString();
@@ -114,15 +119,18 @@ export default function SecurityIncidentModal({ incident, onClose, onNavigateAud
   const uploader = rawData.uploader || {};
   const file = rawData.file || {};
   const ticketId = mergedIncident.ticket_id || rawData.ticket_id || incident.ticket_id;
-  const threatName = file.threat_name || rawData.threat_name || 'Malware.Detected';
-  const originalName = file.original_name || file.name || rawData.file_name || 'attachment';
+  // Missing fields read "Not recorded" rather than plausible looking placeholders,
+  // so the security ledger never shows evidence that was not actually captured.
+  const NOT_RECORDED = 'Not recorded';
+  const threatName = file.threat_name || mergedIncident.threat_name || rawData.threat_name || NOT_RECORDED;
+  const originalName = file.original_name || file.name || rawData.file_name || NOT_RECORDED;
   const fileSize = file.size
     ? (file.size > 1024 * 1024
       ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
       : `${(file.size / 1024).toFixed(1)} KB`)
-    : 'Unknown size';
-  const fileHash = file.hash_sha256 || rawData.hash_sha256 || 'SHA-256 Calculated';
-  const quarantineRef = file.quarantine_ref || rawData.quarantine_ref || 'quarantine/isolated';
+    : NOT_RECORDED;
+  const fileHash = file.hash_sha256 || rawData.hash_sha256 || NOT_RECORDED;
+  const quarantineRef = file.quarantine_ref || rawData.quarantine_ref || NOT_RECORDED;
 
   // Category title resolution
   const getCategoryTitle = () => {
@@ -163,6 +171,7 @@ export default function SecurityIncidentModal({ incident, onClose, onNavigateAud
         return <Database size={24} />;
       case 'failed_login_spike':
       case 'unusual_login':
+      case 'token_reuse':
         return <KeyRound size={24} />;
       case 'pipeline_health':
         return <Activity size={24} />;
