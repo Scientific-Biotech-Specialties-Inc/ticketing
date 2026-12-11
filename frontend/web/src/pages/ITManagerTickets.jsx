@@ -9,7 +9,7 @@ export default function ITManagerTickets() {
       title="IT Ticket Queue & Assignment"
       subtitle="Manage assignments, triage incoming service requests, and track technician workload."
       searchPlaceholder="Search by ticket ID, subject, assignee, category..."
-      subjectColumnLabel="Subject & Category"
+      subjectColumnLabel="Subject"
       emptyTitle="No IT tickets found"
       emptyDescription="The IT ticket queue is currently all caught up."
     />

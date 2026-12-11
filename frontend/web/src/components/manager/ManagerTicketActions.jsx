@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { HoldTicketDialog, ResolveRemarksDialog } from '@/components/CSModals';
+import HoldRequestModal from '@/components/employee/HoldRequestModal';
 import EscalateToBranchAdminDialog from '@/components/manager/EscalateToBranchAdminDialog';
 import { escalationRowFlags } from '@/components/manager/EscalationRowActions';
 import { ticketMatrixState } from '@/services/customStatusService';
@@ -20,6 +21,10 @@ import {
   resumeTicket,
   takeOverTicket,
 } from '@/services/ticketService';
+
+// Proof and On Hold requests can only be submitted while the ticket is actively being worked.
+const WORKING_STATUSES = ['in progress', 'reopened'];
+const ON_HOLD_STATUSES = ['on hold', 'pending'];
 
 const label = (ticket) => ticket?.id || `Ticket #${ticket?.ticket_ID}`;
 const errorText = (err, fallback) => err?.response?.data?.message || fallback;
@@ -41,18 +46,35 @@ export function managerTicketActionFlags(ticket) {
 }
 
 /**
- * The team lead's ticket modal actions: a "More actions" menu (escalate to the branch admin,
- * acknowledge the countdown, hold or resume, close) plus Take over for an escalated ticket.
- * Every action asks for confirmation first. onDone(message) runs after a successful action;
- * onError(message) when the server refuses it.
+ * The team lead's ticket modal actions: a "More actions" menu (resolve and request On Hold on a
+ * ticket they work themself, escalate to the branch admin, acknowledge the countdown, hold or
+ * resume, close) plus Take over for an escalated ticket. Every action asks for confirmation first.
+ * onResolve(ticket), when given, marks the ticket as the team lead's own accepted ticket and opens
+ * the proof flow. onDone(message) runs after a successful action; onError(message) when the server
+ * refuses it.
  */
-export default function ManagerTicketActions({ ticket, onDone, onError }) {
+export default function ManagerTicketActions({ ticket, onDone, onError, onResolve }) {
   const flags = managerTicketActionFlags(ticket);
-  const [dialog, setDialog] = useState(null); // 'escalate' | 'acknowledge' | 'hold' | 'resume' | 'close' | 'takeover'
+  const [dialog, setDialog] = useState(null); // 'escalate' | 'acknowledge' | 'hold' | 'requestHold' | 'resume' | 'close' | 'takeover'
   const [saving, setSaving] = useState(false);
   const [closeError, setCloseError] = useState('');
 
-  const menuHasItems = flags.canEscalate || flags.canAcknowledge || flags.canHold || flags.canResume || flags.canClose;
+  // Working actions on a ticket the team lead accepted: submit proof, request On Hold from
+  // Customer Service, or resume it. The direct hold/resume flags take precedence when the server
+  // grants them, so the menu never lists two ways to do the same thing.
+  const isOwnWork = typeof onResolve === 'function';
+  const statusLower = String(ticket?.status || '').toLowerCase();
+  const isWorking = WORKING_STATUSES.includes(statusLower);
+  const isOnHold = ON_HOLD_STATUSES.includes(statusLower);
+  const pendingHold = ticket?.hold_request_state === 'pending' || Boolean(ticket?.pending_hold_request);
+  const showResolve = isOwnWork;
+  const canResolve = isWorking && !pendingHold;
+  const showRequestHold = isOwnWork && !isOnHold && !flags.canHold;
+  const canRequestHold = isWorking && !pendingHold;
+  const showResume = flags.canResume || (isOwnWork && isOnHold);
+
+  const workItems = showResolve || showRequestHold;
+  const menuHasItems = workItems || flags.canEscalate || flags.canAcknowledge || flags.canHold || showResume || flags.canClose;
   if (!menuHasItems && !flags.canTakeOver && !dialog) return null;
 
   const open = (name) => {
@@ -84,7 +106,7 @@ export default function ManagerTicketActions({ ticket, onDone, onError }) {
 
   const ticketId = Number(ticket?.ticket_ID);
   const endsTicket = flags.canClose;
-  const hasUpperItems = flags.canEscalate || flags.canAcknowledge || flags.canHold || flags.canResume;
+  const hasSupervisorItems = flags.canEscalate || flags.canAcknowledge || flags.canHold || showResume;
 
   return (
     <>
@@ -104,6 +126,37 @@ export default function ManagerTicketActions({ ticket, onDone, onError }) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" side="top" className="min-w-[220px]">
+            {showResolve && (
+              <DropdownMenuItem
+                disabled={!canResolve}
+                title={
+                  pendingHold
+                    ? 'Wait for or cancel the pending On Hold request first'
+                    : canResolve ? 'Submit proof of completion' : `Cannot resolve while ${ticket?.status}`
+                }
+                onSelect={() => onResolve(ticket)}
+                data-testid="manager-action-resolve"
+              >
+                <CheckCircle2 className="w-4 h-4 mr-2" />
+                Resolve
+              </DropdownMenuItem>
+            )}
+            {showRequestHold && (
+              <DropdownMenuItem
+                disabled={!canRequestHold}
+                title={
+                  pendingHold
+                    ? 'On Hold request pending Customer Service review'
+                    : canRequestHold ? 'Request On Hold from Customer Service' : `Cannot request On Hold while ${ticket?.status}`
+                }
+                onSelect={() => open('requestHold')}
+                data-testid="manager-action-request-hold"
+              >
+                <PauseCircle className="w-4 h-4 mr-2" />
+                On Hold
+              </DropdownMenuItem>
+            )}
+            {workItems && hasSupervisorItems && <DropdownMenuSeparator />}
             {flags.canEscalate && (
               <DropdownMenuItem onSelect={() => open('escalate')} data-testid="manager-action-escalate">
                 <ArrowUpCircle className="w-4 h-4 mr-2" />
@@ -122,13 +175,13 @@ export default function ManagerTicketActions({ ticket, onDone, onError }) {
                 Put On Hold
               </DropdownMenuItem>
             )}
-            {flags.canResume && (
+            {showResume && (
               <DropdownMenuItem onSelect={() => open('resume')} data-testid="manager-action-resume">
                 <PlayCircle className="w-4 h-4 mr-2" />
                 Resume
               </DropdownMenuItem>
             )}
-            {hasUpperItems && endsTicket && <DropdownMenuSeparator />}
+            {(workItems || hasSupervisorItems) && endsTicket && <DropdownMenuSeparator />}
             {flags.canClose && (
               <DropdownMenuItem destructive onSelect={() => open('close')} data-testid="manager-action-close">
                 <CheckCircle2 className="w-4 h-4 mr-2" />
@@ -194,6 +247,16 @@ export default function ManagerTicketActions({ ticket, onDone, onError }) {
             )}
           />
         )}
+
+        <HoldRequestModal
+          isOpen={dialog === 'requestHold'}
+          ticket={dialog === 'requestHold' ? ticket : null}
+          onClose={closeDialog}
+          onSubmitted={() => {
+            setDialog(null);
+            onDone?.(`On Hold request sent for ${label(ticket)}. Customer Service will review it.`);
+          }}
+        />
 
         <ConfirmationModal
           isOpen={dialog === 'resume'}

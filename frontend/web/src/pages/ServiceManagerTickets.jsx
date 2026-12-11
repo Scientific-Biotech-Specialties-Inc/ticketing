@@ -9,7 +9,7 @@ export default function ServiceManagerTickets() {
       title="Service Ticket Queue & Assignment"
       subtitle="Manage assignments, triage incoming equipment service requests, and track technician workload."
       searchPlaceholder="Search by ticket ID, subject, assignee, equipment..."
-      subjectColumnLabel="Subject & Equipment"
+      subjectColumnLabel="Subject"
       emptyTitle="No Service tickets found"
       emptyDescription="The Service ticket queue is currently all caught up."
       hideRowEscalate

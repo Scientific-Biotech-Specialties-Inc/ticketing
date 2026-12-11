@@ -87,6 +87,11 @@ class TicketCacheService
                     if ($rawPassword) {
                         $rawClient->auth($rawPassword);
                     }
+                    // Cache entries live in the cache connection's database (REDIS_CACHE_DB, 1 by
+                    // default), not database 0. Without this, ticket-service's CS queue pages and
+                    // tab counts are never found here and the Incoming badges stay stale after a
+                    // ticket is routed, claimed or delegated.
+                    $rawClient->select((int) config('database.redis.cache.database', 1));
                     foreach ($patterns as $pattern) {
                         $it = null;
                         $loops = 0;

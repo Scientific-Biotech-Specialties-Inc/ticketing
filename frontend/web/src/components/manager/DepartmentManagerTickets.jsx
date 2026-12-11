@@ -8,7 +8,6 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertCircle,
-  ClipboardList,
 } from 'lucide-react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
@@ -28,7 +27,7 @@ import ManagerTicketActions from '@/components/manager/ManagerTicketActions';
 import { EscalationCountdownBadge } from '@/components/escalation/EscalationCountdown';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import ProofCompletionModal from '@/components/employee/ProofCompletionModal';
-import MyTicketsPanel, { ManagerMyTicketWorkActions } from '@/components/manager/ManagerMyTicketsPanel';
+import MyTicketsPanel from '@/components/manager/ManagerMyTicketsPanel';
 import ManagerReassignmentDecision from '@/components/manager/ManagerReassignmentDecision';
 import {
   getManagerTickets,
@@ -53,7 +52,7 @@ export default function DepartmentManagerTickets({
   title,
   subtitle,
   searchPlaceholder,
-  subjectColumnLabel = 'Subject & Equipment',
+  subjectColumnLabel = 'Subject',
   emptyTitle,
   emptyDescription,
   // Hide the row's Escalate button (rows keep Assign/Reassign and Acknowledge; the ticket modal
@@ -391,8 +390,8 @@ export default function DepartmentManagerTickets({
         extraTabs={[
           {
             key: 'mine',
-            label: `My Tickets (${myTickets.length})`,
-            icon: <ClipboardList className="w-4 h-4" />,
+            label: 'My Tickets',
+            count: myTickets.length,
             content: (
               <MyTicketsPanel
                 tickets={myTickets}
@@ -406,73 +405,67 @@ export default function DepartmentManagerTickets({
         ]}
       >
         <>
-          <div className="bg-card rounded-xl border border-border p-4 shadow-xs space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative flex-1 min-w-[240px]">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-                <input
-                  type="text"
-                  placeholder={searchPlaceholder}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-border bg-page text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-              </div>
+          {/* Same filter toolbar as the CS Incoming page: a full-width search, then one row of filters. */}
+          <div className="w-full space-y-3">
+            <div className="relative w-full">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+              <input
+                type="text"
+                placeholder={searchPlaceholder}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-lg border border-border bg-card pl-9 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 w-full">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                title="Filter by status"
+                className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Pending Assignment">Pending Assignment</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Escalated">Escalated</option>
+                <option value="On Hold">On Hold</option>
+                <option value="Pending Evaluation">Pending Evaluation</option>
+              </select>
 
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Status:</span>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-                >
-                  <option value="All">All Statuses</option>
-                  <option value="Pending Assignment">Pending Assignment</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Escalated">Escalated</option>
-                  <option value="On Hold">On Hold</option>
-                  <option value="Pending Evaluation">Pending Evaluation</option>
-                </select>
-              </div>
+              <select
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value)}
+                title="Filter by priority"
+                className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+              >
+                <option value="All">All Priorities</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
 
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Priority:</span>
-                <select
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-                >
-                  <option value="All">All Priorities</option>
-                  <option value="Critical">Critical</option>
-                  <option value="High">High</option>
-                  <option value="Medium">Medium</option>
-                  <option value="Low">Low</option>
-                </select>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Assignee:</span>
-                <select
-                  value={assigneeFilter}
-                  onChange={(e) => setAssigneeFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-                >
-                  <option value="All">All Assignees</option>
-                  <option value="Unassigned">Unassigned Only</option>
-                  {assigneeOptions.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                value={assigneeFilter}
+                onChange={(e) => setAssigneeFilter(e.target.value)}
+                title="Filter by assignee"
+                className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+              >
+                <option value="All">All Assignees</option>
+                <option value="Unassigned">Unassigned Only</option>
+                {assigneeOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
 
               {hasActiveFilters && (
                 <Button
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
                   onClick={handleResetFilters}
-                  className="h-9 text-xs gap-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset</span>
@@ -487,18 +480,18 @@ export default function DepartmentManagerTickets({
             </div>
           )}
 
-          <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden min-h-[500px] flex flex-col justify-between">
+          <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="min-w-[960px] w-full">
                 <TableHeader>
-                  <TableRow className="bg-muted/50 border-b border-border">
-                    <TableHead className="w-28 font-semibold text-xs">Ticket ID</TableHead>
-                    <TableHead className="min-w-[260px] font-semibold text-xs">{subjectColumnLabel}</TableHead>
-                    <TableHead className="w-28 font-semibold text-xs">Priority</TableHead>
-                    <TableHead className="w-32 font-semibold text-xs">Status</TableHead>
-                    <TableHead className="min-w-[180px] font-semibold text-xs">Assigned Engineer</TableHead>
-                    <TableHead className="w-36 font-semibold text-xs">SLA Due Date</TableHead>
-                    <TableHead className="w-36 text-right font-semibold text-xs">Action</TableHead>
+                  <TableRow>
+                    <TableHead className="w-[140px]">Ticket ID</TableHead>
+                    <TableHead className="min-w-[200px]">{subjectColumnLabel}</TableHead>
+                    <TableHead className="w-[100px]">Priority</TableHead>
+                    <TableHead className="w-[140px]">Status</TableHead>
+                    <TableHead className="min-w-[160px]">Assigned Engineer</TableHead>
+                    <TableHead className="w-[160px]">SLA Compliance</TableHead>
+                    <TableHead className="w-[160px] text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -516,36 +509,28 @@ export default function DepartmentManagerTickets({
                         key={t.id || t.ticket_ID}
                         onClick={() => setDetailModalTicket(t)}
                         className={cn(
-                          'cursor-pointer hover:bg-slate-50/80 transition-colors duration-150',
+                          'cursor-pointer hover:bg-muted/50 transition-colors duration-150',
                           t.isBreached && 'bg-rose-50/20 hover:bg-rose-50/40'
                         )}
                       >
-                        <TableCell className="font-mono text-xs font-bold text-primary">
+                        <TableCell className="font-semibold text-primary whitespace-nowrap">
                           {t.id || `TKT-${String(t.ticket_ID).padStart(4, '0')}`}
                         </TableCell>
 
                         <TableCell>
-                          <div className="space-y-0.5">
-                            <p
-                              onClick={() => setDetailModalTicket(t)}
-                              className="text-xs font-bold text-foreground hover:text-accent cursor-pointer transition-colors line-clamp-1"
-                              title={t.title}
-                            >
-                              {t.title}
-                            </p>
-                            <p className="text-[11px] text-muted-foreground line-clamp-1">
-                              {t.description || 'No additional details.'}
-                            </p>
-                          </div>
+                          {/* Title only; the description shows in the ticket modal. */}
+                          <p className="font-medium text-foreground truncate max-w-[18rem]" title={t.title}>
+                            {t.title}
+                          </p>
                         </TableCell>
 
                         <TableCell>
-                          <PriorityBadge priority={t.priority} color={t.priority_color} className="text-[10px]" />
+                          <PriorityBadge priority={t.priority} color={t.priority_color} />
                         </TableCell>
 
                         <TableCell>
                           <div className="flex flex-col items-start gap-1">
-                            <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))} className="text-[10px]">
+                            <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>
                               {holdRequestDisplayStatus(t, t.custom_status?.name || t.status || 'Pending Assignment')}
                             </Badge>
                             {t.escalation_timer && (
@@ -568,15 +553,15 @@ export default function DepartmentManagerTickets({
 
                         <TableCell>
                           {t.isUnassigned ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                            <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
                               Unassigned
-                            </span>
+                            </Badge>
                           ) : (
                             <div className="flex items-center gap-2">
-                              <div className="w-5 h-5 rounded-full bg-[#252578]/10 text-[#252578] font-bold text-[10px] flex items-center justify-center shrink-0">
+                              <div className="w-6 h-6 rounded-full bg-[#A7A7C8] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
                                 {t.assigneeName.charAt(0)}
                               </div>
-                              <span className="text-xs font-semibold text-foreground truncate max-w-[140px]">
+                              <span className="text-sm text-foreground truncate max-w-[160px]">
                                 {t.assigneeName}
                               </span>
                             </div>
@@ -598,9 +583,9 @@ export default function DepartmentManagerTickets({
             </div>
 
             {!loading && filteredTickets.length > 0 && (
-              <div className="px-4 py-3 border-t border-border bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-foreground">
+              <div className="px-4 py-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-foreground">
                 <span>
-                  Showing {(page - 1) * itemsPerPage + 1} to{' '}
+                  Showing {(page - 1) * itemsPerPage + 1} -{' '}
                   {Math.min(page * itemsPerPage, filteredTickets.length)} of {filteredTickets.length} tickets
                 </span>
                 <Pagination
@@ -682,23 +667,16 @@ export default function DepartmentManagerTickets({
           // card (approve and reassign, reject, or take it myself): no other footer actions.
           extraActions={detailModalTicket.can_respond_reassignment ? null : (
             <>
-              {detailModalTicket.assignedToMe && !detailModalTicket.canAccept && (
-                <ManagerMyTicketWorkActions
-                  ticket={detailModalTicket}
-                  onResolve={(t) => {
-                    setDetailModalTicket(null);
-                    setNotice(null);
-                    setResolveTarget(t);
-                  }}
-                  onNotice={(n) => {
-                    setDetailModalTicket(null);
-                    setNotice(n);
-                  }}
-                  onChanged={() => loadTickets({ silent: true })}
-                />
-              )}
               <ManagerTicketActions
                 ticket={detailModalTicket}
+                // On a ticket the team lead accepted, Resolve and On Hold sit in the same More actions menu.
+                onResolve={detailModalTicket.assignedToMe && !detailModalTicket.canAccept
+                  ? (t) => {
+                      setDetailModalTicket(null);
+                      setNotice(null);
+                      setResolveTarget(t);
+                    }
+                  : undefined}
                 onDone={async (text) => {
                   setDetailModalTicket(null);
                   setNotice({ tone: 'success', text });

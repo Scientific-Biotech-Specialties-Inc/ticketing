@@ -2103,9 +2103,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
                       className="h-9 max-w-[320px] px-3 border border-[#FECDCA] bg-[#FEF3F2] text-[#B42318] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
                     >
                       <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
-                        {escalationIsAutomatic ? 'Auto-escalated' : 'Escalated'} to {escalatedToText}
-                      </span>
+                      {/* Just the word; who it went to stays in the hover title. */}
+                      <span className="truncate">Escalated</span>
                     </span>
                   )}
                   {/* Less frequent actions share one menu, as in the Incoming modal. Escalate comes

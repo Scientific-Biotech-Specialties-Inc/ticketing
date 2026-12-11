@@ -10,10 +10,11 @@ vi.mock('@/context/AuthContext', () => ({
 }));
 
 vi.mock('@/components/CustomerTicketDetailModal', () => ({
-  default: ({ ticket, onClose }) => (
+  default: ({ ticket, onClose, onAssign, assignLabel }) => (
     <div data-testid="dept-queue-detail-modal">
       <span>Detail: {ticket.id}</span>
       <button type="button" onClick={onClose}>Close Detail</button>
+      {onAssign && <button type="button" onClick={onAssign}>{assignLabel}</button>}
     </div>
   ),
 }));
@@ -55,7 +56,7 @@ describe('DepartmentQueuePanel', () => {
     vi.clearAllMocks();
   });
 
-  it('opens the ticket detail modal when clicking a row, without triggering on action button clicks', () => {
+  it('opens the ticket detail modal from the row or its single Reassign button', () => {
     render(
       <MemoryRouter>
         <DepartmentQueuePanel queue={sampleQueue} />
@@ -68,9 +69,15 @@ describe('DepartmentQueuePanel', () => {
     fireEvent.click(screen.getByText('Close Detail'));
     expect(screen.queryByTestId('dept-queue-detail-modal')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /Accept/i }));
-    expect(screen.queryByTestId('dept-queue-detail-modal')).toBeNull();
-    expect(screen.getByText('Accept this ticket?')).toBeInTheDocument();
+    // Accept, Assign Members and Return live in the modal, not on the row.
+    expect(screen.queryByRole('button', { name: /^Accept$/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Assign Members/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Return/i })).toBeNull();
+    expect(screen.queryByText('Biomedical Equipment')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('department-queue-reassign-42'));
+    expect(screen.getByTestId('dept-queue-detail-modal')).toHaveTextContent('Detail: TKT-0042');
+    expect(screen.getByRole('button', { name: /Assign Members/i })).toBeInTheDocument();
   });
 
   it('never lets the team lead pick someone on leave in Assign Members', async () => {
@@ -84,6 +91,7 @@ describe('DepartmentQueuePanel', () => {
       </MemoryRouter>
     );
 
+    fireEvent.click(screen.getByTestId('department-queue-reassign-42'));
     fireEvent.click(screen.getByRole('button', { name: /Assign Members/i }));
     const away = await screen.findByTestId('delegate-person-32');
     expect(away).toHaveTextContent('On Leave');
@@ -166,6 +174,10 @@ describe('belongsInTeamLeadQueue', () => {
     expect(belongsInTeamLeadQueue({ ...assignedTicket, can_accept: false })).toBe(false);
     expect(belongsInTeamLeadQueue(null)).toBe(false);
   });
+
+  it('leaves out an escalated ticket the team lead already accepted, since My Tickets lists it', () => {
+    expect(belongsInTeamLeadQueue({ ...escalatedTicket, assigned_to_me: true, can_accept: false })).toBe(false);
+  });
 });
 
 describe('Department Queue with escalated and assigned tickets', () => {
@@ -186,9 +198,9 @@ describe('Department Queue with escalated and assigned tickets', () => {
       </MemoryRouter>
     );
 
-    // The routed ticket keeps its own Accept / Assign Members / Return actions.
+    // The routed ticket shows one Reassign button; its modal holds Accept / Assign Members / Return.
     expect(screen.getByTestId('department-queue-row-42')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /Assign Members/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Reassign$/i })).toHaveLength(1);
 
     expect(screen.getByTestId('department-queue-row-77')).toHaveTextContent('Analyzer keeps failing QC');
     expect(screen.getByTestId('department-queue-kind-77')).toHaveTextContent('Escalated');
@@ -239,7 +251,7 @@ describe('Department Queue with escalated and assigned tickets', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText('Department Queue (2)')).toBeInTheDocument();
+    expect(await screen.findByTestId('queue-view-department')).toHaveTextContent('Department Queue2');
     expect(screen.getAllByTestId('department-queue-row-42')).toHaveLength(1);
     expect(screen.getByTestId('department-queue-row-77')).toBeInTheDocument();
   });
