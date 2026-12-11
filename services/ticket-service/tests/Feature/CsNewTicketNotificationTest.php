@@ -135,4 +135,25 @@ class CsNewTicketNotificationTest extends TestCase
         $this->assertFalse((bool) ($data['reassignmentRequested'] ?? false));
         $this->assertStringNotContainsString('reassign', strtolower(json_encode($data['timeline'] ?? [])));
     }
+
+    public function test_staff_see_work_logs_with_author_names_and_customers_see_none(): void
+    {
+        $ticketId = $this->createTicket('Scanner Malfunction Alert');
+        DB::table('work_logs')->insert([
+            'employee_id' => 99981, 'ticket_id' => $ticketId,
+            'task_description' => 'Checked the scanner power supply',
+            'hours_spent' => 1.5, 'log_date' => now()->toDateString(), 'status' => 'pending',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $staff = \App\Models\Employee::where('emp_id', 99981)->firstOrFail();
+        $staffView = app(TicketService::class)->showTicket($ticketId, $staff, false);
+        $logs = collect($staffView['worklogs'])->map(fn ($l) => (array) $l)->values();
+        $this->assertCount(1, $logs);
+        $this->assertSame('Cee Ess', $logs[0]['employee_name']);
+        $this->assertSame('Checked the scanner power supply', $logs[0]['task_description']);
+
+        $customerView = app(TicketService::class)->showTicket($ticketId, $this->customer, true);
+        $this->assertCount(0, $customerView['worklogs']);
+    }
 }

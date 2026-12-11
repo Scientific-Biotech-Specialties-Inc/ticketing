@@ -15,5 +15,6 @@ export { default as RejectReasonModal } from './RejectReasonModal';
 export { default as TicketDetailModalShell } from './TicketDetailModalShell';
 export { default as StaffTimelineView } from './StaffTimelineView';
 export { default as StaffNotesTab } from './StaffNotesTab';
+export { default as StaffWorkLogTab } from './StaffWorkLogTab';
 export * from './ticketModalUtils';
 

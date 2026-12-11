@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Search, RotateCcw, Loader2, AlertTriangle, Clock, CheckCircle2, PauseCircle, ArrowUpDown, Lock, ChevronDown, ChevronRight } from 'lucide-react';
+import { Search, RotateCcw, Loader2, AlertTriangle, Clock, CheckCircle2, PauseCircle, ArrowUpDown, Lock } from 'lucide-react';
 import Pagination from '@/components/Pagination';
 import { TicketSummary, AssignModal } from '@/components/CSModals';
 import SlaStatusBadge, { getTicketSlaStatus, getTicketSlaDueDate } from '@/components/sla/SlaStatusBadge';
@@ -18,7 +18,6 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { ticketBroadcast } from '@/services/ticketBroadcast';
 import { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
-import TicketActivityTimeline from '@/components/TicketActivityTimeline';
 import {
   getCSQueuePage,
   getAssignableEmployees,
@@ -693,17 +692,6 @@ export default function CSIncoming() {
     );
   }, [tickets, EXCLUDED_STATUSES]);
 
-  // Rows whose activity timeline is expanded (chevron in the first column).
-  const [expandedTicketIds, setExpandedTicketIds] = useState(() => new Set());
-  const toggleTimeline = useCallback((rowId) => {
-    setExpandedTicketIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(rowId)) next.delete(rowId);
-      else next.add(rowId);
-      return next;
-    });
-  }, []);
-
   const totalPages = lastPage;
 
   useEffect(() => {
@@ -1083,9 +1071,6 @@ export default function CSIncoming() {
         <Table className="min-w-[960px] w-full">
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[48px]">
-                <span className="sr-only">Timeline</span>
-              </TableHead>
               <TableHead className="w-[140px]">Ticket ID</TableHead>
               <TableHead className="min-w-[200px]">Title</TableHead>
               <TableHead className="w-[100px]">Priority</TableHead>
@@ -1110,10 +1095,10 @@ export default function CSIncoming() {
           </TableHeader>
           <TableBody>
             {loading ? (
-              <DataTableSkeleton columns={8} rows={6} />
+              <DataTableSkeleton columns={7} rows={6} />
             ) : filtered.length === 0 ? (
               <DataTableEmptyState
-                colSpan={8}
+                colSpan={7}
                 message="No tickets match your search or filter criteria. Try adjusting your filters or resetting them to view the full queue."
               />
             ) : (
@@ -1121,12 +1106,10 @@ export default function CSIncoming() {
                 const isNew = t.id === newTicketId || t.ticket_ID === newTicketId;
                 const rowNumericId = Number(t.ticket_ID || String(t.id || '').replace(/\D/g, ''));
                 const isHighlighted = highlightTicketId != null && rowNumericId === highlightTicketId;
-                const isExpanded = expandedTicketIds.has(rowNumericId);
-                const timelinePanelId = `incoming-timeline-${rowNumericId}`;
 
                 return (
-                  <React.Fragment key={t.id}>
                   <TableRow
+                    key={t.id}
                     data-ticket-row={rowNumericId || undefined}
                     aria-current={isHighlighted ? 'true' : undefined}
                     onClick={() => handleRowAction(t)}
@@ -1136,22 +1119,6 @@ export default function CSIncoming() {
                         : isNew ? 'bg-primary/5' : idx === 0 && page === 1 ? 'bg-muted/20' : ''
                     }`}
                   >
-                    <TableCell className="w-[48px]">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleTimeline(rowNumericId);
-                        }}
-                        aria-expanded={isExpanded}
-                        aria-controls={timelinePanelId}
-                        aria-label={`${isExpanded ? 'Hide' : 'Show'} timeline for ${t.id}`}
-                        title={isExpanded ? 'Hide timeline' : 'Show timeline'}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
-                      >
-                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                      </button>
-                    </TableCell>
                     <TableCell className="font-semibold text-primary whitespace-nowrap">
                       <div className="flex flex-col gap-1">
                         <div className="flex items-center gap-1.5">
@@ -1224,30 +1191,6 @@ export default function CSIncoming() {
                       {formatDisplayDate(t.date || t.created_at)}
                     </TableCell>
                   </TableRow>
-                  {isExpanded && (
-                    <TableRow className="bg-page hover:bg-page">
-                      <TableCell colSpan={8} className="p-0">
-                        <div id={timelinePanelId} className="p-4 space-y-3">
-                          {t.is_reopened && (
-                            <div className="rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs text-foreground">
-                              <div className="flex items-center gap-1.5 font-semibold">
-                                <RotateCcw className="w-3.5 h-3.5 text-accent" />
-                                <span>
-                                  Reopened{t.reopen_count > 1 ? ` ${t.reopen_count} times` : ''}
-                                  {t.reopened_at ? ` · ${formatDisplayDate(t.reopened_at)}` : ''}
-                                </span>
-                              </div>
-                              {t.reopen_reason && (
-                                <p className="mt-1 text-muted-foreground break-words">Reason: {t.reopen_reason}</p>
-                              )}
-                            </div>
-                          )}
-                          <TicketActivityTimeline ticketId={rowNumericId} pageSize={8} />
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  </React.Fragment>
                 );
               })
             )}
@@ -1367,6 +1310,21 @@ export default function CSIncoming() {
           }}
           onRouted={() => {
             activeTriageLockIdRef.current = null;
+            // Same as assigning an employee: show the ticket in Pending Assignment straight
+            // away, then reconcile the list and tab counts with the server.
+            const routed = modal?.ticket;
+            const targetId = routed ? (routed.ticket_ID || Number(String(routed.id || '').replace(/\D/g, ''))) : null;
+            if (targetId) {
+              setTickets((prev) =>
+                prev.map((t) => {
+                  const rowId = t.ticket_ID || Number(String(t.id || '').replace(/\D/g, ''));
+                  return rowId === targetId ? { ...t, status: 'Pending Assignment', triage_lock: null } : t;
+                })
+              );
+              setIncomingTab('pending_assignment');
+              setPage(1);
+              flashHighlight(targetId);
+            }
             loadLiveData({ forceRefresh: true, source: 'poll' });
           }}
           onEscalated={(escalatedTicket, meta) => {
