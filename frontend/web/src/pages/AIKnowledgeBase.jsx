@@ -2991,6 +2991,10 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
 
   const isPublished = (doc.publishState || doc.status) === 'Published';
   const canPublish = (doc.processingStatus === 'Ready for AI Search' || doc.processingStatus === 'Ready') && doc.status !== 'Processing';
+  // A published, healthy article only needs to say it is live; the step checklist is shown while
+  // indexing runs, after a failure, or for drafts and archived articles.
+  const showCompactAiStatus = isPublished && isIndexReady(doc) && !indexing && !indexFailed && !lowRetrievability;
+  const liveChunkCount = Number(doc.chunks_count ?? 0);
   const PublishStateIcon = publishStateIcons[doc.publishState || 'Draft'] || FileText;
 
   return (
@@ -3131,6 +3135,17 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
                 </div>
               </div>
             )}
+            {showCompactAiStatus ? (
+              <div className="flex items-center gap-2 text-sm text-gray-700" data-testid="kb-ai-status-compact">
+                <CheckCircle size={16} className="text-green-500 shrink-0" />
+                <span>Live in AI search</span>
+                {liveChunkCount > 0 && (
+                  <span className="text-xs font-normal text-gray-400">
+                    ({liveChunkCount} {liveChunkCount === 1 ? 'chunk' : 'chunks'})
+                  </span>
+                )}
+              </div>
+            ) : (
             <div className="space-y-2">
               {buildProcessingSteps(doc, indexing).map((step) => (
                 <div
@@ -3159,6 +3174,7 @@ function DocumentDetailModal({ isOpen, doc, onClose, onPublish, onArchivePrompt,
                 </div>
               ))}
             </div>
+            )}
           </div>
 
           {/* TS078 / TS080: Version & Change History (Audit Trail) */}
@@ -4593,4 +4609,5 @@ function AIKnowledgeBase() {
   );
 }
 
+export { DocumentDetailModal };
 export default AIKnowledgeBase;
