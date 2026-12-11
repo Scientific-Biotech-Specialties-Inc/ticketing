@@ -843,7 +843,7 @@ export default function LandingPage() {
           <h1 className="lp-hero-title">25 Years of Innovating Diagnostics Solutions</h1>
           <div className="lp-hero-divider" />
           <p className="lp-hero-desc">
-            A unified platform for managing contracts, expenses, productivity and support — built for the business finance and marketing industry.
+            A dedicated customer support portal for submitting service tickets, chatting with specialists, and tracking diagnostic equipment resolutions in real time.
           </p>
           <div className="lp-hero-ctas">
             <button className="lp-cta-primary" onClick={() => navigate('/customer', { replace: true })}>
