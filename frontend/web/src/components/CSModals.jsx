@@ -42,6 +42,7 @@ import {
   Search,
   PlayCircle,
   Ban,
+  RotateCcw,
 } from 'lucide-react';
 import { formatDisplayDate } from '@/utils/dateUtils';
 import { formatProperSentenceCase } from '@/utils/titleCaseUtils';
@@ -117,6 +118,7 @@ import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import EscalateTicketModal from './cs/EscalateTicketModal';
+import TicketActivityTimeline from './TicketActivityTimeline';
 import EscalationChainPreview, { useEscalationPreview } from '@/components/cs/EscalationChainPreview';
 
 /* Helper functions for robust file attachment handling */
@@ -3026,9 +3028,15 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   const canEscalateInAssign = !lockedDept && canEscalateFromStatus && !isAlreadyEscalated;
   const [title, setTitle] = useState(ticket?.title || '');
   const [descExpanded, setDescExpanded] = useState(false);
+  // A reopened ticket already has history (earlier assignees, resolution, the reopen itself), so CS
+  // can open its activity timeline here before deciding who takes it next.
+  const isReopenedTicket = Boolean(ticket?.is_reopened || ticket?.reopened_awaiting_cs || Number(ticket?.reopen_count) > 0);
+  const timelineTicketId = Number(ticket?.ticket_ID || String(ticket?.id || '').replace(/\D/g, '')) || null;
+  const [timelineExpanded, setTimelineExpanded] = useState(false);
   const ticketKey = ticket?.ticket_ID ?? ticket?.id ?? null;
   useEffect(() => {
     setDescExpanded(false);
+    setTimelineExpanded(false);
   }, [ticketKey]);
   const [category, setCategory] = useState(ticket?.category || 'Biomedical Equipment');
   const [priority, setPriority] = useState(ticket?.priority || 'Low');
@@ -3536,6 +3544,42 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                 </div>
               )}
             </div>
+
+            {/* Reopened ticket: collapsible activity timeline (loads only when expanded) */}
+            {isReopenedTicket && timelineTicketId && (
+              <div className="mb-4 rounded-xl border border-border bg-page overflow-hidden" data-testid="assign-timeline-section">
+                <button
+                  type="button"
+                  onClick={() => setTimelineExpanded((prev) => !prev)}
+                  aria-expanded={timelineExpanded}
+                  aria-controls="assign-timeline-panel"
+                  data-testid="assign-timeline-toggle"
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left cursor-pointer hover:bg-muted/40 transition-colors"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-muted">
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Timeline</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-dark break-words">
+                      Reopened{Number(ticket.reopen_count) > 1 ? ` ${ticket.reopen_count} times` : ''}
+                      {ticket.reopened_at ? ` · ${formatDisplayDate(ticket.reopened_at)}` : ''}
+                      {ticket.reopen_reason ? ` · Reason: ${ticket.reopen_reason}` : ''}
+                    </p>
+                  </div>
+                  {timelineExpanded ? (
+                    <ChevronUp className="w-4 h-4 text-slate-muted shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-muted shrink-0" />
+                  )}
+                </button>
+                {timelineExpanded && (
+                  <div id="assign-timeline-panel" className="px-4 pb-4 pt-2 border-t border-border/60" data-testid="assign-timeline-panel">
+                    <TicketActivityTimeline ticketId={timelineTicketId} pageSize={8} />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Requester: who raised the ticket, and a shortcut to their conversation */}
             {(() => {

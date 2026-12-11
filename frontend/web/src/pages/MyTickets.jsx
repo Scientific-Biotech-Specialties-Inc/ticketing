@@ -1416,7 +1416,10 @@ export default function MyTickets({ mode = 'all' }) {
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
                           <TicketStatusBadge ticket={ticket} />
-                          {(hasFeedbackBeenSubmitted(feedbackTicketId(ticket))) && (
+                          {/* A rating belongs to a finished ticket. Once reopened, the earlier
+                              rating no longer describes the ticket, so hide the badge until it is
+                              Resolved or Closed again. */}
+                          {['Resolved', 'Closed'].includes(ticket.status) && hasFeedbackBeenSubmitted(feedbackTicketId(ticket)) && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
                               ★ Rated
                             </span>

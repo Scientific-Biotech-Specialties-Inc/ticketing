@@ -82,4 +82,13 @@ describe('My Tickets feedback banner', () => {
     await screen.findAllByText('Still open');
     expect(screen.queryByTestId('feedback-pending-banner')).toBeNull();
   });
+  it('hides the Rated badge once a rated ticket is reopened', async () => {
+    // Ticket 9 was rated, then the customer reopened it: it is In Progress again.
+    const reopenedRated = { ...closedRated, title: 'Reopened after rating', status: 'In Progress' };
+    ticketService.getCustomerTickets.mockResolvedValue([openTicket, reopenedRated]);
+    renderPage();
+
+    await screen.findAllByText('Reopened after rating');
+    expect(screen.queryByText(/Rated/)).toBeNull();
+  });
 });
