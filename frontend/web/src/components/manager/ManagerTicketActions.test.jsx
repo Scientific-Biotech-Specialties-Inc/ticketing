@@ -187,4 +187,13 @@ describe('ManagerTicketActions', () => {
     expect(await screen.findByTestId('manager-action-hold')).toBeInTheDocument();
     expect(screen.queryByTestId('manager-action-request-hold')).not.toBeInTheDocument();
   });
+
+  it('shows Escalate greyed out with the reason when the branch admin already has the ticket', async () => {
+    render(<ManagerTicketActions ticket={ticket({ status: 'Escalated', escalated_to_branch_admin: true })} onResolve={vi.fn()} />);
+    openMenu();
+
+    const item = await screen.findByTestId('manager-action-escalate');
+    expect(item).toHaveAttribute('data-disabled');
+    expect(item).toHaveAttribute('title', 'The branch admin already has this ticket');
+  });
 });

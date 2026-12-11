@@ -237,8 +237,10 @@ export default function DepartmentManagerTickets({
     setAssigneeFilter('All');
   };
 
+  // Tickets the team lead accepted and still holds. Once a ticket is escalated to the branch admin it
+  // is the admin's to act on, so it leaves My Tickets (All Tickets still lists it as Escalated).
   const myTickets = useMemo(
-    () => evaluatedTickets.filter((t) => t.assignedToMe && !t.canAccept),
+    () => evaluatedTickets.filter((t) => t.assignedToMe && !t.canAccept && !t.escalated_to_branch_admin),
     [evaluatedTickets]
   );
 
