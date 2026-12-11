@@ -25,6 +25,8 @@ class Client extends Authenticatable
 
     protected $casts = [
         'status' => 'boolean',
+        'notify_email' => 'boolean',
+        'notify_in_app' => 'boolean',
     ];
 
     /** The hospital this login belongs to (one hospital, many logins). */

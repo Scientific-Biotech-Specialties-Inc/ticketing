@@ -66,6 +66,7 @@ class CustomerProfileAndAuthE2ETest extends TestCase
                 $table->timestamps();
             });
         }
+        (require base_path('database/migrations/2026_12_12_000001_add_notification_preferences_to_clients_table.php'))->up();
 
         if (!Schema::hasTable('clients_credentials')) {
             Schema::create('clients_credentials', function ($table) {
@@ -193,13 +194,15 @@ class CustomerProfileAndAuthE2ETest extends TestCase
                 'firstName' => 'HackedName', // Client name is read-only
             ]);
 
+        // Phone and address save now; the new email waits for the code sent to it.
         $updateResponse->assertStatus(200)
-            ->assertJsonPath('user.email', $newEmail)
+            ->assertJsonPath('user.email', $client->email)
+            ->assertJsonPath('email_change.pending_email', $newEmail)
             ->assertJsonPath('user.phone', '+1 (555) 234-5678')
             ->assertJsonPath('user.address', '456 Updated Ave');
 
         $refreshed = $client->fresh();
-        $this->assertSame($newEmail, $refreshed->email);
+        $this->assertSame($client->email, $refreshed->email);
         $this->assertSame('+1 (555) 234-5678', $refreshed->contact_number);
         $this->assertSame('456 Updated Ave', $refreshed->address);
     }
@@ -267,6 +270,16 @@ class CustomerProfileAndAuthE2ETest extends TestCase
         $updateResp->assertStatus(200)
             ->assertJsonPath('preferences.in_app', true)
             ->assertJsonPath('preferences.email', false);
+
+        // Stored on the clients row, so it survives the cache being cleared.
+        $this->assertFalse((bool) $client->fresh()->notify_email);
+        $this->assertTrue((bool) $client->fresh()->notify_in_app);
+        \Illuminate\Support\Facades\Cache::flush();
+        $this->actingAs($client->fresh(), 'api')
+            ->getJson('/api/notification-preferences')
+            ->assertOk()
+            ->assertJsonPath('email', false)
+            ->assertJsonPath('in_app', true);
 
         // Attempt to disable all channels -> 422
         $failResp = $this->actingAs($client, 'api')

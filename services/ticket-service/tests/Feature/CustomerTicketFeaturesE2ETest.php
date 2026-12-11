@@ -284,11 +284,23 @@ class CustomerTicketFeaturesE2ETest extends TestCase
 
         DB::table('notifications')->where('recipient_id', $recipientId)->delete();
 
-        // 1. When in_app is disabled, notifyRecipient skips inserting
-        Cache::put("client:notification_preferences:{$recipientId}", [
-            'in_app' => false,
-            'email' => true,
-        ], 3600);
+        // customer-service owns these columns; the test database may predate them.
+        if (!Schema::hasColumn('clients', 'notify_in_app')) {
+            Schema::table('clients', function ($t) {
+                $t->boolean('notify_email')->default(true);
+                $t->boolean('notify_in_app')->default(true);
+            });
+        }
+        DB::table('clients')->where('id', $recipientId)->delete();
+        DB::table('clients')->insert([
+            'id' => $recipientId,
+            'client_name' => 'Pref Client',
+            'email' => 'pref_client_' . uniqid() . '@example.com',
+            'notify_email' => true,
+            'notify_in_app' => false,
+        ]);
+
+        // 1. When in_app is disabled on the clients row, notifyRecipient skips inserting
 
         $notificationService->notifyRecipient(
             $recipientId,
@@ -302,10 +314,7 @@ class CustomerTicketFeaturesE2ETest extends TestCase
         $this->assertSame(0, $countDisabled);
 
         // 2. When in_app is enabled, notifyRecipient creates notification
-        Cache::put("client:notification_preferences:{$recipientId}", [
-            'in_app' => true,
-            'email' => true,
-        ], 3600);
+        DB::table('clients')->where('id', $recipientId)->update(['notify_in_app' => true]);
 
         $notificationService->notifyRecipient(
             $recipientId,

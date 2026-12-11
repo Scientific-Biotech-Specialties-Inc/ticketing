@@ -185,13 +185,31 @@ class TicketNotificationService
     }
 
     /**
-     * Check whether in-app notifications are enabled in cached user preferences.
+     * Whether a customer allows a channel. customer-service stores the choice on the clients row
+     * (notify_email, notify_in_app); this only reads it. A missing row or column means the
+     * customer never opted out, so the channel stays on.
+     */
+    private function clientAllows(int $clientId, string $column): bool
+    {
+        try {
+            $row = DB::table('clients')->where('id', $clientId)->first();
+        } catch (\Throwable $e) {
+            return true;
+        }
+
+        return !$row || !isset($row->{$column}) || (bool) $row->{$column};
+    }
+
+    /**
+     * Check whether in-app notifications are enabled in user preferences.
      */
     private function isInAppEnabledFor(int $recipientId, string $recipientType): bool
     {
-        $prefKey = $recipientType === 'client'
-            ? "client:notification_preferences:{$recipientId}"
-            : ($recipientType === 'employee' ? "employee:notification_preferences:{$recipientId}" : null);
+        if ($recipientType === 'client') {
+            return $this->clientAllows($recipientId, 'notify_in_app');
+        }
+
+        $prefKey = $recipientType === 'employee' ? "employee:notification_preferences:{$recipientId}" : null;
 
         if (!$prefKey) {
             return true;
@@ -301,19 +319,9 @@ class TicketNotificationService
         }
 
         // TS005: If recipient is a client, verify that in-app alerts are enabled in customer preferences
-        if ($recipientType === 'client') {
-            try {
-                $clientPrefs = \Illuminate\Support\Facades\Cache::store('redis')->get("client:notification_preferences:{$recipientId}");
-            } catch (\Throwable $e) {
-                $clientPrefs = null;
-            }
-            if (!$clientPrefs) {
-                $clientPrefs = \Illuminate\Support\Facades\Cache::get("client:notification_preferences:{$recipientId}");
-            }
-            if ($clientPrefs && isset($clientPrefs['in_app']) && $clientPrefs['in_app'] === false) {
-                Log::info("In-app notification for client [{$recipientId}] skipped due to customer preferences.");
-                return;
-            }
+        if ($recipientType === 'client' && !$this->clientAllows($recipientId, 'notify_in_app')) {
+            Log::info("In-app notification for client [{$recipientId}] skipped due to customer preferences.");
+            return;
         }
 
         // Check employee notification preferences if recipient is an employee
@@ -1003,15 +1011,7 @@ class TicketNotificationService
         }
 
         // TS005: Verify customer has not disabled email notifications in preferences
-        try {
-            $clientPrefs = \Illuminate\Support\Facades\Cache::store('redis')->get("client:notification_preferences:{$customerId}");
-        } catch (\Throwable $e) {
-            $clientPrefs = null;
-        }
-        if (!$clientPrefs) {
-            $clientPrefs = \Illuminate\Support\Facades\Cache::get("client:notification_preferences:{$customerId}");
-        }
-        if ($clientPrefs && isset($clientPrefs['email']) && $clientPrefs['email'] === false) {
+        if (isset($client->notify_email) && !$client->notify_email) {
             Log::info("Customer email notification for client [{$customerId}] skipped due to customer preferences.");
             return;
         }

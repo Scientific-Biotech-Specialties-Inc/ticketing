@@ -133,6 +133,22 @@ class TicketNotificationService
      * Persist an in-app notification in the database.
      * Respects the configured delivery channel; skips insertion if channel is 'email' only.
      */
+    /**
+     * Whether a customer allows a channel. customer-service stores the choice on the clients row
+     * (notify_email, notify_in_app); this only reads it. A missing row or column means the
+     * customer never opted out, so the channel stays on.
+     */
+    private function clientAllows(int $clientId, string $column): bool
+    {
+        try {
+            $row = DB::table('clients')->where('id', $clientId)->first();
+        } catch (\Throwable $e) {
+            return true;
+        }
+
+        return !$row || !isset($row->{$column}) || (bool) $row->{$column};
+    }
+
     public function notifyRecipient(
         int $recipientId,
         string $recipientType,
@@ -156,6 +172,11 @@ class TicketNotificationService
         // request awaiting the CS decision), which must always reach the in-app bell.
         if ($channel === 'email' && !$forceInApp) {
             Log::info("In-app notification for alert [{$key}] skipped due to 'email only' delivery channel setting.");
+            return;
+        }
+
+        if ($recipientType === 'client' && !$this->clientAllows($recipientId, 'notify_in_app')) {
+            Log::info("In-app notification for client [{$recipientId}] skipped due to customer preferences.");
             return;
         }
 
@@ -461,6 +482,11 @@ class TicketNotificationService
         // If configured as 'in_app' only, skip email dispatch
         if ($channel === 'in_app') {
             Log::info("Email notification for alert [{$alertKey}] skipped due to 'in_app only' delivery channel setting.");
+            return;
+        }
+
+        if (isset($client->notify_email) && !$client->notify_email) {
+            Log::info("Customer email notification for client [{$customerId}] skipped due to customer preferences.");
             return;
         }
 

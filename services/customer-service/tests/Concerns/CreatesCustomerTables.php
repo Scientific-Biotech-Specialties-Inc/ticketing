@@ -39,6 +39,7 @@ trait CreatesCustomerTables
         $this->hospitalsMigration()->up();
         (require base_path('database/migrations/2026_11_30_000001_add_deactivated_at_to_customer_organizations_table.php'))->up();
         (require base_path('database/migrations/2026_12_01_000001_add_temporary_password_expires_at_to_clients_credentials_table.php'))->up();
+        (require base_path('database/migrations/2026_12_12_000001_add_notification_preferences_to_clients_table.php'))->up();
     }
 
     protected function hospitalsMigration(): object
