@@ -112,7 +112,7 @@ describe('EscalationRowActions', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^escalate$/i }));
-    fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'Key account needs branch approval.' } });
+    fireEvent.change(await screen.findByLabelText(/^Reason/), { target: { value: 'Key account needs branch approval.' } });
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^escalate$/i }));
 
     await waitFor(() => expect(escalateTicketToBranchAdmin).toHaveBeenCalledWith(42, 'Key account needs branch approval.'));

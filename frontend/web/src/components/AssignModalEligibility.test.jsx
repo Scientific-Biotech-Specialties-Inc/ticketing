@@ -407,6 +407,8 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
 
     expect(await screen.findByRole('heading', { name: 'Escalate Ticket' })).toBeInTheDocument();
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    // CS picks who receives the escalation.
+    fireEvent.click(screen.getByLabelText('Escalate to Reymie Gonzaga'));
 
     fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
       target: { value: 'Assigned technician has not accepted within SLA window.' },
@@ -418,6 +420,7 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
         ticketId: 101,
         statusId: 5,
         escalation_reason: 'Assigned technician has not accepted within SLA window.',
+        escalation_recipient_ids: [70],
         assignedByEmail: 'cs@sbsi.com.ph',
       });
     });
@@ -455,6 +458,7 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     await screen.findByTestId('assign-more-actions');
     await chooseMoreAction('assign-escalate');
     expect(await screen.findByText('Reymie Gonzaga')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Escalate to Reymie Gonzaga'));
     fireEvent.change(screen.getByLabelText(/Reason for Escalation/i), {
       target: { value: 'Needs immediate lead intervention.' },
     });
