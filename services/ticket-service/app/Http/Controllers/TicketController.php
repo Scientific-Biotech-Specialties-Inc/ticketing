@@ -213,7 +213,7 @@ class TicketController extends Controller
                 if ($callerToken = ($request->bearerToken() ?: $request->cookie('access_token'))) {
                     $linkClient = $linkClient->withToken((string) $callerToken);
                 }
-                $linkClient->post('http://AI-service:8000/api/tickets', [
+                $linkClient->post(rtrim((string) config('services.ai.url'), '/') . '/api/tickets', [
                     'conversation_id' => $validated['conversation_id'],
                     'ticket_id' => $result['ticket_id'] ?? null,
                 ]);
@@ -630,7 +630,7 @@ class TicketController extends Controller
             if ($token) {
                 $client = $client->withHeaders(['Authorization' => "Bearer {$token}"]);
             }
-            $aiBaseUrl = rtrim(config('services.ai.url', env('AI_SERVICE_URL', 'http://ai-service:8000')), '/');
+            $aiBaseUrl = rtrim((string) config('services.ai.url'), '/');
             $res = $client->get("{$aiBaseUrl}/api/conversations/{$conversationId}/escalate-handoff");
 
             if (!$res->successful()) {

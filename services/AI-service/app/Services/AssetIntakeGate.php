@@ -33,6 +33,12 @@ class AssetIntakeGate
         $result['asset'] = null;
         $result['asset_options'] = [];
 
+        // A refused off topic question offers no ticket, so there is no item to ask for.
+        if (($result['scope'] ?? null) === GeminiService::SCOPE_OFF_TOPIC) {
+            $result['asset_status'] = null;
+            return $result;
+        }
+
         // AI unavailable, the item list could not be read, or it is empty (nothing to choose from).
         // The manual form enforces the item.
         if (!empty($result['ai_unavailable']) || $assets === null || $assets === []) {

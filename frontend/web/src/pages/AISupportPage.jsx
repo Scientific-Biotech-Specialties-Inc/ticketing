@@ -1486,6 +1486,12 @@ function AISupportPage() {
         .trim();
     }
 
+    // The AI service sends its ticket summary of the chat as ticket_data.description. It is plain
+    // sentences, so it skips the list stripping above, which would cut a sentence at "5390. It".
+    if ((!convSummary || convSummary.trim() === '') && typeof escData?.description === 'string') {
+      convSummary = escData.description.trim();
+    }
+
     if (!convSummary || convSummary.trim() === '') {
       const userProblemDetails = userMsgs.length > 0 ? userMsgs.join('. ') : 'Issue reported via AI Assistant.';
       convSummary = `Customer reported an issue regarding "${convoTitle}". Machine: ${model}. Problem details: ${userProblemDetails}. Automated troubleshooting was attempted but the issue persists. Ticket escalated to technical team for follow-up.`;

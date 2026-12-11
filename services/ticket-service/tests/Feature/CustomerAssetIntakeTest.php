@@ -192,6 +192,21 @@ class CustomerAssetIntakeTest extends TestCase
         $this->assertSame($this->software, (int) $ticket->problem_category_ID);
     }
 
+    public function test_a_ticket_from_the_ai_chat_is_linked_through_the_configured_ai_service_url(): void
+    {
+        // Azure serves the AI service on port 80, not the Docker Compose port 8000.
+        config(['services.ai.url' => 'http://ai-service']);
+        $client = $this->client();
+        $machine = $this->equipment($client);
+
+        $this->create($client, ['machine_ID' => $machine, 'conversation_id' => 'conv-abc-123'])->assertSuccessful();
+
+        $ticketId = (int) DB::table('tickets')->where('created_by', $client->id)->latest('ticket_ID')->value('ticket_ID');
+        Http::assertSent(fn ($request) => $request->url() === 'http://ai-service/api/tickets'
+            && $request['conversation_id'] === 'conv-abc-123'
+            && (int) $request['ticket_id'] === $ticketId);
+    }
+
     public function test_a_ticket_without_an_item_is_rejected(): void
     {
         $client = $this->client();

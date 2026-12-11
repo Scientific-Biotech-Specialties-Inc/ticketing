@@ -121,6 +121,36 @@ Step 2: Restart the machine`;
       expect(screen.queryByText(/guided troubleshooting steps/i)).toBeNull();
     });
 
+    it('prefills the ticket description with the summary the AI wrote from the chat', async () => {
+      const aiDescription = 'The Mindray BC-5390 shows error E-17 and will not start. The customer restarted it twice.';
+      axiosInstance.post.mockResolvedValue({
+        data: {
+          success: true,
+          content: 'Our Knowledge Base has no published procedure for this, so I will prepare a support ticket.',
+          escalate: true,
+          conversation_id: 'conv-1',
+          ticket_data: { title: 'Analyzer Error E-17 (Mindray BC-5390)', description: aiDescription, machine_ID: 7, machine: 'Mindray BC-5390' },
+          asset_options: [],
+        },
+      });
+
+      render(<AISupportPage />);
+      await waitFor(() => {
+        expect(screen.queryByTestId('chat-messages-skeleton')).toBeNull();
+      });
+
+      const textarea = screen.getByPlaceholderText(/type a message/i);
+      fireEvent.change(textarea, { target: { value: 'My BC-5390 shows error E-17' } });
+      fireEvent.click(textarea.nextElementSibling);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Create Ticket' }));
+
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+      const [path, options] = mockNavigate.mock.calls.at(-1);
+      expect(path).toBe('/create-ticket');
+      expect(options.state.prefillData.description).toBe(aiDescription);
+    });
+
     it('renders single-line user messages cleanly as normal text', async () => {
       render(<AISupportPage />);
 
