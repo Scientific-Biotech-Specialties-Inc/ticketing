@@ -10,6 +10,7 @@ import * as configServiceModule from '@/services/configurationService';
 const mockNavigate = vi.fn();
 let mockLocationState = null;
 let mockPathname = '/history/101';
+let mockSearch = '';
 
 vi.mock('@/services/echo', () => ({
   default: {
@@ -25,7 +26,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
     ...actual,
     useParams: () => ({ ticketId: '101' }),
     useNavigate: () => mockNavigate,
-    useLocation: () => ({ state: mockLocationState, pathname: mockPathname }),
+    useLocation: () => ({ state: mockLocationState, pathname: mockPathname, search: mockSearch }),
     useSearchParams: () => [new URLSearchParams(), vi.fn()],
   };
 });
@@ -80,6 +81,7 @@ describe('Customer Ticket History Detail View (/history/:ticketId)', () => {
     vi.clearAllMocks();
     mockLocationState = null;
     mockPathname = '/history/101';
+    mockSearch = '';
     delete window.location;
     window.location = { pathname: '/history/101' };
 
@@ -195,6 +197,31 @@ describe('Customer Ticket History Detail View (/history/:ticketId)', () => {
     await waitFor(() => {
       expect(screen.getByText('Ticket successfully reopened.')).toBeInTheDocument();
     });
+  });
+
+  it('opens the reopen remarks dialog right away when opened from the Reopen row action', async () => {
+    mockSearch = '?reopen=1';
+    ticketServiceModule.getTicketDetails.mockResolvedValueOnce(mockTicket);
+
+    render(<EmployeeHistoryDetail />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Reopen Support Ticket')).toBeInTheDocument();
+    });
+    expect(screen.getByPlaceholderText(/Please detail why this issue persists/i)).toBeInTheDocument();
+    // The flag is dropped from the URL so a refresh or Back does not pop the dialog again.
+    expect(mockNavigate).toHaveBeenCalledWith('/history/101', expect.objectContaining({ replace: true }));
+  });
+
+  it('does not open the reopen dialog without the reopen flag', async () => {
+    ticketServiceModule.getTicketDetails.mockResolvedValueOnce(mockTicket);
+
+    render(<EmployeeHistoryDetail />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Reopen Ticket/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Reopen Support Ticket')).toBeNull();
   });
 
   it('navigates to /history/:ticketId when clicking a resolved ticket in MyTickets history mode', async () => {

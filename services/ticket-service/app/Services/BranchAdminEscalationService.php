@@ -244,6 +244,9 @@ class BranchAdminEscalationService
 
         $this->notifyReturn($ticket, $toIds, $target, $adminName, $note);
 
+        // Clear before broadcasting: clients refetch as soon as the event arrives.
+        $this->cache->clearTicketCaches();
+
         try {
             $this->notifications->broadcastTicketChange('escalation_returned', $ticketId, [
                 'ticket_id' => $ticketId,
@@ -253,7 +256,6 @@ class BranchAdminEscalationService
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast the returned escalation of ticket #{$ticketId}: " . $e->getMessage());
         }
-        $this->cache->clearTicketCaches();
 
         return ['status' => 200, 'data' => [
             'message' => $target === self::TARGET_TEAM_LEAD ? 'Returned to the team lead.' : 'Returned to Customer Service.',

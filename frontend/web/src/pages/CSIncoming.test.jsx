@@ -61,6 +61,7 @@ vi.mock('@/services/ticketService', () => ({
   prefetchTicketFormOptions: vi.fn(() => Promise.resolve({ ticket_priorities: [] })),
   respondReassignment: vi.fn(() => Promise.resolve({})),
   getTicketDetails: vi.fn(() => Promise.resolve({})),
+  getTicketTimeline: vi.fn(() => Promise.resolve({ data: [], pagination: { current_page: 1, last_page: 1, total: 0 } })),
   updateTicket: vi.fn(() => Promise.resolve({})),
   addInternalNote: vi.fn(() => Promise.resolve({})),
   getEligibleEmployees: vi.fn(() => Promise.resolve({ eligible_employees: [], ineligible_employees: [], eligible_count: 0 })),
@@ -155,6 +156,72 @@ describe('CSIncoming server driven queue (spec 0037)', () => {
       expect(screen.getByText('Open triage issue')).toBeInTheDocument();
     });
     expect(screen.queryByText('Already working issue')).not.toBeInTheDocument();
+  });
+
+  it('shows a reopened ticket waiting on CS with a Reopened badge, even though it is In Progress', async () => {
+    ticketService.getCSQueuePage.mockResolvedValueOnce({
+      tickets: [
+        {
+          ...row(302, 'Monitor fault came back', 'On Track'),
+          status: 'In Progress',
+          in_progress_owner: 'cs',
+          is_reopened: true,
+          reopen_count: 1,
+          reopened_at: '2026-12-10T08:00:00Z',
+          reopen_reason: 'Error code 44 is back after reboot.',
+          reopened_awaiting_cs: true,
+        },
+      ],
+      total: 1,
+      page: 1,
+      perPage: 10,
+      lastPage: 1,
+      slaSummary: { breached: 0, at_risk: 0, on_track: 1, paused: 0, compliant: 0, no_sla: 0 },
+      tabCounts: { open: 1, pending: 0, all: 1 },
+    });
+
+    render(<CSIncoming />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Monitor fault came back')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('reopened-badge')).toHaveTextContent('Reopened');
+  });
+
+  it('expands the full activity timeline and reopen reason from the row chevron without opening the ticket', async () => {
+    ticketService.getCSQueuePage.mockResolvedValueOnce({
+      tickets: [
+        {
+          ...row(303, 'Pump alarm reopened', 'On Track'),
+          status: 'In Progress',
+          in_progress_owner: 'cs',
+          is_reopened: true,
+          reopen_count: 2,
+          reopen_reason: 'Alarm still sounds at night.',
+          reopened_awaiting_cs: true,
+        },
+      ],
+      total: 1,
+      page: 1,
+      perPage: 10,
+      lastPage: 1,
+      slaSummary: { breached: 0, at_risk: 0, on_track: 1, paused: 0, compliant: 0, no_sla: 0 },
+      tabCounts: { open: 1, pending: 0, all: 1 },
+    });
+
+    render(<CSIncoming />);
+
+    const toggle = await screen.findByRole('button', { name: /Show timeline for TCK-303/i });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+
+    expect(screen.getByRole('button', { name: /Hide timeline for TCK-303/i })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Reason: Alarm still sounds at night.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(ticketService.getTicketTimeline).toHaveBeenCalledWith(303, expect.any(Object));
+    });
+    // The chevron must not open the triage modal (which loads full ticket details).
+    expect(ticketService.getTicketDetails).not.toHaveBeenCalled();
   });
 
   it('allows escalating a Pending Assignment ticket directly from the incoming queue', async () => {

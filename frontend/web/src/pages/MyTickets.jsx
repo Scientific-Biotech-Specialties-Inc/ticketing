@@ -675,6 +675,17 @@ export default function MyTickets({ mode = 'all' }) {
     }
   };
 
+  // The row's "Reopen" action lands on the history detail with the reopen remarks dialog open.
+  const handleReopenFromMenu = (t) => {
+    const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
+    navigate(`/history/${ticketId}?reopen=1`, {
+      state: {
+        ticket: t,
+        backPath: isHistory ? '/history' : '/my-tickets',
+      },
+    });
+  };
+
   const handleViewTicket = async (t) => {
     if (isHistory || t.status === 'Resolved' || t.status === 'Closed') {
       const ticketId = t.ticket_ID || parseInt(String(t.id || '').replace(/\D/g, ''), 10);
@@ -1436,7 +1447,7 @@ export default function MyTickets({ mode = 'all' }) {
                             {isHistory ? (
                               <>
                                 <DropdownMenuItem
-                                  onClick={() => handleViewTicket(ticket)}
+                                  onClick={() => handleReopenFromMenu(ticket)}
                                   disabled={ticket.status !== 'Closed'}
                                 >
                                   Reopen

@@ -82,10 +82,12 @@ class EmailTemplateController extends Controller
             'body.required'    => 'Email body is required.',
         ]);
 
+        // Placeholders are rendered as single-brace tokens ({ticket_number}); the
+        // double-brace form is also tolerated so either spelling passes this guard.
         $combined = ($validated['subject'] ?? '') . ' ' . ($validated['body'] ?? '');
-        if (!preg_match('/\{\{[a-zA-Z0-9_]+\}\}/', $combined)) {
+        if (!preg_match('/\{{1,2}[a-zA-Z0-9_]+\}{1,2}/', $combined)) {
             return response()->json([
-                'message' => 'Email template must contain at least one dynamic placeholder (e.g. {{ticket_number}}, {{customer_name}}). Removing all placeholders is not permitted.',
+                'message' => 'Email template must contain at least one dynamic placeholder (e.g. {ticket_number}, {customer_name}). Removing all placeholders is not permitted.',
                 'errors' => [
                     'body' => ['At least one dynamic placeholder is required.'],
                 ],

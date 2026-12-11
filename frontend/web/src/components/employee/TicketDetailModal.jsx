@@ -40,9 +40,7 @@ import {
 } from '../ticket-modal';
 import { mergeLiveTicket } from '@/hooks/useLiveTicket';
 import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
-import InternalTicketMessageThread from '@/components/InternalTicketMessageThread';
 import FilePreviewModal from '@/components/FilePreviewModal';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { getTicketMessages } from '@/services/messagingService';
 import ContractInfoCard, { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 
@@ -77,9 +75,6 @@ export default function TicketDetailModal({
   const [isReassignDialogOpen, setIsReassignDialogOpen] = useState(false);
   const [isSubmittingReassignment, setIsSubmittingReassignment] = useState(false);
 
-  // Message coordinator dialog state
-  const [showMessageDialog, setShowMessageDialog] = useState(false);
-
   // File preview state
   const [previewFile, setPreviewFile] = useState(null);
 
@@ -91,7 +86,6 @@ export default function TicketDetailModal({
     setLocalTicket(ticket);
     setActiveTab('details');
     setIsReassignDialogOpen(false);
-    setShowMessageDialog(false);
     setInternalNotesList(ticket?.internalNotes || []);
 
     const ticketId = ticket?.ticket_ID || ticket?.id;
@@ -695,32 +689,6 @@ export default function TicketDetailModal({
         onSubmit={handleReassignSubmit}
         isSubmitting={isSubmittingReassignment}
       />
-
-      {/* Coordinator Message Discussion Dialog */}
-      {showMessageDialog && numericId && (
-        <Dialog open={showMessageDialog} onOpenChange={setShowMessageDialog}>
-          <DialogContent className="max-w-2xl w-full p-0 overflow-hidden max-h-[85vh] flex flex-col rounded-2xl">
-            <div className="p-4 border-b border-[#D5D9E4] flex items-center justify-between bg-white shrink-0">
-              <div className="flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#1E2A78]" />
-                <h3 className="text-sm font-bold text-[#1B2033]">
-                  Conversation with Coordinator
-                </h3>
-                <span className="text-xs font-semibold text-[#5A6178]">
-                  ({ticketRef})
-                </span>
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 bg-[#F5F6FA]/50">
-              <InternalTicketMessageThread
-                ticketId={numericId}
-                ticket={currentTicket}
-                isClosed={currentTicket.status === 'Closed' || Number(currentTicket.ticket_status_ID) === 4}
-              />
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
 
       {/* File Preview Modal */}
       {previewFile && (
