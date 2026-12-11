@@ -11,13 +11,11 @@ import {
   CheckCircle2,
   AlertTriangle,
   Info,
-  Terminal,
   AlertCircle,
   Activity,
   Layers,
   RotateCcw,
   ExternalLink,
-  ChevronDown,
   ShieldCheck,
   MapPin,
   Lock,
@@ -36,8 +34,6 @@ import {
   resetCompanyInfo,
   getSystemStatus,
   updateSystemStatus,
-  getLogLevel,
-  updateLogLevel,
 } from '@/services/configurationService';
 
 // =========================================================================
@@ -67,28 +63,6 @@ const CONFIG_SCOPE = 'main';
 
 const SOCIAL_PLATFORMS = ['LinkedIn', 'Facebook', 'Twitter / X', 'YouTube', 'Instagram', 'Other'];
 
-const LOG_LEVELS = [
-  {
-    level: 'Error',
-    badgeClass: 'bg-red-50 text-red-700 border-red-200',
-    description: 'Captures fatal application errors, unhandled exceptions, and service outages only.',
-  },
-  {
-    level: 'Warning',
-    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
-    description: 'Captures non-fatal warnings, deprecated API calls, and soft degradation events.',
-  },
-  {
-    level: 'Info',
-    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
-    description: 'Standard production baseline. Logs routine operations, logins, and ticket state transitions.',
-  },
-  {
-    level: 'Debug',
-    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
-    description: 'Verbose diagnostic mode. Logs complete request payloads, database queries, and stack traces.',
-  },
-];
 
 // Validation helpers
 
@@ -160,13 +134,9 @@ export default function SuperAdminSettings() {
   // Active branch system status (defaults to 'Operational')
   const currentBranchStatus = branchSystemStatus[CONFIG_SCOPE] || 'Operational';
 
-  // 3. Log Level State (global, untouched)
-  const [logLevel, setLogLevel] = useState('Info');
-
   // Loading & Action States
   const [isSavingCompany, setIsSavingCompany] = useState(false);
   const [isSavingStatus, setIsSavingStatus] = useState(false);
-  const [isSavingLogLevel, setIsSavingLogLevel] = useState(false);
 
   // Initial load from configuration-service
   useEffect(() => {
@@ -174,8 +144,7 @@ export default function SuperAdminSettings() {
     Promise.all([
       getCompanyInfo().catch(() => null),
       getSystemStatus().catch(() => null),
-      getLogLevel().catch(() => null),
-    ]).then(([comp, stat, log]) => {
+    ]).then(([comp, stat]) => {
       if (!isMounted) return;
       if (comp) {
         setBranchCompanyInfo((prev) => ({
@@ -193,10 +162,6 @@ export default function SuperAdminSettings() {
           ...prev,
           main: stat,
         }));
-      }
-      if (log) {
-        const match = LOG_LEVELS.find((l) => l.level.toLowerCase() === (log || '').toLowerCase());
-        setLogLevel(match ? match.level : log);
       }
     });
     return () => {
@@ -462,49 +427,10 @@ export default function SuperAdminSettings() {
     }
   };
 
-  // ── Log Level Handlers (Global Infrastructure) ────────────────────────────
-  const persistLogLevel = async (levelToSet) => {
-    setIsSavingLogLevel(true);
-    try {
-      const updated = await updateLogLevel(levelToSet);
-      const match = LOG_LEVELS.find((l) => l.level.toLowerCase() === (updated || '').toLowerCase());
-      setLogLevel(match ? match.level : levelToSet);
-      showSuccess(
-        'Log Level Saved',
-        `Diagnostic log verbosity set to "${levelToSet}". Changes apply immediately to runtime requests via dynamic Redis cache wiring.`
-      );
-    } catch (err) {
-      showError('Save Failed', err.response?.data?.message || 'Failed to update diagnostic log level.');
-    } finally {
-      setIsSavingLogLevel(false);
-    }
-  };
-
-  const handleSaveLogLevel = async (newLevel) => {
-    const levelToSet = newLevel || logLevel;
-    if (String(levelToSet).toLowerCase() === 'debug') {
-      showConfirm(
-        'Enable Verbose Debug Logging?',
-        'Debug mode logs complete request payloads, database queries, and stack traces across the platform. This can expose sensitive data in log files and increase disk usage. Revert to "Info" when finished.',
-        () => {
-          closeNotif();
-          persistLogLevel(levelToSet);
-        },
-        {
-          confirmText: 'Enable Debug Mode',
-          confirmClassName: 'bg-amber-600 hover:bg-amber-700',
-        }
-      );
-      return;
-    }
-    await persistLogLevel(levelToSet);
-  };
-
   const TABS = [
     { id: 'all', label: 'All Settings', icon: <Layers size={14} /> },
     { id: 'company', label: 'Company Information', icon: <Building2 size={14} /> },
     { id: 'status', label: 'System Status', icon: <Activity size={14} /> },
-    { id: 'logs', label: 'Log Level', icon: <Terminal size={14} /> },
     { id: 'data', label: 'Data & Integrations', icon: <Database size={14} /> },
   ];
 
@@ -997,140 +923,6 @@ export default function SuperAdminSettings() {
                     <strong>{selectedBranch.name}</strong> is running in maintenance mode. Switching back to <strong>Operational</strong> takes effect immediately without requiring a confirmation dialog.
                   </span>
                 )}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* =================================================================== */}
-        {/* SECTION 3: Log Level (TS097 - Global Infrastructure Setting)        */}
-        {/* =================================================================== */}
-        {(activeTab === 'all' || activeTab === 'logs') && (
-          <section aria-labelledby="section-logs-heading" className="rounded-2xl border border-gray-200 bg-white p-6 sm:p-7 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-gray-100 gap-3">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#252578]/10 text-[#252578]">
-                  <Terminal size={20} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 id="section-logs-heading" className="text-base sm:text-lg font-bold text-gray-900">
-                      Log Level Configuration
-                    </h2>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2.5 py-0.5 text-xs font-semibold text-purple-700 border border-purple-200">
-                      <Globe size={11} className="shrink-0" />
-                      System-Wide / Infrastructure
-                    </span>
-                    <div className="relative group inline-flex items-center">
-                      <button
-                        type="button"
-                        aria-label="Log Level verbosity information"
-                        className="text-gray-400 hover:text-[#252578] cursor-help p-0.5"
-                      >
-                        <Info size={15} />
-                      </button>
-                      <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-80 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
-                        Higher verbosity levels (like Debug) produce significantly more log data and are typically intended for troubleshooting rather than everyday operation.
-                        <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
-                      </div>
-                    </div>
-                  </div>
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    Set the minimum severity threshold for microservice and gateway log streams across all facilities.
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200 self-start sm:self-auto">
-                Independent Save
-              </span>
-            </div>
-
-            <div className="mt-6 space-y-6">
-              {/* Infrastructure-Wide Scope Callout */}
-              <div className="rounded-xl border border-purple-100 bg-purple-50/70 p-3.5 text-xs text-purple-900 flex items-start gap-2.5">
-                <Info size={16} className="text-purple-600 shrink-0 mt-0.5" />
-                <div className="leading-relaxed">
-                  <span className="font-bold">System-Wide Infrastructure Setting:</span>{' '}
-                  Log verbosity is an infrastructure-wide setting and applies system-wide, not per branch.
-                </div>
-              </div>
-              {/* Select Dropdown & Current Level */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
-                <div className="space-y-1.5">
-                  <label htmlFor="log-level-select" className="text-xs font-semibold text-gray-700 uppercase tracking-wider block">
-                    Diagnostic Logging Threshold
-                  </label>
-                  <div className="relative">
-                    <select
-                      id="log-level-select"
-                      value={logLevel}
-                      onChange={(e) => setLogLevel(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-[#252578] cursor-pointer appearance-none pr-10 shadow-2xs"
-                    >
-                      {LOG_LEVELS.map((lvl) => (
-                        <option key={lvl.level} value={lvl.level}>
-                          {lvl.level} — {lvl.level === 'Info' ? 'Standard Default' : lvl.description.slice(0, 40) + '...'}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown size={18} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                  </div>
-                </div>
-
-                {/* Current Active Badge Box */}
-                <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-4 shadow-2xs flex items-center justify-between">
-                  <div>
-                    <span className="text-xs text-gray-400 font-medium block">Active Verbosity</span>
-                    <span className="text-sm font-bold text-gray-900 mt-0.5 block">{logLevel} Mode</span>
-                  </div>
-                  <span
-                    className={`inline-block rounded-full px-3 py-1 text-xs font-semibold border ${
-                      LOG_LEVELS.find((l) => l.level === logLevel)?.badgeClass || 'bg-gray-100 text-gray-700'
-                    }`}
-                  >
-                    {logLevel}
-                  </span>
-                </div>
-              </div>
-
-              {/* Log Level Options Visual Matrix */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-                {LOG_LEVELS.map((item) => {
-                  const isSelected = item.level === logLevel;
-                  return (
-                    <div
-                      key={item.level}
-                      onClick={() => setLogLevel(item.level)}
-                      className={`rounded-xl border p-4 transition-all cursor-pointer select-none flex flex-col justify-between ${
-                        isSelected
-                          ? 'border-primary bg-primary/5 shadow-xs ring-1 ring-primary'
-                          : 'border-border bg-card hover:border-slate-300 hover:bg-slate-50/40 opacity-80'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold border ${item.badgeClass}`}>
-                            {item.level}
-                          </span>
-                          {isSelected && <CheckCircle2 size={14} className="text-primary" />}
-                        </div>
-                        <p className="text-xs text-slate-muted mt-2.5 leading-relaxed">{item.description}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Action Bar */}
-              <div className="flex items-center justify-end pt-4 border-t border-border">
-                <Button
-                  type="button"
-                  disabled={isSavingLogLevel}
-                  onClick={() => handleSaveLogLevel(logLevel)}
-                >
-                  <Save size={16} />
-                  Save Log Level
-                </Button>
               </div>
             </div>
           </section>

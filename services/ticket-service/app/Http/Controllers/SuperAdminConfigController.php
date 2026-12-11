@@ -1781,39 +1781,6 @@ class SuperAdminConfigController extends Controller
         ]);
     }
 
-    public function getLogLevel(Request $request)
-    {
-        if ($err = $this->checkSuperAdmin($request)) {
-            return $err;
-        }
-        $level = \App\Services\TicketConfigurationService::getLogLevel();
-        return response()->json([
-            'key' => 'log_level',
-            'level' => $level,
-            'value' => ['level' => $level],
-        ]);
-    }
-
-    public function updateLogLevel(Request $request)
-    {
-        if ($err = $this->checkSuperAdmin($request)) {
-            return $err;
-        }
-        $user = $request->user();
-        $level = $request->input('level', $request->input('value.level', 'Info'));
-        try {
-            $updated = \App\Services\TicketConfigurationService::updateLogLevel($level, $user);
-        } catch (\Throwable $e) {
-            return response()->json(['message' => $e->getMessage()], 422);
-        }
-        return response()->json([
-            'message' => "Log level updated successfully to '{$updated}'.",
-            'key' => 'log_level',
-            'level' => $updated,
-            'value' => ['level' => $updated],
-        ]);
-    }
-
     /**
      * Retrieve the ticket number format configuration.
      */

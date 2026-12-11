@@ -773,44 +773,6 @@ class TicketConfigurationService
     }
 
     /**
-     * Retrieve log level.
-     */
-    public static function getLogLevel(): string
-    {
-        try {
-            return Cache::remember('ticket:config:log_level', 60, function () {
-                $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
-                $response = Http::timeout(3)->get("{$configUrl}/api/ticket-configurations/log-level");
-                if ($response->successful()) {
-                    $json = $response->json();
-                    return $json['level'] ?? $json['value']['level'] ?? 'Info';
-                }
-                return 'Info';
-            });
-        } catch (\Throwable $e) {
-            Log::warning('Failed fetching log level: ' . $e->getMessage());
-            return 'Info';
-        }
-    }
-
-    /**
-     * Update log level forwarding to configuration-service.
-     */
-    public static function updateLogLevel(string $level, $user = null): string
-    {
-        $configUrl = env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000');
-        $headers = self::getInternalHeaders($user);
-
-        $response = Http::timeout(5)->withHeaders($headers)->put("{$configUrl}/api/ticket-configurations/log-level", ['level' => $level]);
-        if (!$response->successful()) {
-            throw new \InvalidArgumentException($response->json('message') ?? 'Failed to update log level.');
-        }
-
-        Cache::forget('ticket:config:log_level');
-        return $response->json('level') ?? $level;
-    }
-
-    /**
      * Retrieve the active ticket number format configuration.
      * Cached in Redis for 300 seconds with graceful fallback to defaults.
      */

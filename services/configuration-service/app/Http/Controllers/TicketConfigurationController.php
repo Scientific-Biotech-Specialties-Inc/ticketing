@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use App\Events\LogLevelUpdated;
 use App\Events\NotificationRoutingUpdated;
 use App\Events\PredictiveAnalyticsConfigUpdated;
 use App\Events\SystemStatusUpdated;
@@ -159,9 +158,6 @@ class TicketConfigurationController extends Controller
         ],
         'system_status' => [
             'status' => 'Operational',
-        ],
-        'log_level' => [
-            'level' => 'Info',
         ],
         'predictive_analytics' => [
             'enabled' => true,
@@ -748,29 +744,6 @@ class TicketConfigurationController extends Controller
     public function updateSystemStatus(Request $request): JsonResponse
     {
         return $this->update($request, 'system_status');
-    }
-
-    /**
-     * Dedicated endpoint to view current logging verbosity.
-     */
-    public function showLogLevel(): JsonResponse
-    {
-        $value = TicketConfiguration::getByKey('log_level', $this->defaults['log_level']);
-        $level = is_array($value) ? ($value['level'] ?? 'Info') : ($value ?: 'Info');
-
-        return response()->json([
-            'key' => 'log_level',
-            'value' => ['level' => $level],
-            'level' => $level,
-        ]);
-    }
-
-    /**
-     * Dedicated endpoint to update logging verbosity independently.
-     */
-    public function updateLogLevel(Request $request): JsonResponse
-    {
-        return $this->update($request, 'log_level');
     }
 
     /**
@@ -1479,72 +1452,6 @@ class TicketConfigurationController extends Controller
                     'status' => $newStatus,
                 ]);
 
-            case 'log_level':
-                $levelInput = is_array($payload) ? ($payload['level'] ?? null) : $payload;
-                $normalizedInput = ucfirst(strtolower(trim($levelInput ?? '')));
-                $validator = Validator::make(['level' => $normalizedInput], [
-                    'level' => 'required|string|in:Error,Warning,Info,Debug',
-                ], [
-                    'level.in' => 'Log level must be one of: Error, Warning, Info, Debug.',
-                ]);
-
-                if ($validator->fails()) {
-                    return response()->json([
-                        'message' => 'Validation Error: Invalid log level.',
-                        'errors' => $validator->errors(),
-                    ], 422);
-                }
-
-                $newLevel = $validator->validated()['level'];
-                $before = TicketConfiguration::getByKey('log_level', $this->defaults['log_level']);
-                $oldLevel = is_array($before) ? ($before['level'] ?? 'Info') : ($before ?: 'Info');
-
-                $value = ['level' => $newLevel];
-                $record = TicketConfiguration::setByKey('log_level', $value);
-
-                // Set in Redis for immediate dynamic runtime logging across services
-                try {
-                    Cache::forever('system:config:log_level', $newLevel);
-                    Redis::set('system:config:log_level', $newLevel);
-                } catch (\Throwable $e) {
-                    Log::warning('Failed setting Redis log level: ' . $e->getMessage());
-                }
-
-                // Wire active request logging level dynamically without container restart
-                $normLower = strtolower($newLevel);
-                config([
-                    'logging.channels.single.level' => $normLower,
-                    'logging.channels.daily.level' => $normLower,
-                ]);
-
-                $this->clearConfigCache('log_level');
-
-                // Broadcast event
-                $actingUserId = $request->user()?->emp_id ?? $request->user()?->id ?? 1;
-                try {
-                    event(new LogLevelUpdated($newLevel, $actingUserId));
-                } catch (\Throwable $e) {
-                    Log::warning('Broadcasting LogLevelUpdated failed: ' . $e->getMessage());
-                }
-
-                $auditText = "Updated diagnostic log level from '{$oldLevel}' to '{$newLevel}'. Runtime HTTP requests adopt this verbosity immediately.";
-                $this->logAudit(
-                    $request,
-                    'config_update',
-                    'Log Level Configuration',
-                    'Logging Verbosity',
-                    $auditText,
-                    ['level' => $oldLevel],
-                    ['level' => $newLevel]
-                );
-
-                return response()->json([
-                    'message' => "Log level updated successfully to '{$newLevel}'.",
-                    'key' => 'log_level',
-                    'value' => $record->value,
-                    'level' => $newLevel,
-                ]);
-
             case 'predictive_analytics':
                 $enabledInput = is_array($payload) && array_key_exists('enabled', $payload)
                     ? $payload['enabled']
@@ -1814,19 +1721,6 @@ class TicketConfigurationController extends Controller
                 event(new SystemStatusUpdated('Operational', null));
             } catch (\Throwable $e) {}
             $this->clearConfigCache('system_status');
-        }
-
-        if ($normalizedKey === 'log_level') {
-            try {
-                Cache::forever('system:config:log_level', 'Info');
-                Redis::set('system:config:log_level', 'Info');
-                config([
-                    'logging.channels.single.level' => 'info',
-                    'logging.channels.daily.level' => 'info',
-                ]);
-                event(new LogLevelUpdated('Info', null));
-            } catch (\Throwable $e) {}
-            $this->clearConfigCache('log_level');
         }
 
         if ($normalizedKey === 'predictive_analytics') {
