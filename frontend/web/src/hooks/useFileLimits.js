@@ -5,6 +5,7 @@ export const DEFAULT_FILE_LIMITS = {
   maxFileSizeMB: 15,
   maxFileCount: 5,
   allowedFileTypes: ['PDF', 'PNG', 'DOCX', 'DOC', 'JPG', 'JPEG'],
+  malwareScanningEnabled: true,
 };
 
 const normalizeLimits = (cfg, defaults = DEFAULT_FILE_LIMITS) => {
@@ -20,6 +21,8 @@ const normalizeLimits = (cfg, defaults = DEFAULT_FILE_LIMITS) => {
     maxFileSizeMB,
     maxFileCount,
     allowedFileTypes,
+    // Only an explicit false turns the scan wording off; until the config loads, assume scanning.
+    malwareScanningEnabled: cfg?.malwareScanningEnabled === false ? false : true,
     accept: allowedFileTypes.map((t) => `.${t.toLowerCase()}`).join(','),
   };
 };

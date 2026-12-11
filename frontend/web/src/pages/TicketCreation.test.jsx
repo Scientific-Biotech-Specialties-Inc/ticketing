@@ -224,4 +224,38 @@ describe('TicketCreation: customer uploads honor the superadmin file size limit'
       await waitFor(() => expect(screen.queryByText('lost.pdf')).not.toBeInTheDocument());
     });
   });
+
+  describe('malware scanning wording follows the superadmin setting', () => {
+    it('says Scanning, then Clean & Verified, when malware scanning is on', async () => {
+      let finishUpload;
+      ticketService.uploadAttachments.mockImplementation(
+        () => new Promise((resolve) => { finishUpload = () => resolve([{ id: 99, url: '/storage/x' }]); })
+      );
+      await renderPage({ limits: { maxFileSizeMB: 15, maxFileCount: 5, allowedFileTypes: ['pdf'], malwareScanningEnabled: true } });
+      await screen.findByText(/max 15MB per file/i);
+
+      pickFiles([makeFile('report.pdf', MB)]);
+
+      expect(await screen.findByText('Scanning…')).toBeInTheDocument();
+      finishUpload();
+      expect(await screen.findByText('Clean & Verified')).toBeInTheDocument();
+    });
+
+    it('says Uploading, then Uploaded, and never claims a scan when malware scanning is off', async () => {
+      let finishUpload;
+      ticketService.uploadAttachments.mockImplementation(
+        () => new Promise((resolve) => { finishUpload = () => resolve([{ id: 99, url: '/storage/x' }]); })
+      );
+      await renderPage({ limits: { maxFileSizeMB: 15, maxFileCount: 5, allowedFileTypes: ['pdf'], malwareScanningEnabled: false } });
+      await screen.findByText(/max 15MB per file/i);
+
+      pickFiles([makeFile('report.pdf', MB)]);
+
+      expect(await screen.findByText('Uploading…')).toBeInTheDocument();
+      expect(screen.queryByText('Scanning…')).not.toBeInTheDocument();
+      finishUpload();
+      expect(await screen.findByText('Uploaded')).toBeInTheDocument();
+      expect(screen.queryByText('Clean & Verified')).not.toBeInTheDocument();
+    });
+  });
 });

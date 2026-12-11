@@ -1519,13 +1519,13 @@ export default function MessagingPage() {
                                               <div className="flex-1 min-w-0">
                                                 <p className="font-semibold truncate">{att.name || 'Attachment'}</p>
                                                 <p className={`text-[10px] font-medium flex items-center gap-1 ${isMine ? 'text-amber-200' : 'text-amber-700'}`}>
-                                                  <span>Scanning for threats... (Checking file for malware)</span>
+                                                  <span>{fileLimits.malwareScanningEnabled ? 'Scanning for threats... (Checking file for malware)' : 'Uploading file...'}</span>
                                                 </p>
                                               </div>
                                               <span className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full shrink-0 ${
                                                 isMine ? 'bg-amber-400/25 text-amber-200 border border-amber-300/30' : 'bg-amber-100 text-amber-800 border border-amber-300'
                                               }`}>
-                                                Scanning
+                                                {fileLimits.malwareScanningEnabled ? 'Scanning' : 'Uploading'}
                                               </span>
                                             </div>
                                           );
@@ -1613,7 +1613,7 @@ export default function MessagingPage() {
                                     }`}>
                                       <span className="flex items-center gap-1 font-medium">
                                         <Loader2 size={11} className="animate-spin" />
-                                        Scanning file for malware...
+                                        {fileLimits.malwareScanningEnabled ? 'Scanning file for malware...' : 'Uploading attachment...'}
                                       </span>
                                       <span className="italic opacity-80">Sending</span>
                                     </div>
