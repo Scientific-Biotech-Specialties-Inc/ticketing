@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Lock, Loader2, Send } from 'lucide-react';
 import { formatPHT } from './ticketModalUtils';
+import { parseUTCDate } from '@/utils/dateUtils';
 
 /**
  * StaffNotesTab component
@@ -15,6 +16,16 @@ export default function StaffNotesTab({
   className = '',
 }) {
   const [newNote, setNewNote] = useState('');
+
+  // Newest note first. A note without a readable time keeps its place after the dated ones,
+  // and notes with the same time keep their arrival order (later arrival first).
+  const sortedNotes = useMemo(() => {
+    const timeOf = (n) => parseUTCDate(n?.created_at || n?.timestamp || n?.date)?.getTime() ?? -Infinity;
+    return (notes || [])
+      .map((n, idx) => ({ n, idx, t: timeOf(n) }))
+      .sort((a, b) => (b.t - a.t) || (b.idx - a.idx))
+      .map(({ n }) => n);
+  }, [notes]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -83,7 +94,7 @@ export default function StaffNotesTab({
           </div>
         ) : (
           <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-            {notes.map((n, idx) => {
+            {sortedNotes.map((n, idx) => {
               const author = n.author || n.author_name || n.creator || 'Staff Member';
               const role = n.author_role || n.role || 'Staff';
               const dateStr = n.created_at || n.timestamp || n.date;

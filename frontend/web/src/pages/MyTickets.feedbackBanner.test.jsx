@@ -28,6 +28,7 @@ vi.mock('@/hooks/useRealtimeRefresh', () => ({ default: () => {} }));
 // Ticket 9 already has feedback; ticket 8 does not.
 const rated = new Set([9, 'TKT-0009']);
 vi.mock('@/data/mockFeedbackData', () => ({
+  feedbackTicketId: (t) => t?.ticket_ID ?? t?.ticket_id ?? t?.id,
   hasFeedbackBeenSubmitted: (id) => rated.has(id),
   fetchFeedbackForTicket: vi.fn(async () => null),
 }));

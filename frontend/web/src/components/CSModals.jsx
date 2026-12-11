@@ -100,7 +100,7 @@ import HoldRequestDecisionCard from './ticket-modal/HoldRequestDecisionCard';
 import ManagerReassignmentCard from './ticket-modal/ManagerReassignmentCard';
 import InternalNotesSection, { NoteList } from './InternalNotesSection';
 import TicketFeedbackSection from './feedback/TicketFeedbackSection';
-import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
+import { hasFeedbackBeenSubmitted, feedbackTicketId } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import useLiveTicket from '@/hooks/useLiveTicket';
 import { priorityColors } from '@/constants/employeeTickets';
@@ -2609,7 +2609,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
             )}
 
             {/* Customer Feedback */}
-            {!ticket?.is_internal && (currentStatus === 'Resolved' || currentStatus === 'Closed' || hasFeedbackBeenSubmitted(ticket.id || ticket.ticket_ID)) && (
+            {!ticket?.is_internal && (currentStatus === 'Resolved' || currentStatus === 'Closed' || hasFeedbackBeenSubmitted(feedbackTicketId(ticket))) && (
               <div className="pt-2 border-t border-[#D5D9E4]">
                 <TicketFeedbackSection ticket={ticket} readOnly={true} />
               </div>

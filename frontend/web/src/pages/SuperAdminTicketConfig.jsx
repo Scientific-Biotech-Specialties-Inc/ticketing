@@ -52,6 +52,7 @@ import {
   saveDepartmentSLARules,
   recalculateOpenTicketSlas,
   getDepartments,
+  getTicketingDepartments,
   getTicketFormOptions,
   getBranchPriorities,
   createBranchPriority,
@@ -2708,6 +2709,28 @@ export default function SuperAdminTicketConfig() {
   };
 
   const currentDeptObj = items.departments.find((d) => String(d.id) === String(selectedDeptId));
+
+  // Department SLAs only list the departments switched on under Access > Ticketing Access.
+  // Re-read on every visit to the tab so a toggle saved on the Access tab shows without a reload.
+  const [ticketingAccessDepts, setTicketingAccessDepts] = useState(null);
+  useEffect(() => {
+    if (tab !== TAB_SLA) return undefined;
+    let cancelled = false;
+    getTicketingDepartments()
+      .then((depts) => { if (!cancelled) setTicketingAccessDepts(Array.isArray(depts) ? depts : null); })
+      .catch(() => { if (!cancelled) setTicketingAccessDepts(null); });
+    return () => { cancelled = true; };
+  }, [tab]);
+
+  const slaDepartments = useMemo(() => {
+    const enabled = (ticketingAccessDepts || []).filter((d) => d.is_enabled);
+    // Unreadable or never configured access: keep the full list rather than hide every department.
+    if (enabled.length === 0) return items.departments;
+    const normalize = (name) => String(name || '').trim().toLowerCase();
+    const enabledIds = new Set(enabled.filter((d) => d.department_id != null).map((d) => String(d.department_id)));
+    const enabledNames = new Set(enabled.map((d) => normalize(d.department_name)));
+    return items.departments.filter((d) => enabledIds.has(String(d.id)) || enabledNames.has(normalize(d.name)));
+  }, [items.departments, ticketingAccessDepts]);
 
   const getDeptRuleSummary = (deptId) => {
     const rules = items.slaRules.filter((r) => String(r.department_id) === String(deptId));
@@ -10531,13 +10554,13 @@ export default function SuperAdminTicketConfig() {
                 </div>
               </div>
 
-              {items.departments.length === 0 ? (
+              {slaDepartments.length === 0 ? (
                 <div className="rounded-2xl border border-gray-100 bg-white p-8 text-center text-sm text-gray-500">
                   No departments found.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-5">
-                  {items.departments.map((dept) => {
+                  {slaDepartments.map((dept) => {
                     const summary = getDeptRuleSummary(dept.id);
                     const deptRules = items.slaRules.filter((r) => String(r.department_id) === String(dept.id));
 

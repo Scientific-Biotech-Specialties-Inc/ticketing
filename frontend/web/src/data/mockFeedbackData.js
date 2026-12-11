@@ -212,8 +212,8 @@ export function getTicketFeedback(ticketId) {
   const all = getAllFeedback();
   if (all[ticketId]) return all[ticketId];
   if (all[String(ticketId)]) return all[String(ticketId)];
-  const num = Number(String(ticketId).replace(/\D/g, ''));
-  if (num && all[num]) return all[num];
+  // No digits-only fallback: a ticket number such as TKT-0050 runs on its own sequence, so its
+  // digits can equal another ticket's ticket_ID and would surface that ticket's rating.
   return null;
 }
 
@@ -261,10 +261,6 @@ export async function saveFeedback(ticketId, ratings, comments, overallComment, 
     const all = getAllFeedback();
     all[ticketId] = feedbackData;
     all[String(ticketId)] = feedbackData;
-    const num = Number(String(ticketId).replace(/\D/g, ''));
-    if (num) {
-      all[num] = feedbackData;
-    }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
     try {
       window.dispatchEvent(new CustomEvent('customer_feedback_submitted', { detail: { ticketId } }));
@@ -323,10 +319,6 @@ export async function updateFeedback(ticketId, ratings, comments, overallComment
     const all = getAllFeedback();
     all[ticketId] = feedbackData;
     all[String(ticketId)] = feedbackData;
-    const num = Number(String(ticketId).replace(/\D/g, ''));
-    if (num) {
-      all[num] = feedbackData;
-    }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
     try {
       window.dispatchEvent(new CustomEvent('customer_feedback_updated', { detail: { ticketId, feedback: feedbackData } }));
@@ -369,10 +361,6 @@ export async function deleteFeedback(ticketId) {
   const all = getAllFeedback();
   delete all[ticketId];
   delete all[String(ticketId)];
-  const num = Number(String(ticketId).replace(/\D/g, ''));
-  if (num) {
-    delete all[num];
-  }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
 
   try {
@@ -442,8 +430,6 @@ function syncFeedbackRecord(ticketId, data) {
   const all = getAllFeedback();
   all[ticketId] = syncedFeedback;
   all[String(ticketId)] = syncedFeedback;
-  const num = Number(String(ticketId).replace(/\D/g, ''));
-  if (num) all[num] = syncedFeedback;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
   return syncedFeedback;
 }

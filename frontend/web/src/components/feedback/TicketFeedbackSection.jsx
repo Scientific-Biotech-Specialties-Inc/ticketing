@@ -254,7 +254,9 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
                 <div key={q.id} className="py-2.5 first:pt-0 last:pb-0">
                   <p className="text-xs font-medium text-slate-muted">{q.text}</p>
                   <p className="mt-1 text-sm font-semibold text-slate-dark">
-                    {answer !== undefined && answer !== null && answer !== '' ? String(answer) : '—'}
+                    {Array.isArray(answer)
+                      ? (answer.length > 0 ? answer.join(', ') : '—')
+                      : (answer !== undefined && answer !== null && answer !== '' ? String(answer) : '—')}
                   </p>
                 </div>
               );

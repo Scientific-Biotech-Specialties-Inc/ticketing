@@ -12,7 +12,7 @@ import ReassignmentModal from '@/components/employee/ReassignmentModal';
 import { isReassignmentDenied } from '@/utils/reassignmentUtils';
 import { getTicketDetails } from '@/services/ticketService';
 import TicketFeedbackSection from '@/components/feedback/TicketFeedbackSection';
-import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
+import { hasFeedbackBeenSubmitted, feedbackTicketId } from '@/data/mockFeedbackData';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import ContractInfoCard, { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
 import { resolveTicketSlaDueDate, formatTicketResponseSla } from '@/components/ticket-modal/ticketModalUtils';
@@ -368,7 +368,7 @@ export default function TicketInfoModal({ ticket, onClose, onReassignSuccess }) 
           )}
 
           {/* Customer Satisfaction Feedback */}
-          {!currentTicket?.is_internal && (currentTicket.status === 'Resolved' || currentTicket.status === 'Closed' || hasFeedbackBeenSubmitted(currentTicket.id || currentTicket.ticket_ID)) && (
+          {!currentTicket?.is_internal && (currentTicket.status === 'Resolved' || currentTicket.status === 'Closed' || hasFeedbackBeenSubmitted(feedbackTicketId(currentTicket))) && (
             <div className="pt-2">
               <TicketFeedbackSection ticket={currentTicket} readOnly={true} />
             </div>

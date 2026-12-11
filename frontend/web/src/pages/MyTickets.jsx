@@ -44,7 +44,7 @@ import { getMaxOpenTicketsLimit, OPEN_STATUS_SET } from '@/data/ticketLimitConfi
 import { parseUTCDate } from '@/utils/dateUtils';
 import TitleCasingModal from '@/components/TitleCasingModal';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
-import { hasFeedbackBeenSubmitted, fetchFeedbackForTicket, fetchFeedbackForTickets } from '@/data/mockFeedbackData';
+import { hasFeedbackBeenSubmitted, feedbackTicketId, fetchFeedbackForTicket, fetchFeedbackForTickets } from '@/data/mockFeedbackData';
 import tokenStore from '@/auth/tokenStore';
 
 const ACTIVE_STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'On Hold', 'Closed'];
@@ -425,7 +425,7 @@ export default function MyTickets({ mode = 'all' }) {
     const filtered = tickets.filter((ticket) => {
       const normalizedStatus = ticket.status === 'Discarded by Customer' ? 'Discarded' : ticket.status;
       const isInternal = ticket.is_internal || ticket.ticket_type === 'Internal';
-      const hasFeedback = hasFeedbackBeenSubmitted(ticket.id) || hasFeedbackBeenSubmitted(ticket.ticket_ID);
+      const hasFeedback = hasFeedbackBeenSubmitted(feedbackTicketId(ticket));
       const isClosedPendingFeedback = ticket.status === 'Closed' && !isInternal && !hasFeedback;
 
       if (isHistory) {
@@ -518,8 +518,7 @@ export default function MyTickets({ mode = 'all' }) {
   const pendingFeedbackTickets = useMemo(() => (
     tickets.filter((t) => t.status === 'Closed'
       && !(t.is_internal || t.ticket_type === 'Internal')
-      && !hasFeedbackBeenSubmitted(t.id)
-      && !hasFeedbackBeenSubmitted(t.ticket_ID))
+      && !hasFeedbackBeenSubmitted(feedbackTicketId(t)))
   ), [tickets, feedbackVersion]);
 
   const [page, setPage] = useState(1);
@@ -1406,7 +1405,7 @@ export default function MyTickets({ mode = 'all' }) {
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
                           <TicketStatusBadge ticket={ticket} />
-                          {(hasFeedbackBeenSubmitted(ticket.id) || hasFeedbackBeenSubmitted(ticket.ticket_ID)) && (
+                          {(hasFeedbackBeenSubmitted(feedbackTicketId(ticket))) && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
                               ★ Rated
                             </span>

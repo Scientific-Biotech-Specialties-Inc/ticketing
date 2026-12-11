@@ -25,6 +25,7 @@ vi.mock('@/services/configurationService', () => ({
 }));
 
 vi.mock('@/data/mockFeedbackData', () => ({
+  feedbackTicketId: (t) => t?.ticket_ID ?? t?.ticket_id ?? t?.id,
   hasFeedbackBeenSubmitted: vi.fn(() => false),
   isFeedbackFormEnabled: vi.fn(() => false),
   setFeedbackFormEnabled: vi.fn(),
