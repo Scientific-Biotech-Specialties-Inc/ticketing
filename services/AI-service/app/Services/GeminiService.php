@@ -660,7 +660,7 @@ class GeminiService
             'ok', 'okay', 'yes', 'no', 'thanks', 'thank you', 'please help'
         ];
 
-        foreach ($messages as $m) {
+        foreach ($this->withoutOffTopicTurns($messages) as $m) {
             if (($m['role'] ?? '') === 'user' && !empty($m['content'])) {
                 $content = trim($m['content']);
                 $cleaned = trim(preg_replace('/[^\w\s]/', '', strtolower($content)));
@@ -694,6 +694,33 @@ class GeminiService
             }
         }
         return 'Equipment Technical Support Request';
+    }
+
+    /**
+     * The conversation without the customer messages that were refused as off topic ("What is
+     * 1+1?"), so a ticket title or description is never built from them. A refused message is a
+     * customer message whose next reply is the fixed off topic refusal. The customer's latest
+     * message has no reply yet and is always kept.
+     *
+     * @param  array  $messages  chat messages ({role, content}), oldest first
+     * @return array the same messages, re-indexed, minus the refused customer messages
+     */
+    public function withoutOffTopicTurns(array $messages): array
+    {
+        $messages = array_values($messages);
+        $kept = [];
+        foreach ($messages as $i => $m) {
+            if (($m['role'] ?? '') === 'user') {
+                $next = $messages[$i + 1] ?? null;
+                if ($next !== null && ($next['role'] ?? '') !== 'user'
+                    && str_starts_with(trim((string) ($next['content'] ?? '')), self::OFF_TOPIC_REPLY)) {
+                    continue;
+                }
+            }
+            $kept[] = $m;
+        }
+
+        return $kept;
     }
 
     public function isGreetingOnly(string $text): bool
@@ -1022,11 +1049,12 @@ class GeminiService
             . "Use ONLY what the customer wrote. Do not add causes, fixes, troubleshooting steps or details they did not give.\n"
             . "Output strictly a raw JSON object with no markdown: {\"title\": \"...\", \"description\": \"...\"}";
 
+        // One attempt only: the customer is waiting for this reply, and a timed out call retried
+        // twice added about 6 seconds before failing anyway. A failure keeps the rule built title.
         try {
             $response = Http::withHeaders($this->requestHeaders())
                 ->connectTimeout(2)
                 ->timeout(3)
-                ->retry(2, 0, fn ($e) => $e instanceof ConnectionException, false)
                 ->post("{$this->baseUrl}/{$this->model}:generateContent", [
                     'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
                     'contents' => [[
@@ -1073,7 +1101,7 @@ class GeminiService
     protected function customerProblemText(array $messages): string
     {
         $lines = [];
-        foreach ($messages as $m) {
+        foreach ($this->withoutOffTopicTurns($messages) as $m) {
             $content = trim((string) ($m['content'] ?? ''));
             if (($m['role'] ?? '') === 'user' && $content !== '' && !$this->isGreetingOnly($content)) {
                 $lines[] = $content;

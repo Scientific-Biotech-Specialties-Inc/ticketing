@@ -128,4 +128,18 @@ class DraftTicketTextTest extends TestCase
         $this->assertSame($this->rulesEscalation(), $result);
         Http::assertNothingSent();
     }
+
+    public function test_a_timed_out_draft_is_not_retried_and_keeps_the_raw_text(): void
+    {
+        $calls = 0;
+        Http::fake(function () use (&$calls) {
+            $calls++;
+            throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out after 3002 milliseconds');
+        });
+
+        $result = $this->service()->draftTicketText($this->rulesEscalation(), $this->messages);
+
+        $this->assertSame($this->rulesEscalation(), $result);
+        $this->assertSame(1, $calls);
+    }
 }

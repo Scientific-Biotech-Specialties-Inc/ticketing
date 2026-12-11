@@ -178,8 +178,15 @@ class AiChatController extends Controller
 
         // Retrieve or initialize conversation record and persist
         try {
+            // Title the chat from what the customer asked for support with: messages refused as off
+            // topic, including this turn's when it was refused, never become the title.
+            $titleMessages = $this->geminiService->withoutOffTopicTurns(array_merge(
+                $incomingMessages,
+                [['role' => 'assistant', 'content' => (string) ($result['content'] ?? '')]]
+            ));
+
             if (!$conversation) {
-                $title = $this->extractMeaningfulTitle($incomingMessages);
+                $title = $this->extractMeaningfulTitle($titleMessages);
 
                 $conversation = new AiConversation([
                     'id' => $convId,
@@ -189,7 +196,7 @@ class AiChatController extends Controller
                     'messages' => [],
                 ]);
             } elseif ($conversation->title === 'Support Inquiry' || $this->isGreetingOnly($conversation->title)) {
-                $updatedTitle = $this->extractMeaningfulTitle($incomingMessages);
+                $updatedTitle = $this->extractMeaningfulTitle($titleMessages);
                 if ($updatedTitle !== 'Support Inquiry') {
                     $conversation->title = $updatedTitle;
                 }
@@ -513,7 +520,7 @@ class AiChatController extends Controller
         } else {
             $userIssues = [];
             $messages = is_array($conversation->messages) ? $conversation->messages : [];
-            foreach ($messages as $m) {
+            foreach ($this->geminiService->withoutOffTopicTurns($messages) as $m) {
                 if (($m['role'] ?? '') === 'user' && !empty($m['content'])) {
                     $c = trim($m['content']);
                     if (!$this->isGreetingOnly($c)) {
