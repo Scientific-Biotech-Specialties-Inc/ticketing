@@ -1802,8 +1802,10 @@ class SLAService
                 default => null,
             };
 
-            // The configured department manager, when that employee actually exists and works in
-            // the assignee's branch.
+            // The configured department manager, when that employee actually exists, works in the
+            // assignee's branch, and is still an active manager of that department. The setting is
+            // not updated when someone is deactivated, demoted or moved, so it must not bring back
+            // a person the directory no longer treats as this department's team lead.
             // Managers on approved leave today are left out at every step, so no fallback adds them back.
             $leave = app(ActiveLeaveLookup::class);
 
@@ -1812,6 +1814,7 @@ class SLAService
                 if ($configuredManager
                     && !in_array((int) $configuredManager->emp_id, $assigneeIds, true)
                     && $this->employeeBranchId($configuredManager) === $branchId
+                    && $this->isActiveDepartmentManager($configuredManager, $deptLower)
                     && $leave->onLeaveIds([(int) $configuredManager->emp_id]) === []) {
                     $managers[(int) $configuredManager->emp_id] = $configuredManager;
                 }
@@ -1854,6 +1857,24 @@ class SLAService
     {
         $id = (int) ($employee->branch_id ?? 0);
         return $id > 0 ? $id : 1;
+    }
+
+    /**
+     * Whether an employee row is an active manager of the given department, by the same rules the
+     * directory lookup in resolveManagersForEmployees() uses: position level Manager, or (older
+     * directories) a role name containing "manager".
+     */
+    private function isActiveDepartmentManager(object $employee, string $deptLower): bool
+    {
+        if ((int) ($employee->is_active ?? 0) !== 1) {
+            return false;
+        }
+        if (strtolower(trim((string) ($employee->department ?? ''))) !== $deptLower) {
+            return false;
+        }
+
+        return strtolower(trim((string) ($employee->position_level ?? ''))) === 'manager'
+            || str_contains(strtolower((string) ($employee->role ?? '')), 'manager');
     }
 
     /**
