@@ -28,7 +28,7 @@ class OffTopicTicketTextTest extends TestCase
 
     public function test_drops_customer_messages_refused_as_off_topic(): void
     {
-        $kept = $this->service()->withoutOffTopicTurns($this->messages);
+        $kept = GeminiService::withoutOffTopicTurns($this->messages);
 
         $this->assertSame([
             ['role' => 'assistant', 'content' => GeminiService::OFF_TOPIC_REPLY],
@@ -44,7 +44,7 @@ class OffTopicTicketTextTest extends TestCase
             ['role' => 'user', 'content' => 'What is 1+1'],
         ];
 
-        $this->assertSame($messages, $this->service()->withoutOffTopicTurns($messages));
+        $this->assertSame($messages, GeminiService::withoutOffTopicTurns($messages));
     }
 
     public function test_title_is_built_from_the_real_problem(): void

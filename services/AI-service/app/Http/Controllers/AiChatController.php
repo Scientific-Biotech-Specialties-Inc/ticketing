@@ -180,7 +180,7 @@ class AiChatController extends Controller
         try {
             // Title the chat from what the customer asked for support with: messages refused as off
             // topic, including this turn's when it was refused, never become the title.
-            $titleMessages = $this->geminiService->withoutOffTopicTurns(array_merge(
+            $titleMessages = GeminiService::withoutOffTopicTurns(array_merge(
                 $incomingMessages,
                 [['role' => 'assistant', 'content' => (string) ($result['content'] ?? '')]]
             ));
@@ -520,7 +520,7 @@ class AiChatController extends Controller
         } else {
             $userIssues = [];
             $messages = is_array($conversation->messages) ? $conversation->messages : [];
-            foreach ($this->geminiService->withoutOffTopicTurns($messages) as $m) {
+            foreach (GeminiService::withoutOffTopicTurns($messages) as $m) {
                 if (($m['role'] ?? '') === 'user' && !empty($m['content'])) {
                     $c = trim($m['content']);
                     if (!$this->isGreetingOnly($c)) {

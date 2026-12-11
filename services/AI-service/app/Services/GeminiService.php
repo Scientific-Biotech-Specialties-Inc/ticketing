@@ -660,7 +660,7 @@ class GeminiService
             'ok', 'okay', 'yes', 'no', 'thanks', 'thank you', 'please help'
         ];
 
-        foreach ($this->withoutOffTopicTurns($messages) as $m) {
+        foreach (self::withoutOffTopicTurns($messages) as $m) {
             if (($m['role'] ?? '') === 'user' && !empty($m['content'])) {
                 $content = trim($m['content']);
                 $cleaned = trim(preg_replace('/[^\w\s]/', '', strtolower($content)));
@@ -705,7 +705,7 @@ class GeminiService
      * @param  array  $messages  chat messages ({role, content}), oldest first
      * @return array the same messages, re-indexed, minus the refused customer messages
      */
-    public function withoutOffTopicTurns(array $messages): array
+    public static function withoutOffTopicTurns(array $messages): array
     {
         $messages = array_values($messages);
         $kept = [];
@@ -1101,7 +1101,7 @@ class GeminiService
     protected function customerProblemText(array $messages): string
     {
         $lines = [];
-        foreach ($this->withoutOffTopicTurns($messages) as $m) {
+        foreach (self::withoutOffTopicTurns($messages) as $m) {
             $content = trim((string) ($m['content'] ?? ''));
             if (($m['role'] ?? '') === 'user' && $content !== '' && !$this->isGreetingOnly($content)) {
                 $lines[] = $content;
