@@ -30,6 +30,8 @@ export const CSRF_HEADER_NAME = 'X-XSRF-TOKEN';
 // API Endpoints
 export const AUTH_ENDPOINTS = {
   LOGIN: '/login',
+  LOGIN_VERIFY_OTP: '/login/verify-otp',
+  LOGIN_RESEND_OTP: '/login/resend-otp',
   LOGOUT: '/logout',
   CSRF_TOKEN: '/sanctum/csrf-cookie',
   VERIFY_EMAIL: '/email/verify',

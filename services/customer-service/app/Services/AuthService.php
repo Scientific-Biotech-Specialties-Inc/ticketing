@@ -125,6 +125,41 @@
             }
 
             $isFirstLogin = $credential->password_change_at === null;
+
+            // The password was right, so the failed attempt counter starts over even when an
+            // email code is still required to finish signing in.
+            $credential->failed_login_count = 0;
+            $credential->locked_until = null;
+            $credential->save();
+
+            // Returning customers prove they can read their inbox before any token exists.
+            // First logins skip this: that flow already makes them verify an emailed code.
+            if (!$isFirstLogin && app(LoginOtpService::class)->enabled()) {
+                Log::info('AuthService.login:otp_required', ['duration_ms' => (microtime(true)-$start)*1000]);
+
+                return [
+                    'success' => true,
+                    'otp_required' => true,
+                    'message' => 'Enter the verification code we emailed you',
+                    'user' => $client,
+                    'token' => null,
+                ];
+            }
+
+            return $this->completeCustomerLogin($client, $start);
+        }
+
+        /**
+         * Finishes a customer sign in whose password (and email code, when required) has been
+         * checked: records the login, raises the new IP alert, and issues the access token and
+         * the refresh token.
+         */
+        public function completeCustomerLogin(Client $client, ?float $start = null)
+        {
+            $start = $start ?? microtime(true);
+            $email = $client->email;
+            $credential = $client->credential;
+            $isFirstLogin = $credential->password_change_at === null;
             $clientIp = request()?->ip() ?? '127.0.0.1';
             $ipCacheKey = "auth:known_ip:" . md5($email . ':' . $clientIp);
 
@@ -147,8 +182,6 @@
             }
             Cache::put($ipCacheKey, true, 86400 * 30);
 
-            $credential->failed_login_count = 0;
-            $credential->locked_until = null;
             $credential->last_login_at = Carbon::now();
             $credential->save();
 

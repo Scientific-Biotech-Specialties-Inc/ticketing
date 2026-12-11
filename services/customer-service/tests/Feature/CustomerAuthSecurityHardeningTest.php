@@ -172,6 +172,10 @@ class CustomerAuthSecurityHardeningTest extends TestCase
      */
     public function test_ac2_refresh_cookie_is_scoped_to_customer_namespace(): void
     {
+        // Single step login, so the cookie comes back on /api/login. The emailed code path sets
+        // the same cookie on /api/login/verify-otp and is covered by CustomerLoginOtpTest.
+        config(['auth.customer_login_otp.enabled' => false]);
+
         $password = 'ValidPassword123!';
         $client = Client::create([
             'client_name' => 'Cookie Scope Customer',
