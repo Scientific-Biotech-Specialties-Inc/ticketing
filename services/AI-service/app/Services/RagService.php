@@ -49,6 +49,15 @@ class RagService
     }
 
     /**
+     * Lower threshold (KB_LEXICAL_MIN_SCORE) for an article whose machine, a tag or its title
+     * words appear in the customer's message. Never above minScore().
+     */
+    public function lexicalMinScore(): float
+    {
+        return min($this->minScore(), (float) config('services.kb.lexical_min_score', 0.55));
+    }
+
+    /**
      * Use a different embedding client (kb:reembed swaps in one that retries on 429).
      */
     public function withEmbeddingClient(EmbeddingClient $client): static
@@ -679,11 +688,19 @@ class RagService
     {
         $startTime = hrtime(true);
         $minScore ??= $this->minScore();
+        $lexicalMinScore = min($minScore, $this->lexicalMinScore());
 
         $articleGroups = $this->rankArticles($query, $candidateCount);
 
-        // Filter articles meeting minScore (rankArticles already sorted them).
-        $matchedArticles = array_filter($articleGroups, fn ($a) => $a['max_score'] >= $minScore);
+        // An article matches on its semantic score alone, or on a slightly lower score when the
+        // message also names its machine, a tag or its title words. Embedding scores shift with
+        // small wording changes, so the keyword evidence keeps a rephrased question from falling
+        // just under the cutoff. rankArticles already sorted them.
+        $matchedArticles = array_filter(
+            $articleGroups,
+            fn ($a) => $a['max_score'] >= $minScore
+                || ($a['lexical_hit'] && $a['max_score'] >= $lexicalMinScore)
+        );
 
         // Select chunks from the top ranked articles in chronological order (chunk_index ASC)
         // so Gemini receives numbered troubleshooting steps in sequence. The best article is
@@ -732,6 +749,10 @@ class RagService
             'query_length' => mb_strlen($query),
             'candidates_evaluated' => $candidateCount,
             'matched_articles' => count($matchedArticles),
+            'keyword_assisted_articles' => count(array_filter(
+                $matchedArticles,
+                fn ($a) => $a['max_score'] < $minScore
+            )),
             'matched_chunks' => count($verifiedPublishedChunks),
             'duration_ms' => $durationMs,
             'under_5s_target' => $durationMs < 5000.0,
@@ -795,12 +816,14 @@ class RagService
                 'a.title as article_title',
                 'a.category as article_category',
                 'a.machine as article_machine',
+                'a.tags as article_tags',
                 'a.status as article_status',
                 'a.updated_at as article_updated_at',
             ])
             ->get();
 
         $articleGroups = [];
+        $lexical = app(KbLexicalMatcher::class);
 
         foreach ($candidates as $candidate) {
             $vec = is_string($candidate->embedding) ? json_decode($candidate->embedding, true) : (array) $candidate->embedding;
@@ -816,7 +839,15 @@ class RagService
 
             $artId = $candidate->article_id;
             if (!isset($articleGroups[$artId])) {
+                $keywordMatch = $lexical->match(
+                    $query,
+                    $candidate->article_machine,
+                    $candidate->article_tags,
+                    $candidate->article_title
+                );
                 $articleGroups[$artId] = [
+                    'lexical_hit' => $keywordMatch['hit'],
+                    'lexical_reasons' => $keywordMatch['reasons'],
                     'article_id' => $artId,
                     'article_title' => $candidate->article_title,
                     'article_category' => $candidate->article_category,
@@ -845,9 +876,14 @@ class RagService
 
         // Sort articles: prioritize semantic match, and if 2 articles both match the problem (close score margin < 0.15),
         // prioritize the most recently updated article so newer KB procedures take precedence.
+        // Among close scores, an article whose machine, tag or title the customer named comes
+        // before one they did not, so a newer article for another machine does not win the tie.
         uasort($articleGroups, function ($a, $b) {
             $scoreDiff = $b['max_score'] - $a['max_score'];
             if (abs($scoreDiff) < 0.15) {
+                if ($a['lexical_hit'] !== $b['lexical_hit']) {
+                    return $a['lexical_hit'] ? -1 : 1;
+                }
                 $timeA = strtotime($a['article_updated_at'] ?? '1970-01-01');
                 $timeB = strtotime($b['article_updated_at'] ?? '1970-01-01');
                 if ($timeA !== $timeB) {
