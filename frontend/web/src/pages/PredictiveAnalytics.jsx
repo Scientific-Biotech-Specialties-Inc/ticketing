@@ -191,13 +191,18 @@ export default function PredictiveAnalytics({
     ? analyticsData.dashboard.recurring_issues.top_categories
     : [];
 
+  // The forecast endpoint orders trends by growth rate, so rank by incident count here: the top item
+  // is the most frequent issue, not the fastest growing one.
   const recItems = useMemo(() => {
     if (livePredCategories.length > 0) {
-      return livePredCategories.slice(0, 6).map((c) => ({
-        name: c.item_name || c.name || 'Category',
-        count: Number(c.recent_frequency ?? c.count ?? 0),
-        growth: c.change_percentage != null ? Number(c.change_percentage) : null,
-      }));
+      return livePredCategories
+        .map((c) => ({
+          name: c.item_name || c.name || 'Category',
+          count: Number(c.recent_frequency ?? c.count ?? 0),
+          growth: c.change_percentage != null ? Number(c.change_percentage) : null,
+        }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 6);
     }
     if (liveDashCategories.length > 0) {
       return liveDashCategories.slice(0, 6).map((c) => ({
@@ -219,11 +224,14 @@ export default function PredictiveAnalytics({
 
   const equipItems = useMemo(() => {
     if (livePredMachines.length > 0) {
-      return livePredMachines.slice(0, 5).map((m) => ({
-        name: m.item_name || m.name || 'Equipment',
-        value: Number(m.recent_frequency ?? m.count ?? 0),
-        unit: 'incidents',
-      }));
+      return livePredMachines
+        .map((m) => ({
+          name: m.item_name || m.name || 'Equipment',
+          value: Number(m.recent_frequency ?? m.count ?? 0),
+          unit: 'incidents',
+        }))
+        .sort((a, b) => b.value - a.value)
+        .slice(0, 5);
     }
     if (liveDashMachines.length > 0) {
       return liveDashMachines.slice(0, 5).map((m) => ({
