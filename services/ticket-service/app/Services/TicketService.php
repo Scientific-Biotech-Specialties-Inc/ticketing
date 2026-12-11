@@ -152,12 +152,19 @@ class TicketService
             return null;
         }
 
-        $assignments = DB::table('ticket_assignments')
-            ->where('ticket_ID', $ticketId)
-            ->where('assignment_status', '!=', 'department_closed')
-            ->get();
+        $assignments = DB::table('ticket_assignments as ta')
+            ->leftJoin('employees as ae', 'ae.emp_id', '=', 'ta.employee_ID')
+            ->where('ta.ticket_ID', $ticketId)
+            ->where('ta.assignment_status', '!=', 'department_closed')
+            ->orderBy('ta.assigned_at')
+            ->orderBy('ta.assignment_ID')
+            ->get(['ta.*', 'ae.department as employee_department']);
 
         $assignedIds = $assignments->pluck('employee_ID')->map(fn($id) => (int)$id)->all();
+        $assignedDepartments = $this->uniqueDepartmentsFrom(
+            $assignments->pluck('employee_department')->all(),
+            $row->department ?? null
+        );
 
         $pendingReassign = DB::table('reassignment_requests')
             ->where('ticket_id', $ticketId)
@@ -187,7 +194,8 @@ class TicketService
             'custom_status' => CustomStatusLabel::fromJoinedRow($row),
             'priority' => $row->priority_name,
             'priority_color' => $row->priority_color ?? null,
-            'department' => $row->department,
+            'department' => $row->department ?: ($assignedDepartments[0] ?? null),
+            'departments' => $assignedDepartments,
             'equipment' => $row->machine_name
                 ? $row->machine_name . ' - ' . $row->serial_number
                 : ($row->equipment_name ?: 'Not specified'),
@@ -1413,12 +1421,18 @@ class TicketService
                 ->value('name');
         }
 
-        $department = $assignedEmployees->first()?->department;
-        if (!$department && !empty($assigned)) {
-            $department = DB::table('employees')
-                ->whereIn('emp_id', $assigned)
-                ->value('department');
+        $assignedDepartments = $this->uniqueDepartmentsFrom(
+            $assignedEmployees->pluck('department')->all()
+        );
+        if (empty($assignedDepartments) && !empty($assigned)) {
+            $assignedDepartments = $this->uniqueDepartmentsFrom(
+                DB::table('employees')
+                    ->whereIn('emp_id', $assigned)
+                    ->pluck('department')
+                    ->all()
+            );
         }
+        $department = $assignedDepartments[0] ?? null;
 
         $equipmentType = $ticket->equipment_type ?: ($ticket->category_name ? ($ticket->category_name . ' Equipment') : 'Medical Equipment');
 
@@ -1536,6 +1550,7 @@ class TicketService
             'proofFiles' => $proofAttachments,
             'assigned' => $assigned,
             'department' => $department,
+            'departments' => $assignedDepartments,
             'status_history' => $statusHistory,
             'ticket_type' => $ticket->ticket_type ?? 'External',
             'is_internal' => (bool)$ticket->is_internal,
@@ -3799,5 +3814,36 @@ class TicketService
             $eventKey,
             $emailExtra
         );
+    }
+
+    /**
+     * Collect distinct, non-empty department names in order while preserving original casing.
+     */
+    private function uniqueDepartmentsFrom(array $assigneeDepartments, ?string $fallbackDepartment = null): array
+    {
+        $seen = [];
+        $result = [];
+
+        foreach ($assigneeDepartments as $dept) {
+            $trimmed = trim((string) $dept);
+            if ($trimmed === '') {
+                continue;
+            }
+            $key = strtolower($trimmed);
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $result[] = $trimmed;
+        }
+
+        if (empty($result) && $fallbackDepartment !== null) {
+            $fallback = trim($fallbackDepartment);
+            if ($fallback !== '') {
+                $result[] = $fallback;
+            }
+        }
+
+        return $result;
     }
 }

@@ -60,12 +60,24 @@ export function DepartmentRoutePicker({
   onNoteChange,
   onRetry,
   disabled = false,
+  hasExistingAssignees = false,
 }) {
   return (
     <div className="mb-4" data-testid="department-route-picker">
       <label className="block text-xs font-medium text-slate-dark mb-2" id="department-route-label">
         Route to Department
       </label>
+
+      {hasExistingAssignees && (
+        <div
+          role="note"
+          data-testid="department-route-unassign-notice"
+          className="mb-3 p-2.5 bg-amber-50 text-amber-900 border border-amber-200 rounded-lg text-xs flex items-start gap-2"
+        >
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>Routing to a department will unassign currently assigned staff and send this ticket to that department&apos;s managers.</span>
+        </div>
+      )}
 
       {loading && (
         <div className="space-y-2" aria-busy="true" aria-label="Loading departments">
