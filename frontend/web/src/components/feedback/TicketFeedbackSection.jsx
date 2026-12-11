@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Pencil, X, Clock, CheckCircle2, Star, HelpCircle } from 'lucide-react';
 import EmployeeFeedbackCard from './EmployeeFeedbackCard';
-import { getTicketFeedback, getTicketEmployees, fetchFeedbackForTicket, feedbackTicketId } from '@/data/mockFeedbackData';
+import { getTicketFeedback, getRatedEmployees, fetchFeedbackForTicket, feedbackTicketId } from '@/data/mockFeedbackData';
 import { feedbackCategoryFor, isFeedbackOpenFromConfig } from '@/utils/feedbackAvailability';
 import { getCategoryFeedbackQuestions } from '@/services/configurationService';
 
@@ -176,7 +176,8 @@ export default function TicketFeedbackSection({ ticket, onLeaveFeedback, onEditF
     );
   }
 
-  const employees = getTicketEmployees(ticket);
+  // Whoever the customer actually rated, so older feedback still shows the people it named.
+  const employees = getRatedEmployees(ticket, feedback);
 
   return (
     <div className="rounded-xl border border-border bg-page p-6 shadow-xs space-y-4 animate-in fade-in duration-200">

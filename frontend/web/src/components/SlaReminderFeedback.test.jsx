@@ -66,6 +66,9 @@ vi.mock('@/data/mockFeedbackData', () => ({
   getTicketEmployees: vi.fn(() => [
     { id: 101, name: 'Alex Rivera', jobTitle: 'Support Engineer', department: 'Technical Support' },
   ]),
+  getRatedEmployees: vi.fn(() => [
+    { id: 101, name: 'Alex Rivera', jobTitle: 'Support Engineer', department: 'Technical Support' },
+  ]),
   saveFeedback: vi.fn(() => Promise.resolve({ submitted: true })),
   updateFeedback: vi.fn(() => Promise.resolve({ submitted: true })),
   deleteFeedback: vi.fn(() => Promise.resolve(true)),
