@@ -66,6 +66,8 @@ return [
         'embedding_dims' => (int) env('KB_EMBEDDING_DIMS', 768),
         'embedding_timeout' => (int) env('KB_EMBEDDING_TIMEOUT_SECONDS', 20),
         'min_score' => (float) env('KB_MIN_SCORE', 0.65),
+        // Lower bar for an article whose machine, a tag or its title words appear in the message.
+        'lexical_min_score' => (float) env('KB_LEXICAL_MIN_SCORE', 0.55),
     ],
 
     'clamav' => [
