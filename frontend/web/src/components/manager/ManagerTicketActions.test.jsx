@@ -188,12 +188,25 @@ describe('ManagerTicketActions', () => {
     expect(screen.queryByTestId('manager-action-request-hold')).not.toBeInTheDocument();
   });
 
-  it('shows Escalate greyed out with the reason when the branch admin already has the ticket', async () => {
-    render(<ManagerTicketActions ticket={ticket({ status: 'Escalated', escalated_to_branch_admin: true })} onResolve={vi.fn()} />);
+  it('is read only while the branch admin has the ticket', () => {
+    render(
+      <ManagerTicketActions
+        ticket={ticket({ status: 'Escalated', escalated_to_branch_admin: true, can_close: true, can_take_over: true })}
+        onResolve={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('manager-with-branch-admin')).toHaveTextContent('With Branch Admin');
+    expect(screen.queryByTestId('manager-more-actions')).toBeNull();
+    expect(screen.queryByTestId('manager-action-take-over')).toBeNull();
+  });
+
+  it('shows Escalate greyed out with the reason when the branch has no branch admin', async () => {
+    render(<ManagerTicketActions ticket={ticket({ status: 'In Progress', no_branch_admin: true })} onResolve={vi.fn()} />);
     openMenu();
 
     const item = await screen.findByTestId('manager-action-escalate');
     expect(item).toHaveAttribute('data-disabled');
-    expect(item).toHaveAttribute('title', 'The branch admin already has this ticket');
+    expect(item).toHaveAttribute('title', 'This branch has no branch admin to escalate to');
   });
 });

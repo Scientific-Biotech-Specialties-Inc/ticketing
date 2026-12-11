@@ -405,7 +405,8 @@ class ManagerDashboardService
                 'is_escalated' => $isEscalated,
                 'is_breached' => $isBreached,
                 // Managers step in only on escalated or breached tickets.
-                'can_reassign' => $isEscalated || $isBreached,
+                // While the branch admin holds the ticket the team lead only watches it.
+                'can_reassign' => ($isEscalated || $isBreached) && !$atBranchAdmin,
                 'can_join_conversation' => $escalatedToThisManager,
                 'escalated_to_me' => $escalatedToThisManager,
                 // The team lead passes an escalated ticket up to the branch admin, again after a return,

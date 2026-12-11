@@ -275,7 +275,9 @@ export default function DepartmentManagerTickets({
         disabled={!t.canReassign}
         title={t.canReassign
           ? (t.isEscalated ? 'Escalated: reassign this ticket' : 'SLA breached: reassign this ticket')
-          : 'Managers can reassign only escalated or SLA-breached tickets'}
+          : t.escalated_to_branch_admin
+            ? 'The branch admin has this ticket'
+            : 'Managers can reassign only escalated or SLA-breached tickets'}
         onClick={(e) => {
           e.stopPropagation();
           if (!t.canReassign) return;
@@ -535,6 +537,17 @@ export default function DepartmentManagerTickets({
                             <Badge variant={getStatusBadgeVariant(holdRequestDisplayStatus(t))}>
                               {holdRequestDisplayStatus(t, t.custom_status?.name || t.status || 'Pending Assignment')}
                             </Badge>
+                            {/* Escalated on to the branch admin: the team lead watches it until it is sent back. */}
+                            {t.escalated_to_branch_admin && (
+                              <Badge
+                                variant="outline"
+                                className="border-[#252578]/30 bg-[#252578]/5 text-[#252578]"
+                                title="The branch admin has this ticket. You can act on it again after they send it back."
+                                data-testid="with-branch-admin-badge"
+                              >
+                                With Branch Admin
+                              </Badge>
+                            )}
                             {t.escalation_timer && (
                               <EscalationCountdownBadge timer={t.escalation_timer} serverTime={serverTime} className="text-[10px]" />
                             )}
@@ -713,7 +726,8 @@ export default function DepartmentManagerTickets({
           )}
           assignLabel="Edit & reassign"
           onAssign={
-            detailModalTicket.can_respond_reassignment
+            detailModalTicket.escalated_to_branch_admin
+              || detailModalTicket.can_respond_reassignment
               || (detailModalTicket.assignedToMe && !detailModalTicket.canReassign && !detailModalTicket.canAccept)
               ? undefined
               : () => {

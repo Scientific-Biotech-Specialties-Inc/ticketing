@@ -116,6 +116,20 @@ export default function ManagerTicketActions({ ticket, onDone, onError, onResolv
     }
   };
 
+  // The branch admin holds the ticket: the modal is read only for the team lead until it is sent back.
+  if (escalatedToBranchAdmin && !dialog) {
+    return (
+      <span
+        className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#252578]/30 bg-[#252578]/5 text-xs font-semibold text-[#252578]"
+        title="You can act on this ticket again after the branch admin sends it back."
+        data-testid="manager-with-branch-admin"
+      >
+        <ShieldCheck className="w-3.5 h-3.5" />
+        With Branch Admin
+      </span>
+    );
+  }
+
   const ticketId = Number(ticket?.ticket_ID);
   const endsTicket = flags.canClose;
   const hasSupervisorItems = showEscalate || flags.canAcknowledge || flags.canHold || showResume;
