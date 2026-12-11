@@ -3458,37 +3458,6 @@ function EditMetadataModal({ isOpen, doc, onClose, onSave, onReplaceFile }) {
   );
 }
 
-function AISidePanel({ summary }) {
-  return (
-    <div className="w-full xl:w-48 bg-white rounded-xl border border-gray-100 shadow-sm flex flex-col flex-shrink-0 self-start">
-      <div className="p-3.5 border-b border-gray-100">
-        <h3 className="text-xs font-bold text-gray-800">Knowledge Base Status</h3>
-      </div>
-      <div className="p-3.5 space-y-3.5">
-        <div>
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Documents Indexed</p>
-          <p className="text-base font-bold text-gray-800 mt-0.5">{summary?.ready || 0}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Categories</p>
-          <p className="text-base font-bold text-gray-800 mt-0.5">{summary?.categories || 0}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">AI Service Status</p>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-green-50 border border-green-200 text-green-700 text-xs font-semibold mt-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-            Operational
-          </span>
-        </div>
-        <div>
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Processing</p>
-          <p className="text-base font-bold text-gray-800 mt-0.5">{summary?.processing || 0}</p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function AIKnowledgeBase() {
   const normalizeDocs = (rawDocs) => {
     return rawDocs.map((doc, idx) => {
@@ -4262,8 +4231,7 @@ function AIKnowledgeBase() {
         </div>
       )}
 
-      <div className="flex flex-col xl:flex-row gap-5 items-start">
-        <div className="flex-1 min-w-0 w-full">
+      <div className="w-full min-w-0">
           <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
             {/* Tabs: Draft & Published */}
             <div className="flex border-b border-gray-200 px-4 pt-3 gap-2 bg-white">
@@ -4550,9 +4518,6 @@ function AIKnowledgeBase() {
               {selectedDocs.length > 0 && <span>{selectedDocs.length} selected</span>}
             </div>
           </div>
-        </div>
-
-        <AISidePanel summary={summary} />
       </div>
 
       <UploadModal

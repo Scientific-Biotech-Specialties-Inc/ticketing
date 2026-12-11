@@ -124,8 +124,12 @@ export default function SuperAdminHistory() {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-slate-muted whitespace-nowrap text-xs py-2.5 px-3">{log.module}</TableCell>
-                      <TableCell className="font-semibold text-slate-dark whitespace-nowrap text-xs py-2.5 px-3">{log.target}</TableCell>
-                      <TableCell className="text-slate-muted text-xs py-2.5 px-3">{log.details}</TableCell>
+                      <TableCell className="font-semibold text-slate-dark text-xs py-2.5 px-3 max-w-[200px]">
+                        <span className="line-clamp-2 break-words" title={log.target}>
+                          {log.target}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-slate-muted text-xs py-2.5 px-3 break-words">{log.details}</TableCell>
                     </TableRow>
                   ))
                 )}

@@ -17,7 +17,6 @@ import {
   Trash2,
   CheckCircle2,
   RefreshCw,
-  Shield,
   HelpCircle,
   HardDrive,
   Building2,
@@ -419,14 +418,6 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
           activeTab === 'retention'
             ? "Configure automated retention lifecycles, scheduled background purge thresholds, and storage compliance."
             : "System-wide forensic activity trail, filterable investigations, and branch-level log inspection."
-        }
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="bg-primary/5 text-primary border-primary/20 text-xs">
-              <Shield className="w-3.5 h-3.5 mr-1 text-primary" />
-              Super Admin Unrestricted Scope
-            </Badge>
-          </div>
         }
       />
 

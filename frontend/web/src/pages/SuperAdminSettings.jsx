@@ -17,7 +17,6 @@ import {
   RotateCcw,
   ExternalLink,
   ShieldCheck,
-  MapPin,
   Lock,
   Database,
 } from 'lucide-react';
@@ -450,28 +449,22 @@ export default function SuperAdminSettings() {
         title="System Settings"
         subtitle="Configure global corporate information, system operational state, and diagnostic logging."
         actions={
-          <div className="flex items-center gap-3 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
-              <CheckCircle2 size={13} className="shrink-0" />
-              <span>Persisted & Synchronized</span>
-            </span>
-            <div className="flex items-center gap-2 self-start sm:self-auto rounded-xl border border-border bg-card px-3.5 py-2 shadow-2xs">
-              <span className="text-xs text-slate-muted font-medium">Platform:</span>
+          <div className="flex items-center gap-2 self-start sm:self-auto rounded-xl border border-border bg-card px-3.5 py-2 shadow-2xs">
+            <span className="text-xs text-slate-muted font-medium">Platform:</span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
+                currentBranchStatus === 'Operational'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border-amber-200'
+              }`}
+            >
               <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold border ${
-                  currentBranchStatus === 'Operational'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                className={`h-2 w-2 rounded-full ${
+                  currentBranchStatus === 'Operational' ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
                 }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    currentBranchStatus === 'Operational' ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
-                  }`}
-                />
-                {currentBranchStatus} (Global Platform)
-              </span>
-            </div>
+              />
+              {currentBranchStatus} (Global Platform)
+            </span>
           </div>
         }
       />
@@ -518,23 +511,14 @@ export default function SuperAdminSettings() {
                   <Building2 size={20} />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 id="section-company-heading" className="text-base sm:text-lg font-bold text-gray-900">
-                      Company Information
-                    </h2>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 border border-indigo-200">
-                      <MapPin size={11} className="shrink-0" />
-                      Branch-Scoped ({selectedBranch.name})
-                    </span>
-                  </div>
+                  <h2 id="section-company-heading" className="text-base sm:text-lg font-bold text-gray-900">
+                    Company Information
+                  </h2>
                   <p className="text-xs text-gray-500 mt-0.5">
                     Physical location address, primary contact lines, and official social media presences for {selectedBranch.name}.
                   </p>
                 </div>
               </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200 self-start sm:self-auto">
-                Independent Save
-              </span>
             </div>
 
             <form onSubmit={handleSaveCompanyInfo} className="mt-6 space-y-6">
@@ -785,23 +769,14 @@ export default function SuperAdminSettings() {
                   <Activity size={20} />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 id="section-status-heading" className="text-base sm:text-lg font-bold text-gray-900">
-                      System Status
-                    </h2>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 border border-indigo-200">
-                      <MapPin size={11} className="shrink-0" />
-                      Branch-Scoped ({selectedBranch.name})
-                    </span>
-                  </div>
+                  <h2 id="section-status-heading" className="text-base sm:text-lg font-bold text-gray-900">
+                    System Status
+                  </h2>
                   <p className="text-xs text-gray-500 mt-0.5">
                     Control the operational state for {selectedBranch.name}. Maintenance mode notifies users at this location and may restrict interactions.
                   </p>
                 </div>
               </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 border border-blue-200 self-start sm:self-auto">
-                Independent Save
-              </span>
             </div>
 
             {/* Status Selectors */}
