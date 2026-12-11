@@ -467,21 +467,59 @@ class TicketDefaultsTest extends TestCase
         /** @var SLAService $slaService */
         $slaService = app(SLAService::class);
 
-        DB::table('ticket_priorities')->where('priority_ID', 3)
-            ->update(['response_time_limit' => 45, 'resolution_time_limit' => 300]);
-        DB::table('ticket_priorities')->where('priority_ID', 1)
-            ->update(['response_time_limit' => null, 'resolution_time_limit' => null]);
+        // Priority names with no SLA rule anywhere, so the result does not depend on seeded rules.
+        DB::table('ticket_priorities')->insert([
+            ['priority_name' => 'Fallback Limits Test', 'color_code' => '#123456', 'response_time_limit' => 45, 'resolution_time_limit' => 300, 'created_at' => now(), 'updated_at' => now()],
+            ['priority_name' => 'Fallback No Limits Test', 'color_code' => '#654321', 'response_time_limit' => null, 'resolution_time_limit' => null, 'created_at' => now(), 'updated_at' => now()],
+        ]);
 
-        $withLimits = $slaService->resolveSlaPolicy(99, 99, 'High', null, 'Standard SLA');
+        $withLimits = $slaService->resolveSlaPolicy(99, 99, 'Fallback Limits Test', null, 'Standard SLA');
         $this->assertTrue($withLimits['is_fallback']);
         $this->assertNull($withLimits['sla_rule_id']);
         $this->assertSame(45, $withLimits['response_time_limit']);
         $this->assertSame(300, $withLimits['resolution_time_limit']);
 
-        $withoutLimits = $slaService->resolveSlaPolicy(99, 99, 'Low', null, 'Standard SLA');
+        $withoutLimits = $slaService->resolveSlaPolicy(99, 99, 'Fallback No Limits Test', null, 'Standard SLA');
         $this->assertTrue($withoutLimits['is_fallback']);
         $this->assertSame(240, $withoutLimits['response_time_limit']);
         $this->assertSame(1440, $withoutLimits['resolution_time_limit']);
+    }
+
+    /**
+     * A department with no SLA rules must not borrow another department's rule for the
+     * same priority; it gets the priority's own limits instead.
+     */
+    public function test_department_without_rules_does_not_borrow_another_departments_rule()
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('ticket_priorities', 'response_time_limit')) {
+            $this->markTestSkipped('ticket_priorities has no SLA limit columns.');
+        }
+
+        /** @var SLAService $slaService */
+        $slaService = app(SLAService::class);
+
+        DB::table('ticket_priorities')->insert([
+            'priority_name' => 'Borrow Check Test', 'color_code' => '#123456',
+            'response_time_limit' => 45, 'resolution_time_limit' => 300,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $ruleId = DB::table('sla_rules')->insertGetId([
+            'department_id' => 2, 'category_id' => null, 'priority' => 'Borrow Check Test',
+            'response_time_limit' => 5, 'resolution_time_limit' => 10,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        // The department that owns the rule still gets it.
+        $owner = $slaService->resolveSlaPolicy(2, null, 'Borrow Check Test', null, 'Standard SLA');
+        $this->assertSame($ruleId, (int) $owner['sla_rule_id']);
+        $this->assertSame(5, $owner['response_time_limit']);
+
+        // Any other department falls through to the priority's own limits.
+        $other = $slaService->resolveSlaPolicy(99, null, 'Borrow Check Test', null, 'Standard SLA');
+        $this->assertTrue($other['is_fallback']);
+        $this->assertNull($other['sla_rule_id']);
+        $this->assertSame(45, $other['response_time_limit']);
+        $this->assertSame(300, $other['resolution_time_limit']);
     }
 
     /**
