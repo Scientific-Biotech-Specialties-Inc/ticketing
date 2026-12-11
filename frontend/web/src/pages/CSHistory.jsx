@@ -7,7 +7,7 @@ import {
   getDepartments,
   getInternalTickets,
 } from '@/services/ticketService';
-import { formatDisplayDate, parseUTCDate } from '@/utils/dateUtils';
+import { formatDisplayDate, parseUTCDate, sortTicketsByMostRecent } from '@/utils/dateUtils';
 import { PageHeader } from '@/components/ui/page-header';
 import { OriginPillToggle } from '@/components/ui/OriginPillToggle';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
@@ -182,7 +182,7 @@ export default function CSHistory({ roleContext = 'cs' }) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return tickets.filter((t) => {
+    return sortTicketsByMostRecent(tickets.filter((t) => {
       const displayStatus = getDisplayStatus(t);
 
       // Origin filter (ALL / EXTERNAL / INTERNAL)
@@ -227,7 +227,7 @@ export default function CSHistory({ roleContext = 'cs' }) {
         if (!blob.includes(q)) return false;
       }
       return true;
-    });
+    }));
   }, [tickets, search, statusFilter, categoryFilter, priorityFilter, dateFilter, typeScope]);
 
   useEffect(() => {

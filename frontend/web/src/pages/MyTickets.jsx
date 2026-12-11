@@ -24,7 +24,7 @@ import { useAuth } from '@/context/AuthContext';
 import useRealtimeRefresh from '@/hooks/useRealtimeRefresh';
 import { normalizeCasing } from '@/utils/normalizeCasing';
 import { formatProperTitleCase, needsProperCasing } from '@/utils/titleCaseUtils';
-import { formatDisplayDate } from '@/utils/dateUtils';
+import { formatDisplayDate, sortTicketsByMostRecent } from '@/utils/dateUtils';
 import {
   createTicket,
   discardCustomerTicket,
@@ -422,7 +422,7 @@ export default function MyTickets({ mode = 'all' }) {
   }, [filters]);
 
   const visibleTickets = useMemo(() => {
-    return tickets.filter((ticket) => {
+    const filtered = tickets.filter((ticket) => {
       const normalizedStatus = ticket.status === 'Discarded by Customer' ? 'Discarded' : ticket.status;
       const isInternal = ticket.is_internal || ticket.ticket_type === 'Internal';
       const hasFeedback = hasFeedbackBeenSubmitted(ticket.id) || hasFeedbackBeenSubmitted(ticket.ticket_ID);
@@ -510,6 +510,8 @@ export default function MyTickets({ mode = 'all' }) {
 
       return true;
     });
+
+    return isHistory ? sortTicketsByMostRecent(filtered) : filtered;
   }, [filters, isHistory, tickets, feedbackVersion]);
 
   // Closed customer tickets still waiting for the customer's feedback (shown in the banner).

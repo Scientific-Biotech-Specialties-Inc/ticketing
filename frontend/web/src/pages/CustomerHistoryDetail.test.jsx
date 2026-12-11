@@ -223,4 +223,35 @@ describe('Customer Ticket History Detail View (/history/:ticketId)', () => {
       },
     });
   });
+
+  it('orders Customer Ticket History with the most recent ticket on top', async () => {
+    ticketServiceModule.getCustomerTickets.mockResolvedValueOnce([
+      {
+        id: 'TKT-0201',
+        ticket_ID: 201,
+        title: 'Created Earlier Resolved Later',
+        status: 'Resolved',
+        date_created: '2026-10-01T08:00:00Z',
+        resolved_at: '2026-11-10T14:00:00Z',
+      },
+      {
+        id: 'TKT-0202',
+        ticket_ID: 202,
+        title: 'Created Later Resolved Earlier',
+        status: 'Resolved',
+        date_created: '2026-11-05T08:00:00Z',
+        resolved_at: '2026-11-06T09:00:00Z',
+      },
+    ]);
+
+    render(<MyTickets mode="history" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Created Earlier Resolved Later')).toBeInTheDocument();
+    });
+
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('Created Earlier Resolved Later');
+    expect(rows[1]).toHaveTextContent('Created Later Resolved Earlier');
+  });
 });

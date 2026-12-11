@@ -98,7 +98,7 @@ export default function TicketTitleBlock({
       {/* Short description (13px) */}
       {description && (
         <div className="text-[13px] text-slate-600 leading-relaxed pt-0.5">
-          <div className={!descExpanded && description.length > 180 ? 'line-clamp-2' : ''}>
+          <div className={`whitespace-pre-wrap break-words ${!descExpanded && description.length > 180 ? 'line-clamp-2' : ''}`}>
             {description}
           </div>
           {description.length > 180 && (

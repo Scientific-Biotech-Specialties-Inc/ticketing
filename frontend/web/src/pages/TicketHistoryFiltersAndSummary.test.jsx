@@ -618,4 +618,103 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Clear machine filter/i }));
     expect(await screen.findByText('Unrelated X-Ray Tube Issue')).toBeInTheDocument();
   });
+
+  it('orders CS Ticket History with the most recent ticket on top even across internal and incoming merges', async () => {
+    ticketServiceModule.getInternalTickets.mockResolvedValueOnce([
+      {
+        id: 'TKT-0005',
+        ticket_ID: 5,
+        title: 'Older Internal Closed Ticket',
+        status: 'Closed',
+        priority: 'Low',
+        category: 'Internal IT',
+        date: '2026-10-01T08:00:00Z',
+        closed_at: '2026-10-02T09:00:00Z',
+        is_internal: true,
+      },
+    ]);
+    ticketServiceModule.getCSIncomingTickets.mockResolvedValueOnce([
+      {
+        id: 'TKT-0008',
+        ticket_ID: 8,
+        title: 'Older Customer Closed Ticket',
+        status: 'Closed',
+        priority: 'Medium',
+        category: 'MRI',
+        date: '2026-10-03T08:00:00Z',
+        closed_at: '2026-10-04T09:00:00Z',
+        is_internal: false,
+      },
+      {
+        id: 'TKT-0012',
+        ticket_ID: 12,
+        title: 'Most Recent Resolved Ticket',
+        status: 'Resolved',
+        priority: 'High',
+        category: 'CT Scan',
+        date: '2026-10-01T08:00:00Z',
+        resolved_at: '2026-10-10T15:30:00Z',
+        is_internal: false,
+      },
+    ]);
+
+    render(<CSHistory />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Most Recent Resolved Ticket')).toBeInTheDocument();
+    });
+
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('Most Recent Resolved Ticket');
+    expect(rows[1]).toHaveTextContent('Older Customer Closed Ticket');
+    expect(rows[2]).toHaveTextContent('Older Internal Closed Ticket');
+  });
+
+  it('orders Employee Ticket History with the most recent ticket on top', async () => {
+    ticketServiceModule.getInternalTickets.mockResolvedValueOnce([
+      {
+        id: 'TKT-0021',
+        ticket_ID: 21,
+        title: 'Older Internal Task',
+        status: 'Resolved',
+        priority: 'Low',
+        category: 'Internal IT',
+        resolved_at: '2026-10-05T10:00:00Z',
+        is_internal: true,
+      },
+    ]);
+    ticketServiceModule.getEmployeeAssignedTickets.mockResolvedValueOnce([
+      {
+        id: 'TKT-0022',
+        ticket_ID: 22,
+        title: 'Oldest Assigned Ticket',
+        status: 'Closed',
+        priority: 'Medium',
+        category: 'MRI',
+        closed_at: '2026-10-01T10:00:00Z',
+        is_internal: false,
+      },
+      {
+        id: 'TKT-0025',
+        ticket_ID: 25,
+        title: 'Newest Completed Ticket',
+        status: 'Resolved',
+        priority: 'High',
+        category: 'CT Scan',
+        resolved_at: '2026-10-12T18:00:00Z',
+        is_internal: false,
+      },
+    ]);
+
+    render(<EmployeeProgress />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Newest Completed Ticket')).toBeInTheDocument();
+    });
+
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('Newest Completed Ticket');
+    expect(rows[1]).toHaveTextContent('Older Internal Task');
+    expect(rows[2]).toHaveTextContent('Oldest Assigned Ticket');
+  });
 });
