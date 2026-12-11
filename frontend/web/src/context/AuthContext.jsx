@@ -14,6 +14,8 @@ const AuthContext = createContext({
   error: null,
   isFirstLogin: false,
   login: async () => ({ success: false }),
+  verifyLoginOtp: async () => ({ success: false }),
+  resendLoginOtp: async () => ({ success: false }),
   register: async () => ({ success: false }),
   logout: async () => ({ success: true }),
   updateProfile: async () => ({ success: false }),
@@ -582,6 +584,71 @@ export function AuthProvider({ children }) {
   }, []);
 
 
+  // Stores the token and user from a signed in reply (password only, or password plus code).
+  const establishSession = useCallback((data) => {
+    const { user: userData, token, is_first_login: firstLogin } = data;
+
+    try {
+      sessionStorage.removeItem('logged_out');
+      sessionStorage.removeItem('is_logged_out');
+    } catch {}
+
+    // Store auth data in memory and set user
+    const normalized = normalizeUser(userData);
+    tokenStore.setToken(token);
+    persistStoredUser(normalized);
+    setUser(normalized);
+    setIsAuthenticated(true);
+    setIsFirstLogin(Boolean(firstLogin));
+    // Persist flag so CustomerLayout's fallback modal works on page refresh / lazy-load
+    if (Boolean(firstLogin)) {
+      sessionStorage.setItem('first_login_pending', 'true');
+    } else {
+      sessionStorage.removeItem('first_login_pending');
+    }
+
+    return { success: true, user: normalized, isFirstLogin: Boolean(firstLogin) };
+  }, []);
+
+  // Second sign in step: the 6-digit code emailed after the password was accepted.
+  const verifyLoginOtp = useCallback(async (challengeId, otp) => {
+    try {
+      setError(null);
+      const response = await axiosInstance.post(AUTH_ENDPOINTS.LOGIN_VERIFY_OTP, {
+        challenge_id: challengeId,
+        otp,
+      });
+      return establishSession(response.data);
+    } catch (err) {
+      const data = err.response?.data || {};
+      return {
+        success: false,
+        error: data.message || 'Verification failed. Please try again.',
+        code: data.code || null,
+        remainingAttempts: data.remaining_attempts ?? null,
+        // Expired, used up, or unknown: the customer has to enter their password again.
+        restart: err.response?.status === 401,
+      };
+    }
+  }, [establishSession]);
+
+  const resendLoginOtp = useCallback(async (challengeId) => {
+    try {
+      const response = await axiosInstance.post(AUTH_ENDPOINTS.LOGIN_RESEND_OTP, {
+        challenge_id: challengeId,
+      });
+      return { success: true, resendIn: response.data?.resend_in, expiresIn: response.data?.expires_in };
+    } catch (err) {
+      const data = err.response?.data || {};
+      return {
+        success: false,
+        error: data.message || 'Could not send a new code. Please try again.',
+        retryAfter: data.retry_after ?? null,
+        restart: err.response?.status === 401 || data.code === 'otp_send_limit',
+      };
+    }
+  }, []);
+
   // Login with email and password
   const login = useCallback(async (email, password, mode = 'customer') => {
     const effectiveMode = IS_CUSTOMER_SITE ? 'customer' : mode;
@@ -627,28 +694,19 @@ export function AuthProvider({ children }) {
         }
       });
 
-      const { user: userData, token, is_first_login: firstLogin } = response.data;
-
-      try {
-        sessionStorage.removeItem('logged_out');
-        sessionStorage.removeItem('is_logged_out');
-      } catch {}
-
-      // Store auth data in memory and set user
-      const normalized = normalizeUser(userData);
-      tokenStore.setToken(token);
-      persistStoredUser(normalized);
-      setUser(normalized);
-      setIsAuthenticated(true);
-      setIsFirstLogin(Boolean(firstLogin));
-      // Persist flag so CustomerLayout's fallback modal works on page refresh / lazy-load
-      if (Boolean(firstLogin)) {
-        sessionStorage.setItem('first_login_pending', 'true');
-      } else {
-        sessionStorage.removeItem('first_login_pending');
+      // Password accepted, but a code was emailed and must be entered before a session exists.
+      if (response.data?.otp_required) {
+        return {
+          success: true,
+          otpRequired: true,
+          challengeId: response.data.challenge_id,
+          emailHint: response.data.email_hint,
+          expiresIn: response.data.expires_in,
+          resendIn: response.data.resend_in,
+        };
       }
 
-      return { success: true, user: normalized, isFirstLogin: Boolean(firstLogin) };
+      return establishSession(response.data);
     } catch (err) {
       // IP LIMITER
       if (err.response?.status === 429) {
@@ -669,7 +727,7 @@ export function AuthProvider({ children }) {
     } finally {
       // leave app-level isLoading for global session bootstrap only
     }
-  }, []);
+  }, [establishSession]);
 
   /**
    * Register new user
@@ -924,6 +982,8 @@ export function AuthProvider({ children }) {
     error,
     isFirstLogin,
     login,
+    verifyLoginOtp,
+    resendLoginOtp,
     register,
     logout,
     updateProfile,

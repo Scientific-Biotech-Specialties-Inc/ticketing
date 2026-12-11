@@ -36,6 +36,8 @@ Route::middleware('internal.secret')->prefix('/internal')->group(function () {
 
 Route::get('/encryption-key', [AuthController::class, 'getEncryptionKey']);
 Route::post('/login', [AuthController::class, 'login'])->middleware(['throttle:ip_auth', 'decrypt.rsa:password']);
+Route::post('/login/verify-otp', [AuthController::class, 'verifyLoginOtp'])->middleware('throttle:ip_auth');
+Route::post('/login/resend-otp', [AuthController::class, 'resendLoginOtp'])->middleware(['throttle:ip_auth', 'throttle:otp_request']);
 Route::post('/auth/refresh', [AuthController::class, 'refresh'])->middleware('throttle:ip_auth');
 Route::post('/logout', [AuthController::class, 'logout']);
 Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware(['throttle:ip_auth', 'throttle:otp_request']);

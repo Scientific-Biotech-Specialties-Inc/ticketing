@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\Request;
 use App\Services\AuthService;
+use App\Services\LoginOtpService;
 use Illuminate\Support\Str;
 use App\Models\RefreshToken;
 use Illuminate\Support\Facades\Log;
@@ -19,9 +20,12 @@ class AuthController extends Controller
 {
     protected $authService;
 
-    public function __construct(AuthService $authService)
+    protected $loginOtpService;
+
+    public function __construct(AuthService $authService, LoginOtpService $loginOtpService)
     {
         $this->authService = $authService;
+        $this->loginOtpService = $loginOtpService;
     }
 
     public function getEncryptionKey()
@@ -125,6 +129,108 @@ class AuthController extends Controller
             Log::warning('System status maintenance check failed: ' . $e->getMessage());
         }
 
+        // Correct password, but no token yet: email a code and hand back a challenge id.
+        if (!empty($result['otp_required'])) {
+            $challenge = $this->loginOtpService->start($result['user']);
+
+            if ($challenge['status'] !== LoginOtpService::RESULT_OK) {
+                return response()->json([
+                    'message' => 'We could not send your verification code. Please try again in a moment.',
+                    'code' => 'otp_send_failed',
+                ], 503);
+            }
+
+            return response()->json([
+                'message' => $result['message'],
+                'otp_required' => true,
+                'challenge_id' => $challenge['challenge_id'],
+                'email_hint' => $challenge['email_hint'],
+                'expires_in' => $challenge['expires_in'],
+                'resend_in' => $challenge['resend_in'],
+                'user' => null,
+                'token' => null,
+                'is_first_login' => false,
+            ], 200);
+        }
+
+        return $this->customerSessionResponse($result);
+    }
+
+    /**
+     * Second step of a customer sign in: checks the emailed code and, when it matches, issues
+     * the same tokens and refresh cookie a password only login used to.
+     */
+    public function verifyLoginOtp(Request $request)
+    {
+        $request->validate([
+            'challenge_id' => 'required|string|max:128',
+            'otp' => 'required|digits:6',
+        ]);
+
+        $check = $this->loginOtpService->verify($request->challenge_id, $request->otp);
+
+        if ($check['status'] !== LoginOtpService::RESULT_OK) {
+            $messages = [
+                LoginOtpService::RESULT_INVALID => 'Incorrect verification code.',
+                LoginOtpService::RESULT_TOO_MANY_ATTEMPTS => 'Too many incorrect codes. Please sign in again.',
+                LoginOtpService::RESULT_EXPIRED => 'Your verification code has expired. Please sign in again.',
+            ];
+
+            return response()->json([
+                'message' => $messages[$check['status']] ?? 'Verification failed.',
+                'code' => 'otp_' . $check['status'],
+                'remaining_attempts' => $check['remaining_attempts'] ?? null,
+            ], $check['status'] === LoginOtpService::RESULT_INVALID ? 422 : 401);
+        }
+
+        $result = $this->authService->completeCustomerLogin($check['client']);
+
+        return $this->customerSessionResponse($result);
+    }
+
+    /**
+     * Emails a new sign in code for an open challenge.
+     */
+    public function resendLoginOtp(Request $request)
+    {
+        $request->validate([
+            'challenge_id' => 'required|string|max:128',
+        ]);
+
+        $result = $this->loginOtpService->resend($request->challenge_id);
+
+        return match ($result['status']) {
+            LoginOtpService::RESULT_OK => response()->json([
+                'message' => 'A new verification code has been sent.',
+                'expires_in' => $result['expires_in'],
+                'resend_in' => $result['resend_in'],
+            ]),
+            LoginOtpService::RESULT_COOLDOWN => response()->json([
+                'message' => 'Please wait before requesting another code.',
+                'code' => 'otp_cooldown',
+                'retry_after' => $result['retry_after'],
+            ], 429)->header('Retry-After', (string) $result['retry_after']),
+            LoginOtpService::RESULT_SEND_LIMIT => response()->json([
+                'message' => 'Too many codes requested. Please sign in again.',
+                'code' => 'otp_send_limit',
+            ], 429),
+            LoginOtpService::RESULT_SEND_FAILED => response()->json([
+                'message' => 'We could not send your verification code. Please try again in a moment.',
+                'code' => 'otp_send_failed',
+            ], 503),
+            default => response()->json([
+                'message' => 'Your verification code has expired. Please sign in again.',
+                'code' => 'otp_expired',
+            ], 401),
+        };
+    }
+
+    /**
+     * Builds the signed in reply: the user, the access token, the first login flag, and the
+     * httpOnly refresh cookie scoped to the customer API namespace.
+     */
+    private function customerSessionResponse(array $result)
+    {
         $isFirstLogin = false;
         if ($result['user']) {
             if ($result['user'] instanceof Employee) {

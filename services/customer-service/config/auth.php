@@ -118,4 +118,25 @@ return [
 
     'password_timeout' => 10800,
 
+    /*
+    |--------------------------------------------------------------------------
+    | Customer Login Email OTP (second factor)
+    |--------------------------------------------------------------------------
+    |
+    | After a correct password, customers must enter a 6-digit code emailed to
+    | them (through configuration-service, which sends with Brevo) before any
+    | access or refresh token is issued. First logins are not challenged here
+    | because that flow already verifies an emailed code before the password
+    | change.
+    |
+    */
+
+    'customer_login_otp' => [
+        'enabled' => (bool) env('CUSTOMER_LOGIN_OTP_ENABLED', true),
+        'ttl_minutes' => (int) env('CUSTOMER_LOGIN_OTP_TTL_MINUTES', 5),
+        'max_attempts' => (int) env('CUSTOMER_LOGIN_OTP_MAX_ATTEMPTS', 5),
+        'max_sends' => (int) env('CUSTOMER_LOGIN_OTP_MAX_SENDS', 5),
+        'resend_cooldown_seconds' => (int) env('CUSTOMER_LOGIN_OTP_RESEND_COOLDOWN', 60),
+    ],
+
 ];

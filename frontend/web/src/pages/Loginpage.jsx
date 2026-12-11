@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth, resolveUserRole, resolveUserDepartment } from '@/context/AuthContext';
 import loginImage from '@/assets/login.png';
-import { Mail, Lock, Eye, EyeOff, AlertCircle, AlertTriangle, ArrowLeft, ShieldCheck, Loader2 } from 'lucide-react';
+import { Mail, MailCheck, KeyRound, Lock, Eye, EyeOff, AlertCircle, AlertTriangle, ArrowLeft, ShieldCheck, Loader2 } from 'lucide-react';
 import { getSystemStatus } from '@/services/configurationService';
 import ForgotPasswordModal from '@/components/ForgotPasswordModal';
 import ForceChangePasswordModal from '@/components/ForceChangePasswordModal';
@@ -10,6 +10,7 @@ import ForceChangePasswordModal from '@/components/ForceChangePasswordModal';
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_SECONDS = 60;
 const LOCKOUT_STORAGE_KEY_PREFIX = 'login_lockout_until_';
+const RESEND_SECONDS = 60;
 
 const lockKeyFor = (email) => `${LOCKOUT_STORAGE_KEY_PREFIX}${email}`;
 
@@ -272,6 +273,39 @@ const loginStyles = `
   font-family: inherit;
 }
 .forgot-link:hover { color: #252578; text-decoration: underline; }
+.forgot-link:disabled {
+  color: #94a3b8;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+/* Emailed code step */
+.input-field--otp {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.5em;
+}
+.input-field--otp::placeholder { letter-spacing: 0.5em; }
+.otp-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-top: 24px;
+}
+.login-alert-info {
+  background-color: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .input-wrapper {
   position: relative;
   display: flex;
@@ -488,7 +522,7 @@ const loginStyles = `
 
 export function Loginpage({ mode = 'customer' }) {
   const navigate = useNavigate();
-  const { login, clearError, isAuthenticated, user, isFirstLogin } = useAuth();
+  const { login, verifyLoginOtp, resendLoginOtp, clearError, isAuthenticated, user, isFirstLogin } = useAuth();
   const isEmployeeLogin = mode === 'employee';
 
   const [showPassword, setShowPassword] = useState(false);
@@ -502,6 +536,15 @@ export function Loginpage({ mode = 'customer' }) {
   const [lockTimer, setLockTimer] = useState(LOCKOUT_SECONDS);
   const [loginError, setLoginError] = useState('');
   const [lockedEmail, setLockedEmail] = useState('');
+
+  // Emailed sign in code step (shown after the password is accepted)
+  const [otpChallenge, setOtpChallenge] = useState(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [otpInfo, setOtpInfo] = useState('');
+  const [resendTimer, setResendTimer] = useState(0);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [isResending, setIsResending] = useState(false);
 
   // Forgot password modal
   const [showForgot, setShowForgot] = useState(false);
@@ -612,10 +655,114 @@ export function Loginpage({ mode = 'customer' }) {
     return () => clearTimeout(t);
   }, [email, lockedOut, lockTimer, lockedEmail]);
 
+  // Resend countdown for the emailed code
+  useEffect(() => {
+    if (!otpChallenge || resendTimer <= 0) return undefined;
+    const t = setTimeout(() => setResendTimer((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [otpChallenge, resendTimer]);
+
   const formatLock = (s) => {
     const m = Math.floor(s / 60).toString().padStart(2, '0');
     const sec = (s % 60).toString().padStart(2, '0');
     return `${m}:${sec}`;
+  };
+
+  const redirectAfterLogin = (signedInUser) => {
+    const isCS = checkIsCS(signedInUser);
+    const isEmployee = checkIsEmployee(signedInUser);
+    const isSuperAdmin = checkIsSuperAdmin(signedInUser);
+    const isAdmin = checkIsAdmin(signedInUser);
+    const isCustomerSite = import.meta.env.VITE_APP_MODE === 'customer';
+
+    if (isSuperAdmin) {
+      navigate('/superadmin/config', { replace: true });
+    } else if (isAdmin) {
+      navigate('/admin/dashboard', { replace: true });
+    } else if (isCustomerSite) {
+      if (isCS) {
+        window.location.replace('/ticketing/cs/dashboard');
+      } else if (isEmployee) {
+        window.location.replace('/ticketing/employee/dashboard');
+      } else {
+        navigate('/customer-dashboard', { replace: true });
+      }
+    } else {
+      if (isCS) {
+        navigate('/cs/dashboard', { replace: true });
+      } else if (isEmployee) {
+        navigate('/employee/dashboard', { replace: true });
+      } else {
+        navigate('/customer-dashboard', { replace: true });
+      }
+    }
+  };
+
+  // Back to the password step, e.g. after the code expired or ran out of attempts.
+  const restartLogin = (message = '') => {
+    setOtpChallenge(null);
+    setOtpCode('');
+    setOtpError('');
+    setOtpInfo('');
+    setLoginError(message);
+  };
+
+  const handleVerifyOtp = async (e) => {
+    e.preventDefault();
+    if (!otpChallenge || isVerifying || otpCode.length !== 6) return;
+
+    setOtpError('');
+    setOtpInfo('');
+    setIsVerifying(true);
+    try {
+      const result = await verifyLoginOtp(otpChallenge.id, otpCode);
+      if (result.success) {
+        setOtpChallenge(null);
+        if (!result.isFirstLogin) {
+          redirectAfterLogin(result.user);
+        }
+        return;
+      }
+      if (result.restart) {
+        restartLogin(result.error);
+        return;
+      }
+      setOtpCode('');
+      setOtpError(
+        result.remainingAttempts != null
+          ? `${result.error} ${result.remainingAttempts} attempt(s) remaining.`
+          : result.error
+      );
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (!otpChallenge || isResending || resendTimer > 0) return;
+
+    setOtpError('');
+    setOtpInfo('');
+    setIsResending(true);
+    try {
+      const result = await resendLoginOtp(otpChallenge.id);
+      if (result.success) {
+        setOtpCode('');
+        setOtpInfo(`A new code has been sent to ${otpChallenge.emailHint}.`);
+        setResendTimer(Number(result.resendIn ?? RESEND_SECONDS));
+        return;
+      }
+      if (result.restart) {
+        restartLogin(result.error);
+        return;
+      }
+      if (result.retryAfter) {
+        setResendTimer(Number(result.retryAfter));
+      }
+      setOtpError(result.error);
+    } finally {
+      setIsResending(false);
+    }
   };
 
   const handleLogin = async (e) => {
@@ -634,38 +781,23 @@ export function Loginpage({ mode = 'customer' }) {
         setLoginError('');
         setAttempts(0);
 
+        // Password accepted; switch to the emailed code step.
+        if (result.otpRequired) {
+          setOtpChallenge({ id: result.challengeId, emailHint: result.emailHint });
+          setOtpCode('');
+          setOtpError('');
+          setOtpInfo('');
+          setResendTimer(Number(result.resendIn ?? RESEND_SECONDS));
+          setPassword('');
+          return;
+        }
+
         // If first login, remain on login page so ForceChangePasswordModal renders immediately
         if (result.isFirstLogin) {
           return;
         }
 
-        const isCS = checkIsCS(result.user);
-        const isEmployee = checkIsEmployee(result.user);
-        const isSuperAdmin = checkIsSuperAdmin(result.user);
-        const isAdmin = checkIsAdmin(result.user);
-        const isCustomerSite = import.meta.env.VITE_APP_MODE === 'customer';
-
-        if (isSuperAdmin) {
-          navigate('/superadmin/config', { replace: true });
-        } else if (isAdmin) {
-          navigate('/admin/dashboard', { replace: true });
-        } else if (isCustomerSite) {
-          if (isCS) {
-            window.location.replace('/ticketing/cs/dashboard');
-          } else if (isEmployee) {
-            window.location.replace('/ticketing/employee/dashboard');
-          } else {
-            navigate('/customer-dashboard', { replace: true });
-          }
-        } else {
-          if (isCS) {
-            navigate('/cs/dashboard', { replace: true });
-          } else if (isEmployee) {
-            navigate('/employee/dashboard', { replace: true });
-          } else {
-            navigate('/customer-dashboard', { replace: true });
-          }
-        }
+        redirectAfterLogin(result.user);
       } else {
         if (result.retryAfter) {
           const seconds = Number(result.retryAfter);
@@ -741,6 +873,87 @@ export function Loginpage({ mode = 'customer' }) {
       {/* ── RIGHT PANEL (ONE UI Compliant Form Surface) ── */}
       <div className="right-panel">
         <div className="login-card">
+          {otpChallenge ? (
+            <>
+              {/* Header */}
+              <div className="card-head">
+                <h2 className="card-title">Check Your Email</h2>
+                <p className="card-subtitle">
+                  We sent a 6-digit verification code to <strong>{otpChallenge.emailHint}</strong>. Enter it below to finish signing in.
+                </p>
+              </div>
+
+              {otpError && (
+                <div className="login-alert-error" role="alert">
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                  <span>{otpError}</span>
+                </div>
+              )}
+
+              {otpInfo && !otpError && (
+                <div className="login-alert-info" role="status">
+                  <MailCheck size={16} style={{ flexShrink: 0 }} />
+                  <span>{otpInfo}</span>
+                </div>
+              )}
+
+              <form className="form-body" onSubmit={handleVerifyOtp}>
+                <div className="form-group">
+                  <label htmlFor="login-otp" className="field-label">Verification Code</label>
+                  <div className="input-wrapper">
+                    <KeyRound size={18} className="input-icon" />
+                    <input
+                      id="login-otp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      placeholder="000000"
+                      className="input-field input-field--otp"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      maxLength={6}
+                      required
+                      autoFocus
+                    />
+                  </div>
+                </div>
+
+                <button
+                  id="login-otp-submit"
+                  type="submit"
+                  className="login-btn"
+                  disabled={otpCode.length !== 6 || isVerifying}
+                >
+                  {isVerifying && <Loader2 size={18} className="btn-spinner" />}
+                  <span>{isVerifying ? 'Verifying...' : 'Verify and Sign In'}</span>
+                </button>
+              </form>
+
+              <div className="otp-actions">
+                <button
+                  type="button"
+                  className="forgot-link"
+                  onClick={handleResendOtp}
+                  disabled={resendTimer > 0 || isResending}
+                >
+                  {isResending
+                    ? 'Sending...'
+                    : resendTimer > 0
+                      ? `Resend code in ${formatLock(resendTimer)}`
+                      : 'Resend code'}
+                </button>
+                <button type="button" className="forgot-link" onClick={() => restartLogin()}>
+                  Use a different account
+                </button>
+              </div>
+
+              <div className="security-footer">
+                <ShieldCheck size={16} className="security-icon" />
+                <span>Never share this code with anyone, including SBSI staff.</span>
+              </div>
+            </>
+          ) : (
+          <>
           {/* Header */}
           <div className="card-head">
             <h2 className="card-title">
@@ -866,6 +1079,8 @@ export function Loginpage({ mode = 'customer' }) {
                 Back to Central Portal
               </button>
             </div>
+          )}
+          </>
           )}
         </div>
       </div>
