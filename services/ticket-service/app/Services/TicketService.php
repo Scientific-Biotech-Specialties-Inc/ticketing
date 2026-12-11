@@ -1436,6 +1436,8 @@ class TicketService
         }
         $department = $assignedDepartments[0] ?? null;
 
+        $feedbackPersonnel = $this->feedbackPersonnel($ticketId, $ticket->status_name ?? '', $assignedEmployees);
+
         $equipmentType = $ticket->equipment_type ?: ($ticket->category_name ? ($ticket->category_name . ' Equipment') : 'Medical Equipment');
 
         return [
@@ -1503,6 +1505,9 @@ class TicketService
             'assigned_employee' => $primaryAssignedName,
             'assigned_employee_name' => $primaryAssignedName,
             'assigned_to_name' => $primaryAssignedName,
+            // The people the customer rates on the feedback form, once the ticket is Resolved or Closed.
+            'feedback_personnel' => $feedbackPersonnel['people'],
+            'feedback_resolved_by_cs_only' => $feedbackPersonnel['cs_only'],
             // Spec 0038 security model: customers see assignee names and departments only.
             'assigned_employees' => $isCustomer
                 ? $assignedEmployees->map(fn ($e) => [
@@ -3838,6 +3843,71 @@ class TicketService
     /**
      * Collect distinct, non-empty department names in order while preserving original casing.
      */
+    /**
+     * Who the customer rates on a Resolved or Closed ticket. Only people who actually worked it:
+     * assignees who accepted (or finished their part), and anyone who logged work on it even if they
+     * were released later (a team lead taking over, a reassignment). Assignees who never accepted are
+     * left out, so a rating is never forced on someone who did not touch the ticket. When nobody
+     * worked it, Customer Service resolved it alone: the employee who moved it to Resolved or Closed
+     * is the one to rate, and cs_only tells the form to skip the category's service questions.
+     * Customers see names and departments only, so the card title is the department.
+     *
+     * @return array{people: array<int, array{id: int, name: string, department: ?string, jobTitle: string}>, cs_only: bool}
+     */
+    private function feedbackPersonnel(int $ticketId, string $statusName, $assignedEmployees): array
+    {
+        if (!in_array(strtolower(trim($statusName)), ['resolved', 'closed'], true)) {
+            return ['people' => [], 'cs_only' => false];
+        }
+
+        $card = fn ($e, ?string $title = null) => [
+            'id' => (int) $e->id,
+            'name' => trim((string) $e->name),
+            'department' => $e->department,
+            'jobTitle' => $title ?? ($e->department ?: 'Support'),
+        ];
+
+        $people = [];
+        foreach ($assignedEmployees as $e) {
+            if (($e->assignment_status ?? null) === 'accepted' || !empty($e->completed_at)) {
+                $people[(int) $e->id] = $card($e);
+            }
+        }
+
+        DB::table('work_logs as wl')
+            ->join('employees as e', 'e.emp_id', '=', 'wl.employee_id')
+            ->where('wl.ticket_id', $ticketId)
+            ->select('e.emp_id as id', DB::raw("CONCAT(e.first_name, ' ', e.last_name) as name"), 'e.department')
+            ->distinct()
+            ->get()
+            ->each(function ($e) use (&$people, $card) {
+                $people[(int) $e->id] ??= $card($e);
+            });
+
+        if (!empty($people)) {
+            return ['people' => array_values($people), 'cs_only' => false];
+        }
+
+        $closer = DB::table('ticket_audit_logs as al')
+            ->join('employees as e', 'e.emp_id', '=', 'al.action_by_ID')
+            ->where('al.ticket_ID', $ticketId)
+            ->whereNotIn('al.actor_type', ['customer', 'client', 'system'])
+            // The state machine records the new state in after_state; the plain status change
+            // action records it in details.new_status. Old rows may hold text that is not JSON.
+            ->where(function ($q) {
+                $q->whereRaw("(CASE WHEN JSON_VALID(al.after_state) THEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(al.after_state, '$.state'))) END) IN ('resolved', 'closed')")
+                    ->orWhereRaw("(CASE WHEN JSON_VALID(al.details) THEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(al.details, '$.new_status'))) END) IN ('resolved', 'closed')");
+            })
+            ->orderByDesc('al.log_ID')
+            ->select('e.emp_id as id', DB::raw("CONCAT(e.first_name, ' ', e.last_name) as name"), 'e.department')
+            ->first();
+
+        return [
+            'people' => $closer ? [$card($closer, 'Customer Service')] : [],
+            'cs_only' => true,
+        ];
+    }
+
     private function uniqueDepartmentsFrom(array $assigneeDepartments, ?string $fallbackDepartment = null): array
     {
         $seen = [];

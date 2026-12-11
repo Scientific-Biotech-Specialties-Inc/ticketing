@@ -101,7 +101,7 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
           overallComment,
           ticket.customer_id || ticket.customer,
           questionAnswers,
-          questionsSnapshot
+          ticket.feedback_resolved_by_cs_only ? [] : questionsSnapshot
         );
       } else {
         await saveFeedback(
@@ -111,7 +111,7 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
           overallComment,
           ticket.customer_id || ticket.customer,
           questionAnswers,
-          questionsSnapshot
+          ticket.feedback_resolved_by_cs_only ? [] : questionsSnapshot
         );
       }
     } catch (err) {
@@ -244,7 +244,8 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
           </div>
 
           {/* TS104 Category-Scoped Questions */}
-          {questionsSnapshot && questionsSnapshot.length > 0 && (
+          {/* Customer Service resolved it alone: there was no service visit to ask about. */}
+          {!ticket.feedback_resolved_by_cs_only && questionsSnapshot && questionsSnapshot.length > 0 && (
             <div className="rounded-2xl border border-gray-150 bg-gray-50/40 p-5 sm:p-6 space-y-5">
               <div className="border-b border-gray-200/80 pb-3">
                 <h3 className="text-sm font-bold text-gray-900 tracking-tight">Service Quality Evaluation</h3>

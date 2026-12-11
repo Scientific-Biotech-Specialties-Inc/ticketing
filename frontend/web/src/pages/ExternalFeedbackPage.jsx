@@ -199,7 +199,7 @@ export default function ExternalFeedbackPage() {
         overallComment,
         ticket?.customer_id || ticket?.customer,
         questionAnswers,
-        questionsSnapshot
+        ticket?.feedback_resolved_by_cs_only ? [] : questionsSnapshot
       );
       setStep('thankyou');
     } catch (err) {
@@ -378,7 +378,8 @@ export default function ExternalFeedbackPage() {
             </div>
 
             {/* 2. TS104 Category-Scoped Questions */}
-            {questionsSnapshot && questionsSnapshot.length > 0 && (
+            {/* Customer Service resolved it alone: there was no service visit to ask about. */}
+            {!ticket?.feedback_resolved_by_cs_only && questionsSnapshot && questionsSnapshot.length > 0 && (
               <div className="rounded-2xl border border-slate-150 bg-slate-50/50 p-5 sm:p-6 space-y-5">
                 <div className="border-b border-slate-200/80 pb-3">
                   <h3 className="text-sm font-bold text-slate-900 tracking-tight">Category Evaluation ({ticketCategory})</h3>

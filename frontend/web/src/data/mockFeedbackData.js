@@ -26,7 +26,46 @@ export function getEmployeeById(id) {
   return mockEmployees.find((e) => e.id === id) || null;
 }
 
+/**
+ * The people the customer rates. ticket-service sends feedback_personnel on a Resolved or Closed
+ * ticket: only those who actually worked it (accepted, or logged work), or the Customer Service
+ * agent who resolved it alone. Older payloads without it fall back to the assignee fields.
+ */
 export function getTicketEmployees(ticket) {
+  if (!ticket) return [];
+  if (Array.isArray(ticket.feedback_personnel)
+    && (ticket.feedback_personnel.length > 0 || ticket.feedback_resolved_by_cs_only)) {
+    return ticket.feedback_personnel.map((p) => ({
+      id: p.id,
+      name: p.name,
+      jobTitle: p.jobTitle || p.department || 'Support',
+      department: p.department,
+    }));
+  }
+  return legacyTicketEmployees(ticket);
+}
+
+/**
+ * The people shown with a submitted feedback: whoever the customer actually rated, named from the
+ * ticket's personnel and assignees. Falls back to the current list when no rating matches an id
+ * (older feedback keyed differently).
+ */
+export function getRatedEmployees(ticket, feedback) {
+  const ratedIds = new Set(Object.keys(feedback?.ratings || {}).map(String));
+  const current = getTicketEmployees(ticket);
+  if (ratedIds.size === 0) return current;
+  const candidates = [...current, ...legacyTicketEmployees(ticket)];
+  const seen = new Set();
+  const rated = candidates.filter((emp) => {
+    const id = String(emp.id);
+    if (!ratedIds.has(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  return rated.length > 0 ? rated : current;
+}
+
+function legacyTicketEmployees(ticket) {
   if (!ticket) return [];
 
   const rawList = [];
