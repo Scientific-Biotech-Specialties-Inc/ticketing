@@ -646,8 +646,8 @@ export default function DepartmentManagerTickets({
           onProofSubmitted={(_id, targetStatus) => {
             setNotice({
               tone: 'success',
-              text: targetStatus === 'Resolved'
-                ? `${resolveTarget.id} is now Resolved.`
+              text: targetStatus === 'Closed'
+                ? `${resolveTarget.id} is now Closed.`
                 : `Proof sent for ${resolveTarget.id}. Customer Service will evaluate it and mark it Resolved.`,
             });
             loadTickets({ silent: true });

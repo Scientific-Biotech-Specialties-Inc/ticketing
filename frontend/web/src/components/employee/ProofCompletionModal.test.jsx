@@ -116,7 +116,7 @@ describe('ProofCompletionModal internal ticket confirmation and auto-close', () 
   });
 
   it('asks for confirmation before uploading and closes the modal after an internal proof upload succeeds', async () => {
-    const spy = vi.spyOn(ticketService, 'updateEmployeeTicket').mockResolvedValue({ data: { status: 'Resolved' } });
+    const spy = vi.spyOn(ticketService, 'updateEmployeeTicket').mockResolvedValue({ data: { status: 'Closed' } });
     const onClose = vi.fn();
     const onStatusChange = vi.fn();
 
@@ -139,7 +139,30 @@ describe('ProofCompletionModal internal ticket confirmation and auto-close', () 
     fireEvent.click(screen.getByRole('button', { name: 'Yes, Upload Proof' }));
 
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith('TKT-0099', 'Resolved'));
+    expect(spy.mock.calls[0][1].get('status')).toBe('Closed');
+    await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith('TKT-0099', 'Closed'));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('still sends customer ticket proof to Pending Evaluation for CS review', async () => {
+    const spy = vi.spyOn(ticketService, 'updateEmployeeTicket').mockResolvedValue({ data: {} });
+    const onStatusChange = vi.fn();
+    const customerTicket = { id: 'TKT-0100', ticket_ID: 100, title: 'Analyzer error', status: 'In Progress', is_internal: false };
+
+    const { container } = render(
+      <MemoryRouter>
+        <ProofCompletionModal ticket={customerTicket} onClose={vi.fn()} onStatusChange={onStatusChange} />
+      </MemoryRouter>
+    );
+
+    const file = new File(['proof'], 'report.pdf', { type: 'application/pdf' });
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
+    fireEvent.change(container.querySelector('textarea'), { target: { value: 'Replaced the probe.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, Upload Proof' }));
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(spy.mock.calls[0][1].get('status')).toBe('Pending Evaluation');
+    await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith('TKT-0100', 'Pending Evaluation'));
   });
 });

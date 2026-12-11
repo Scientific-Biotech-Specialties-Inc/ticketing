@@ -256,6 +256,9 @@ export default function EmployeeTicketUpdate() {
     ticket?.is_internal ||
     ticket?.ticket_type === 'Internal' ||
     ticket?.type === 'Internal';
+  // "Resolved" in the status picker means the work is done. Internal tickets skip CS evaluation,
+  // so finishing one closes it; customer tickets still go through proof upload and CS review.
+  const statusToSend = statusDraft === 'Resolved' && isInternal ? 'Closed' : statusDraft;
   const isProofRejected =
     ticket?.proofRejected === true && ticket?.status === 'In Progress';
 
@@ -428,7 +431,7 @@ export default function EmployeeTicketUpdate() {
     setIsSaving(true);
 
     const formData = new FormData();
-    formData.append('status', statusDraft);
+    formData.append('status', statusToSend);
     formData.append('remarks', remarks.trim());
     attachedFiles.forEach((file) => {
       formData.append('attachments[]', file);
@@ -1179,7 +1182,7 @@ export default function EmployeeTicketUpdate() {
                                 Saving...
                               </>
                             ) : statusDraft === 'Resolved' ? (
-                              'Resolve Internal Ticket'
+                              'Close Internal Ticket'
                             ) : (
                               'Save Status Change'
                             )}
@@ -1574,7 +1577,7 @@ export default function EmployeeTicketUpdate() {
         variant="primary"
         icon={<RefreshCw className="h-6 w-6" />}
         title="Confirm Status Change"
-        description={`Are you sure you want to change the status from "${ticket.status}" to "${statusDraft}"?`}
+        description={`Are you sure you want to change the status from "${ticket.status}" to "${statusToSend}"?`}
         confirmLabel={isSaving ? 'Saving...' : 'Yes, Save Changes'}
         cancelLabel="Cancel"
         onConfirm={handleStatusSave}

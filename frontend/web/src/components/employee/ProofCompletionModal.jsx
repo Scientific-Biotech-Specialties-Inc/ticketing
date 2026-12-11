@@ -90,6 +90,9 @@ export default function ProofCompletionModal({
 
   const isInternal = Boolean(ticket?.title?.startsWith('[Internal]') || ticket?.is_internal || ticket?.ticket_type === 'Internal' || ticket?.type === 'Internal');
   const isProofRejected = ticket.proofRejected === true && ticket.status === 'In Progress';
+  // Internal tickets have no CS evaluation step, so the technician's submission is the final sign-off
+  // and closes the ticket, the same end state as a customer ticket whose proof CS approves.
+  const proofTargetStatus = isInternal ? 'Closed' : 'Pending Evaluation';
 
   const ALLOWED_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'docx', 'doc'];
   const MAX_FILE_SIZE_MB = 15;
@@ -106,7 +109,7 @@ export default function ProofCompletionModal({
 
   // Leave for the list that now holds the ticket. Callers (e.g. the manager queue) can choose the
   // destination with onAfterSubmit; employees always go to Assigned, Pending Evaluation tab.
-  const goToQueue = (targetStatus = isInternal ? 'Resolved' : 'Pending Evaluation') => {
+  const goToQueue = (targetStatus = proofTargetStatus) => {
     onClose();
     if (typeof onAfterSubmit === 'function') {
       onAfterSubmit(targetStatus);
@@ -144,7 +147,7 @@ export default function ProofCompletionModal({
     setSuccessMessage('');
 
     const numericId = ticket.ticket_ID || Number(String(ticket.id).replace(/\D/g, ''));
-    const targetStatus = isInternal ? 'Resolved' : 'Pending Evaluation';
+    const targetStatus = proofTargetStatus;
     const formData = new FormData();
     formData.append('is_proof', 'true');
     formData.append('status', targetStatus);
@@ -243,7 +246,7 @@ export default function ProofCompletionModal({
                 <h3 className="text-lg font-bold text-gray-900">Proof Submitted Successfully!</h3>
                 <p className="text-xs text-gray-500 mt-1">
                   Ticket status is now{' '}
-                  <span className="font-semibold text-emerald-700">{isInternal ? 'Resolved' : 'Pending Evaluation'}</span>.
+                  <span className="font-semibold text-emerald-700">{proofTargetStatus}</span>.
                 </p>
               </div>
 
@@ -446,7 +449,7 @@ export default function ProofCompletionModal({
       loading={isSubmitting}
       contentClassName="z-[120]"
       title="Confirm Proof Upload"
-      description={`Are you sure you want to upload ${proofFiles.length} proof of completion ${proofFiles.length === 1 ? 'file' : 'files'} and update this ticket's status to "${isInternal ? 'Resolved' : 'Pending Evaluation'}"?`}
+      description={`Are you sure you want to upload ${proofFiles.length} proof of completion ${proofFiles.length === 1 ? 'file' : 'files'} and update this ticket's status to "${proofTargetStatus}"?`}
       confirmLabel={isSubmitting ? 'Uploading...' : 'Yes, Upload Proof'}
       cancelLabel="Cancel"
     />
