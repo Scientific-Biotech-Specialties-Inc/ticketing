@@ -675,6 +675,9 @@ class EscalationChain
             }
         }
 
+        // Clear before broadcasting: clients refetch as soon as the event arrives.
+        $this->cache->clearTicketCaches();
+
         try {
             $this->notifications->broadcastTicketChange('escalated', $ticketId, [
                 'ticket_id' => $ticketId,
@@ -687,8 +690,6 @@ class EscalationChain
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast branch admin escalation for ticket #{$ticketId}: " . $e->getMessage());
         }
-
-        $this->cache->clearTicketCaches();
 
         return ['status' => 200, 'data' => [
             'message' => 'Ticket escalated to the branch admin.',

@@ -171,6 +171,9 @@ class TeamLeadTakeoverService
             }
         }
 
+        // Clear before broadcasting: clients refetch as soon as the event arrives.
+        $this->cache->clearTicketCaches();
+
         try {
             $this->notifications->broadcastTicketChange('assigned', $ticketId, [
                 'ticket_id' => $ticketId,
@@ -181,7 +184,6 @@ class TeamLeadTakeoverService
         } catch (\Throwable $e) {
             Log::warning("Failed to broadcast the take over of ticket #{$ticketId}: " . $e->getMessage());
         }
-        $this->cache->clearTicketCaches();
 
         return ['status' => 200, 'data' => [
             'message' => 'You took over this ticket. It is now In Progress under your name.',

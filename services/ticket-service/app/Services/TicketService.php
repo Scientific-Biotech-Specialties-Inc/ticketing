@@ -152,10 +152,12 @@ class TicketService
             return null;
         }
 
+        // Rows a reopen ended ('reopened_unassigned') are history: the reopened ticket has no
+        // assignee until CS assigns it again.
         $assignments = DB::table('ticket_assignments as ta')
             ->leftJoin('employees as ae', 'ae.emp_id', '=', 'ta.employee_ID')
             ->where('ta.ticket_ID', $ticketId)
-            ->where('ta.assignment_status', '!=', 'department_closed')
+            ->whereNotIn('ta.assignment_status', ['department_closed', 'reopened_unassigned'])
             ->orderBy('ta.assigned_at')
             ->orderBy('ta.assignment_ID')
             ->get(['ta.*', 'ae.department as employee_department']);
@@ -2214,6 +2216,10 @@ class TicketService
                 }
             }
 
+            // The broadcast is delivered synchronously and clients refetch on it, so the cached
+            // ticket lists must be gone first or they would read the pre-escalation state.
+            $this->cacheService->clearTicketCaches((int) $ticketId);
+
             try {
                 $this->notificationService->broadcastTicketChange('escalated', $ticketId, [
                     'ticket_id' => $ticketId,
@@ -2423,12 +2429,13 @@ class TicketService
             );
         }
 
+        // Clear before broadcasting: clients refetch as soon as the event arrives.
+        $this->cacheService->clearTicketCaches((int) $ticketId);
+
         $this->notificationService->broadcastTicketChange('updated', $ticketId, [
             'ticket_status_ID' => $validated['ticket_status_ID'] ?? $ticket->ticket_status_ID,
             'priority_ID' => $validated['priority_ID'] ?? $ticket->priority_ID,
         ]);
-
-        $this->cacheService->clearTicketCaches((int) $ticketId);
 
         // Spec 0043 (AC-16): return the saved row so the edit dialog refreshes from the server.
         $saved = DB::table('tickets as t')

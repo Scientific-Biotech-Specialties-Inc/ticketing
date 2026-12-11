@@ -47,6 +47,8 @@ export default function EmployeeHistoryDetail() {
   const { state, pathname, search } = useLocation();
   // Opened from a "submit your feedback" notification or banner.
   const focusFeedback = new URLSearchParams(search || '').get('feedback') === '1';
+  // Opened from the "Reopen" row action: show the reopen remarks dialog right away.
+  const autoOpenReopen = new URLSearchParams(search || '').get('reopen') === '1';
   const { ticketId } = useParams();
   const { user } = useAuth();
 
@@ -218,6 +220,17 @@ export default function EmployeeHistoryDetail() {
     const windowMs = (windowConfig.reopenWindowDays || 2) * 24 * 60 * 60 * 1000;
     return (Date.now() - closedMs) <= windowMs;
   }, [isCustomer, ticket, windowConfig]);
+
+  // canReopen turns true only after the ticket and the reopen window settings load, so wait for
+  // it, open the dialog once, then drop the query flag so a refresh or Back does not reopen it.
+  useEffect(() => {
+    if (!autoOpenReopen || !canReopen) return;
+    setShowReopenModal(true);
+    const params = new URLSearchParams(search || '');
+    params.delete('reopen');
+    const nextSearch = params.toString();
+    navigate(`${pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true, state });
+  }, [autoOpenReopen, canReopen, navigate, pathname, search, state]);
 
   const handleExecuteReopen = async () => {
     const trimmed = reopenReason.trim();
@@ -1080,6 +1093,7 @@ export default function EmployeeHistoryDetail() {
                 <textarea
                   id="reopen-reason-input"
                   rows={4}
+                  autoFocus
                   value={reopenReason}
                   onChange={(e) => {
                     setReopenReason(e.target.value);

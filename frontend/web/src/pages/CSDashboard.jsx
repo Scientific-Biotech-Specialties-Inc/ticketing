@@ -109,10 +109,14 @@ export default function CSDashboard() {
   // ─── Load the signed in agent's own summary ─────────────────────────────────
   // One call returns queue, monitored tickets, workload and attention items for this agent only.
   // Sections the server could not compute come back in partial_errors and show their own error state.
-  const loadDashboardData = useCallback(async () => {
-    setLoadingWorkload(true);
-    setLoadingQueued(true);
-    setLoadingAttention(true);
+  // `silent` keeps the current cards on screen during background refreshes instead of
+  // flashing the skeletons on every real-time event or poll.
+  const loadDashboardData = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoadingWorkload(true);
+      setLoadingQueued(true);
+      setLoadingAttention(true);
+    }
     setWorkloadError(null);
     setQueuedError(null);
     setAttentionError(null);
@@ -180,38 +184,26 @@ export default function CSDashboard() {
     loadDashboardData();
   }, [loadDashboardData, refreshKey]);
 
-  // Real-time listener for near-real-time updates
+  // Real-time listener: any ticket change (status, assignment, escalation, SLA) can move the
+  // queue, workload counts and attention list, so refetch the summary silently. Polls do the same
+  // so the page still catches up when real-time is unavailable.
   const handleRealtimeUpdate = useCallback((context) => {
-    if (context && context.source === 'websocket') {
+    if (context?.source === 'websocket') {
       const payload = context.payload;
-      if (!payload) return;
-      const { action, ticket } = payload;
-      if (!ticket) return;
+      // Config events carry no ticket id and do not affect this agent's summary.
+      const ticketId = payload?.ticket_ID ?? payload?.ticketId ?? payload?.ticket_id;
+      if (!ticketId) return;
 
-      if (action === 'created') {
-        setQueuedTickets((prev) => {
-          const exists = prev.some((t) => t.id === ticket.id || t.ticket_ID === ticket.ticket_ID);
-          if (exists) return prev;
-          const formatted = {
-            ...ticket,
-            id: ticket.id || `TKT-${ticket.ticket_ID}`,
-            updated: 'Just now',
-          };
-          return [formatted, ...prev].slice(0, 6);
-        });
-
-        const tid = ticket.id || ticket.ticket_ID;
+      if (payload.action === 'created') {
+        const tid = payload.ticket?.id || `TKT-${ticketId}`;
         setNewTicketId(tid);
         if (newTicketTimerRef.current) clearTimeout(newTicketTimerRef.current);
         newTicketTimerRef.current = setTimeout(() => setNewTicketId(null), 15000);
-
-        setWorkloadMetrics((prev) => ({
-          ...prev,
-          queuedCount: prev.queuedCount + 1,
-        }));
       }
     }
-  }, []);
+
+    loadDashboardData({ silent: true });
+  }, [loadDashboardData]);
 
   useRealtimeRefresh({
     refresh: handleRealtimeUpdate,

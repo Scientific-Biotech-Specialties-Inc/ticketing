@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Search, RotateCcw, Loader2, AlertTriangle, Clock, CheckCircle2, PauseCircle, ArrowUpDown, Lock } from 'lucide-react';
+import { Search, RotateCcw, Loader2, AlertTriangle, Clock, CheckCircle2, PauseCircle, ArrowUpDown, Lock, ChevronDown, ChevronRight } from 'lucide-react';
 import Pagination from '@/components/Pagination';
 import { TicketSummary, AssignModal } from '@/components/CSModals';
 import SlaStatusBadge, { getTicketSlaStatus, getTicketSlaDueDate } from '@/components/sla/SlaStatusBadge';
@@ -18,6 +18,7 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@
 import { DataTableSkeleton, DataTableEmptyState } from '@/components/ui/data-table';
 import { ticketBroadcast } from '@/services/ticketBroadcast';
 import { ExpiredAtOpenBadge } from '@/components/ticket-modal/ContractInfoCard';
+import TicketActivityTimeline from '@/components/TicketActivityTimeline';
 import {
   getCSQueuePage,
   getAssignableEmployees,
@@ -448,14 +449,9 @@ export default function CSIncoming() {
           newTicketTimerRef.current = setTimeout(() => {
             setNewTicketId(null);
           }, 5000);
-        } else if (
-          action === 'assigned' ||
-          action === 'accepted' ||
-          action === 'updated' ||
-          action === 'reassign_requested' ||
-          action === 'reassigned_response'
-        ) {
-          // Refetch so the ticket moves between tabs, counts, and SLA cards correctly.
+        } else {
+          // Any other ticket change (status, assignment, escalation, hold, SLA) can move the
+          // ticket between tabs, counts and SLA cards, so refetch instead of whitelisting actions.
           loadLiveData({ forceRefresh: true, source: 'websocket' });
         }
       }
@@ -688,10 +684,25 @@ export default function CSIncoming() {
     []
   );
 
-  // Filter out in progress, resolved, closed, and discarded tickets from the Incoming triage queue
+  // Filter out in progress, resolved, closed, and discarded tickets from the Incoming triage queue.
+  // A reopened ticket nobody has been assigned to yet is In Progress (CS-owned) but still needs
+  // triage, so the server sends it here and it must stay visible.
   const filtered = useMemo(() => {
-    return (tickets || []).filter((t) => !EXCLUDED_STATUSES.includes(String(t.status || '').trim().toLowerCase()));
+    return (tickets || []).filter(
+      (t) => t.reopened_awaiting_cs || !EXCLUDED_STATUSES.includes(String(t.status || '').trim().toLowerCase())
+    );
   }, [tickets, EXCLUDED_STATUSES]);
+
+  // Rows whose activity timeline is expanded (chevron in the first column).
+  const [expandedTicketIds, setExpandedTicketIds] = useState(() => new Set());
+  const toggleTimeline = useCallback((rowId) => {
+    setExpandedTicketIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowId)) next.delete(rowId);
+      else next.add(rowId);
+      return next;
+    });
+  }, []);
 
   const totalPages = lastPage;
 
@@ -1072,6 +1083,9 @@ export default function CSIncoming() {
         <Table className="min-w-[960px] w-full">
           <TableHeader>
             <TableRow>
+              <TableHead className="w-[48px]">
+                <span className="sr-only">Timeline</span>
+              </TableHead>
               <TableHead className="w-[140px]">Ticket ID</TableHead>
               <TableHead className="min-w-[200px]">Title</TableHead>
               <TableHead className="w-[100px]">Priority</TableHead>
@@ -1096,10 +1110,10 @@ export default function CSIncoming() {
           </TableHeader>
           <TableBody>
             {loading ? (
-              <DataTableSkeleton columns={7} rows={6} />
+              <DataTableSkeleton columns={8} rows={6} />
             ) : filtered.length === 0 ? (
               <DataTableEmptyState
-                colSpan={7}
+                colSpan={8}
                 message="No tickets match your search or filter criteria. Try adjusting your filters or resetting them to view the full queue."
               />
             ) : (
@@ -1107,10 +1121,12 @@ export default function CSIncoming() {
                 const isNew = t.id === newTicketId || t.ticket_ID === newTicketId;
                 const rowNumericId = Number(t.ticket_ID || String(t.id || '').replace(/\D/g, ''));
                 const isHighlighted = highlightTicketId != null && rowNumericId === highlightTicketId;
+                const isExpanded = expandedTicketIds.has(rowNumericId);
+                const timelinePanelId = `incoming-timeline-${rowNumericId}`;
 
                 return (
+                  <React.Fragment key={t.id}>
                   <TableRow
-                    key={t.id}
                     data-ticket-row={rowNumericId || undefined}
                     aria-current={isHighlighted ? 'true' : undefined}
                     onClick={() => handleRowAction(t)}
@@ -1120,6 +1136,22 @@ export default function CSIncoming() {
                         : isNew ? 'bg-primary/5' : idx === 0 && page === 1 ? 'bg-muted/20' : ''
                     }`}
                   >
+                    <TableCell className="w-[48px]">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleTimeline(rowNumericId);
+                        }}
+                        aria-expanded={isExpanded}
+                        aria-controls={timelinePanelId}
+                        aria-label={`${isExpanded ? 'Hide' : 'Show'} timeline for ${t.id}`}
+                        title={isExpanded ? 'Hide timeline' : 'Show timeline'}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                      >
+                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                      </button>
+                    </TableCell>
                     <TableCell className="font-semibold text-primary whitespace-nowrap">
                       <div className="flex flex-col gap-1">
                         <div className="flex items-center gap-1.5">
@@ -1130,6 +1162,16 @@ export default function CSIncoming() {
                             </span>
                           )}
                         </div>
+                        {t.is_reopened && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded border border-accent/30 bg-accent/10 text-accent w-fit"
+                            data-testid="reopened-badge"
+                            title={t.reopen_reason ? `Reopen reason: ${t.reopen_reason}` : undefined}
+                          >
+                            <RotateCcw className="w-3 h-3 shrink-0" />
+                            <span>{t.reopen_count > 1 ? `Reopened ×${t.reopen_count}` : 'Reopened'}</span>
+                          </span>
+                        )}
                         {t.reassignmentRequested && (
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-warning/15 text-warning w-fit">
                             Pending Reassignment
@@ -1165,7 +1207,9 @@ export default function CSIncoming() {
                       {t.category}
                     </TableCell>
                     <TableCell>
-                      {t.custom_status ? (
+                      {t.reopened_awaiting_cs ? (
+                        <Badge variant={getStatusBadgeVariant('Reopened')}>Reopened</Badge>
+                      ) : t.custom_status ? (
                         <TicketStatusBadge ticket={t} />
                       ) : (
                         <Badge variant={getStatusBadgeVariant(getDisplayStatus(t))}>
@@ -1180,6 +1224,30 @@ export default function CSIncoming() {
                       {formatDisplayDate(t.date || t.created_at)}
                     </TableCell>
                   </TableRow>
+                  {isExpanded && (
+                    <TableRow className="bg-page hover:bg-page">
+                      <TableCell colSpan={8} className="p-0">
+                        <div id={timelinePanelId} className="p-4 space-y-3">
+                          {t.is_reopened && (
+                            <div className="rounded-lg border border-accent/30 bg-accent/5 p-3 text-xs text-foreground">
+                              <div className="flex items-center gap-1.5 font-semibold">
+                                <RotateCcw className="w-3.5 h-3.5 text-accent" />
+                                <span>
+                                  Reopened{t.reopen_count > 1 ? ` ${t.reopen_count} times` : ''}
+                                  {t.reopened_at ? ` · ${formatDisplayDate(t.reopened_at)}` : ''}
+                                </span>
+                              </div>
+                              {t.reopen_reason && (
+                                <p className="mt-1 text-muted-foreground break-words">Reason: {t.reopen_reason}</p>
+                              )}
+                            </div>
+                          )}
+                          <TicketActivityTimeline ticketId={rowNumericId} pageSize={8} />
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  </React.Fragment>
                 );
               })
             )}

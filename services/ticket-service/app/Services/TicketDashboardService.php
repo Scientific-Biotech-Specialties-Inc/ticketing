@@ -804,13 +804,14 @@ class TicketDashboardService
 
             $assignments = collect();
             $pendingReassigns = collect();
+            $reopens = collect();
 
             if (!empty($ticketIds)) {
-                // Spec 0051: closed department manager rows are history, not assignees.
+                // Closed department manager rows and rows a reopen ended are history, not assignees.
                 $assignments = DB::table('ticket_assignments as ta')
                     ->leftJoin('employees as e', 'e.emp_id', '=', 'ta.employee_ID')
                     ->whereIn('ta.ticket_ID', $ticketIds)
-                    ->where('ta.assignment_status', '!=', 'department_closed')
+                    ->whereNotIn('ta.assignment_status', ['department_closed', 'reopened_unassigned'])
                     ->select(
                         'ta.*',
                         DB::raw("CONCAT(e.first_name, ' ', e.last_name) as employee_name"),
@@ -833,11 +834,20 @@ class TicketDashboardService
                     ->get()
                     ->groupBy('ticket_id')
                     ->map(fn($group) => $group->sortByDesc('request_id')->first());
+
+                // Reopen history for the "Reopened" badge: how many times, and the latest reason.
+                $reopens = DB::table('ticket_audit_logs')
+                    ->whereIn('ticket_ID', $ticketIds)
+                    ->where('action_type', 'reopen')
+                    ->orderBy('created_at')
+                    ->orderBy('log_ID')
+                    ->get(['ticket_ID', 'created_at', 'details'])
+                    ->groupBy('ticket_ID');
             }
 
             $departmentWaiting = $this->departmentWaitingTickets($rows);
 
-            $incomingTickets = $rows->map(function ($row) use ($assignments, $pendingReassigns, $departmentWaiting) {
+            $incomingTickets = $rows->map(function ($row) use ($assignments, $pendingReassigns, $departmentWaiting, $reopens) {
                 $assignedList = isset($assignments[$row->ticket_ID]) ? $assignments[$row->ticket_ID] : collect();
 
                 $assignedIds = $assignedList->pluck('employee_ID')->map(fn($id) => (int)$id)->all();
@@ -881,6 +891,15 @@ class TicketDashboardService
                 $equipment = $row->machine_name ? ($row->machine_name . ($row->serial_number ? ' - ' . $row->serial_number : '')) : ($row->serial_number ?: 'Not specified');
 
                 $slaMetrics = $this->slaService->computeTicketSlaMetrics($row);
+
+                $reopenHistory = $reopens->get($row->ticket_ID) ?? collect();
+                $lastReopen = $reopenHistory->last();
+                $lastReopenDetails = $lastReopen ? (json_decode((string) $lastReopen->details, true) ?: []) : [];
+                $hasOpenAssignment = $assignedList->contains(fn ($a) => empty($a->completed_at));
+                $awaitingCsAfterReopen = $lastReopen !== null
+                    && $row->status_name === 'In Progress'
+                    && ($row->in_progress_owner ?? null) === TicketStateMachine::OWNER_CS
+                    && !$hasOpenAssignment;
 
                 return [
                     'id' => TicketNumberGeneratorService::refFor($row->ticket_ID, $row->ticket_number ?? null),
@@ -955,6 +974,13 @@ class TicketDashboardService
                     'assigned_department_id' => $row->assigned_department_id !== null ? (int) $row->assigned_department_id : null,
                     'assigned_department' => $row->assigned_department_name ?? null,
                     'waiting_on_department' => isset($departmentWaiting[(int) $row->ticket_ID]) ? $row->assigned_department_name : null,
+                    // Reopen markers: the badge shows on any reopened ticket; awaiting_cs means it
+                    // was reopened and nobody has been assigned since, which is why it is on Incoming.
+                    'is_reopened' => $lastReopen !== null,
+                    'reopen_count' => $reopenHistory->count(),
+                    'reopened_at' => $lastReopen ? Carbon::parse($lastReopen->created_at)->toIso8601String() : null,
+                    'reopen_reason' => $lastReopenDetails['reason'] ?? null,
+                    'reopened_awaiting_cs' => $awaitingCsAfterReopen,
                 ];
             })->values()->toArray();
 
@@ -1054,9 +1080,26 @@ class TicketDashboardService
         return "EXISTS (SELECT 1 FROM reassignment_requests rr WHERE rr.ticket_id = t.ticket_ID AND rr.status = 'pending')";
     }
 
+    /**
+     * A live assignment exists. Closed department manager rows and the rows a reopen ended
+     * ('reopened_unassigned') are history, not current assignees.
+     */
     private function hasAssignmentSql(): string
     {
-        return "EXISTS (SELECT 1 FROM ticket_assignments ta WHERE ta.ticket_ID = t.ticket_ID AND ta.assignment_status <> 'department_closed')";
+        return "EXISTS (SELECT 1 FROM ticket_assignments ta WHERE ta.ticket_ID = t.ticket_ID AND ta.assignment_status NOT IN ('department_closed', 'reopened_unassigned'))";
+    }
+
+    /**
+     * Reopened by the requester and not handed to anyone since. A reopen moves the ticket to
+     * In Progress owned by CS and ends every assignment, so CS has to triage and assign it again:
+     * it belongs on Incoming, not Assigned. Any open assignment created afterwards ends this.
+     */
+    private function reopenedAwaitingCsSql(): string
+    {
+        return "(ts.status_name = 'In Progress' AND t.in_progress_owner = 'cs'"
+            . " AND EXISTS (SELECT 1 FROM ticket_audit_logs ral WHERE ral.ticket_ID = t.ticket_ID AND ral.action_type = 'reopen')"
+            . " AND NOT EXISTS (SELECT 1 FROM ticket_assignments rta WHERE rta.ticket_ID = t.ticket_ID AND rta.completed_at IS NULL"
+            . " AND rta.assignment_status NOT IN ('department_closed', 'reopened_unassigned')))";
     }
 
     private function acceptedAssignmentSql(): string
@@ -1076,17 +1119,23 @@ class TicketDashboardService
      * Pending Evaluation tickets unless Reopened, In Progress tickets (someone is working them),
      * and finished tickets (Resolved, Closed, Discarded, Cancelled), which belong in History.
      * These are the same statuses the Incoming page hides, so the tab counts match the list.
+     * A reopened ticket nobody has been assigned to yet is the one In Progress exception.
      */
     public function applyIncomingScope($query): void
     {
-        $query->whereRaw("NOT {$this->pendingReassignSql()}")
-            ->whereRaw("NOT ({$this->acceptedAssignmentSql()} AND ts.status_name NOT IN ('Reopened', 'Reopen'))")
-            ->where('ts.status_name', '!=', 'Pending Evaluation')
-            ->whereNotIn('ts.status_name', ['In Progress', 'Resolved', 'Closed', 'Discarded', 'Discarded by Customer', 'Cancelled']);
+        $query->where(function ($q) {
+            $q->where(function ($normal) {
+                $normal->whereRaw("NOT {$this->pendingReassignSql()}")
+                    ->whereRaw("NOT ({$this->acceptedAssignmentSql()} AND ts.status_name NOT IN ('Reopened', 'Reopen'))")
+                    ->where('ts.status_name', '!=', 'Pending Evaluation')
+                    ->whereNotIn('ts.status_name', ['In Progress', 'Resolved', 'Closed', 'Discarded', 'Discarded by Customer', 'Cancelled']);
+            })->orWhereRaw($this->reopenedAwaitingCsSql());
+        });
     }
 
     /**
      * Spec 0037: the Assigned tab's membership, formerly computed in CSAssigned.jsx.
+     * Reopened tickets waiting on CS stay on Incoming until someone is assigned.
      */
     public function applyAssignedScope($query): void
     {
@@ -1094,7 +1143,7 @@ class TicketDashboardService
             $q->whereRaw($this->pendingReassignSql())
               ->orWhereIn('ts.status_name', ['Pending Assignment', 'In Progress', 'Pending Evaluation', 'Resolved', 'Pending', 'Closed', 'On Hold'])
               ->orWhereRaw($this->hasAssignmentSql());
-        });
+        })->whereRaw("NOT {$this->reopenedAwaitingCsSql()}");
     }
 
     /** The assignment status dropdown on the Incoming tab. */
