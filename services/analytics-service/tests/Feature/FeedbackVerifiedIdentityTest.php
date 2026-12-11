@@ -52,6 +52,21 @@ class FeedbackVerifiedIdentityTest extends TestCase
         ]);
     }
 
+    private function fakeTicketWithStatus($statusResponse): void
+    {
+        Http::fake([
+            '*feedback-form/status*' => $statusResponse,
+            '*/api/tickets/*/ownership' => Http::response([
+                'ticket_ID' => 5001,
+                'ticket_number' => 'TKT-0001',
+                'client_ID' => 9001,
+                'status_name' => 'Resolved',
+                'is_internal' => false,
+            ], 200),
+            '*/api/tickets/*/feedback-received' => Http::response(['status' => 'success'], 200),
+        ]);
+    }
+
     private function payload(array $extra = []): array
     {
         return array_merge(['ticket_id' => '5001', 'ratings' => ['7' => 5], 'overall_comment' => 'Great'], $extra);
@@ -220,8 +235,34 @@ class FeedbackVerifiedIdentityTest extends TestCase
             ->assertStatus(404);
     }
 
+    public function test_feedback_is_refused_with_503_when_the_feedback_status_cannot_be_read(): void
+    {
+        $this->fakeTicketWithStatus(Http::response(['message' => 'down'], 500));
+
+        $this->actingAs($this->customer(9001))->postJson('/api/feedback', $this->payload())->assertStatus(503);
+        $this->assertSame(0, CustomerFeedback::where('ticket_id', '5001')->count());
+    }
+
+    public function test_feedback_is_refused_when_the_feedback_status_has_no_enabled_flag(): void
+    {
+        $this->fakeTicketWithStatus(Http::response(['message' => 'unexpected'], 200));
+
+        $this->actingAs($this->customer(9001))->postJson('/api/feedback', $this->payload())->assertStatus(503);
+        $this->assertSame(0, CustomerFeedback::where('ticket_id', '5001')->count());
+    }
+
+    public function test_feedback_edit_is_refused_with_403_when_the_admin_has_turned_it_off(): void
+    {
+        $fb = $this->makeFeedback(9001);
+        Http::fake(['*feedback-form/status*' => Http::response(['is_enabled' => false], 200)]);
+
+        $this->actingAs($this->customer(9001))->putJson('/api/feedback/ticket/5001', ['overall_comment' => 'changed'])->assertStatus(403);
+        $this->assertSame('ok', $fb->fresh()->overall_comment);
+    }
+
     public function test_update_is_owner_only_and_inside_the_48_hour_window(): void
     {
+        Http::fake(['*feedback-form/status*' => Http::response(['is_enabled' => true], 200)]);
         $fb = $this->makeFeedback(9001);
 
         $this->actingAs($this->customer(9002))

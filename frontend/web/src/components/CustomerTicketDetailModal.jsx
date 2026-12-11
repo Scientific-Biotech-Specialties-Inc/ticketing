@@ -327,6 +327,18 @@ export default function CustomerTicketDetailModal({
     return () => { isMounted = false; };
   }, []);
 
+  // Same rule the server applies: the window runs from closure, or from resolution if never closed.
+  // With no timestamp to measure from, the button stays and the server makes the call.
+  const isWithinReopenWindow = useMemo(() => {
+    if (!windowConfig.reopenEnabled) return false;
+    const since = effectiveTicket?.closed_at || effectiveTicket?.resolved_at;
+    if (!since) return true;
+    const sinceMs = new Date(since).getTime();
+    if (Number.isNaN(sinceMs)) return true;
+    const windowMs = (windowConfig.reopenWindowDays || 2) * 24 * 60 * 60 * 1000;
+    return Date.now() - sinceMs <= windowMs;
+  }, [windowConfig, effectiveTicket?.closed_at, effectiveTicket?.resolved_at]);
+
   // Ticket Numeric ID
   const ticketNumericId = useMemo(() => {
     const raw = effectiveTicket?.ticket_ID || effectiveTicket?.id;
@@ -740,7 +752,7 @@ export default function CustomerTicketDetailModal({
                 </button>
               ) : allowReopen &&
                 (effectiveTicket.status === 'Closed' || effectiveTicket.status === 'Resolved') &&
-                windowConfig.reopenEnabled ? (
+                isWithinReopenWindow ? (
                 <button
                   type="button"
                   onClick={() => setShowReopenModal(true)}

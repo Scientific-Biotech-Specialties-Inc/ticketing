@@ -26,6 +26,7 @@ class EmployeeDashboardTest extends TestCase
         parent::setUp();
 
         Cache::flush();
+        $this->useWindowConfig([]);
 
         $testEmails = [
             'emp.alice.0024@example.com',
@@ -293,6 +294,68 @@ class EmployeeDashboardTest extends TestCase
         $this->assertEquals(1, $requested['auto_close_pending_count']);
         $this->assertEquals(1, $requested['reopened_count']);
         $this->assertEmpty($response->json('partial_errors'));
+    }
+
+    public function test_auto_close_countdown_follows_the_configured_window(): void
+    {
+        $this->insertResolvedRequestedTicket(30);
+
+        // A 1 day window has passed after 30 hours, so nothing is still waiting to auto-close.
+        $this->useWindowConfig(['autoCloseEnabled' => true, 'autoCloseWindowDays' => 1]);
+        $this->assertSame(0, $this->requestedAutoClosePendingCount());
+
+        // A 2 day window has not.
+        $this->useWindowConfig(['autoCloseEnabled' => true, 'autoCloseWindowDays' => 2]);
+        $this->assertSame(1, $this->requestedAutoClosePendingCount());
+    }
+
+    public function test_no_auto_close_countdown_when_auto_close_is_disabled(): void
+    {
+        $this->insertResolvedRequestedTicket(4);
+        $this->useWindowConfig(['autoCloseEnabled' => false, 'autoCloseWindowDays' => 2]);
+
+        $this->assertSame(0, $this->requestedAutoClosePendingCount());
+    }
+
+    private function useWindowConfig(array $overrides): void
+    {
+        Cache::put('ticket:config:windows', array_merge([
+            'reopenEnabled' => true,
+            'reopenWindowDays' => 2,
+            'autoCloseEnabled' => true,
+            'autoCloseWindowDays' => 2,
+            'reassignmentLimitEnabled' => false,
+            'maxReassignmentRequests' => 3,
+        ], $overrides), 300);
+    }
+
+    private function insertResolvedRequestedTicket(int $resolvedHoursAgo): void
+    {
+        $now = Carbon::now();
+        DB::table('tickets')->insert([
+            'ticket_number' => 'TCK-REQ-AC-01',
+            'title' => 'Requested Dock Replacement',
+            'description' => 'Dock stopped charging',
+            'created_by' => 1,
+            'requested_by' => $this->employeeA->emp_id,
+            'assigned_to' => $this->employeeB->emp_id,
+            'branch_id' => 921,
+            'problem_category_ID' => 1,
+            'ticket_type_ID' => 1,
+            'ticket_status_ID' => 3, // Resolved
+            'priority_ID' => 1,
+            'resolved_at' => $now->copy()->subHours($resolvedHoursAgo),
+            'created_at' => $now->copy()->subDays(3),
+            'updated_at' => $now,
+        ]);
+    }
+
+    private function requestedAutoClosePendingCount(): int
+    {
+        return (int) $this->actingAs($this->employeeA, 'api')
+            ->getJson('/api/employee/dashboard?force_refresh=true')
+            ->assertOk()
+            ->json('requested.auto_close_pending_count');
     }
 
     /**

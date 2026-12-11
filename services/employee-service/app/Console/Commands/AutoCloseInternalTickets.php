@@ -42,7 +42,6 @@ class AutoCloseInternalTickets extends Command
         $cutoff = now()->subHours($autoCloseHours);
 
         $tickets = DB::table('tickets')
-            ->whereNotNull('requested_by')
             ->where('ticket_status_ID', 3)
             ->where('resolved_at', '<=', $cutoff)
             ->get();
@@ -51,13 +50,21 @@ class AutoCloseInternalTickets extends Command
         foreach ($tickets as $ticket) {
             DB::transaction(function () use ($ticket, &$count, $autoCloseDays, $autoCloseHours) {
                 $now = now();
-                DB::table('tickets')->where('ticket_ID', $ticket->ticket_ID)->update([
-                    'ticket_status_ID' => 4,
-                    // Leaving the label's base: clear the custom status label (reads ignore it anyway).
-                    'custom_status_id' => null,
-                    'closed_at' => $now,
-                    'updated_at' => $now,
-                ]);
+                // Only close it if it is still Resolved: it may have been reopened since the read above.
+                $affected = DB::table('tickets')
+                    ->where('ticket_ID', $ticket->ticket_ID)
+                    ->where('ticket_status_ID', 3)
+                    ->update([
+                        'ticket_status_ID' => 4,
+                        // Leaving the label's base: clear the custom status label (reads ignore it anyway).
+                        'custom_status_id' => null,
+                        'closed_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+
+                if ($affected === 0) {
+                    return;
+                }
 
                 // Spec 0039 (AC-3): Closed ends any holding period still open.
                 app(\App\Services\AssignmentPeriodRecorder::class)->releaseForStatus((int) $ticket->ticket_ID, 4, $now);
@@ -77,6 +84,6 @@ class AutoCloseInternalTickets extends Command
             });
         }
 
-        $this->info("Auto-closed {$count} internal ticket(s) resolved more than {$autoCloseDays} day(s) ago.");
+        $this->info("Auto-closed {$count} ticket(s) resolved more than {$autoCloseDays} day(s) ago.");
     }
 }
