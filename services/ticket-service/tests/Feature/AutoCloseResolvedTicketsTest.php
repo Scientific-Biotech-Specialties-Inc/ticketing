@@ -15,7 +15,8 @@ class AutoCloseResolvedTicketsTest extends TestCase
 
     private const BRANCH_ID = 931;
     private const CLIENT_ID = 9301;
-    private const EMP_ID = 89301;
+
+    private int $empId;
 
     protected function setUp(): void
     {
@@ -27,7 +28,7 @@ class AutoCloseResolvedTicketsTest extends TestCase
             $q->select('ticket_ID')->from('tickets')->where('branch_id', (string) self::BRANCH_ID);
         })->delete();
         DB::table('tickets')->where('branch_id', (string) self::BRANCH_ID)->delete();
-        DB::table('employees')->where('emp_id', self::EMP_ID)->delete();
+        DB::table('employees')->where('email', 'emp.rita.autoclose@example.com')->delete();
 
         DB::table('branches')->updateOrInsert(
             ['id' => self::BRANCH_ID],
@@ -63,8 +64,7 @@ class AutoCloseResolvedTicketsTest extends TestCase
                 'updated_at' => now(),
             ]
         );
-        Employee::create([
-            'emp_id' => self::EMP_ID,
+        $employee = Employee::create([
             'first_name' => 'Rita',
             'last_name' => 'Requester',
             'email' => 'emp.rita.autoclose@example.com',
@@ -76,6 +76,7 @@ class AutoCloseResolvedTicketsTest extends TestCase
             'is_ticketing_employee' => 1,
             'password_hash' => bcrypt('password'),
         ]);
+        $this->empId = (int) $employee->emp_id;
     }
 
     public function test_customer_and_internal_tickets_past_the_window_are_closed(): void
@@ -142,7 +143,7 @@ class AutoCloseResolvedTicketsTest extends TestCase
             'title' => 'Auto-close fixture ' . $number,
             'description' => 'Resolved and waiting',
             'created_by' => $internal ? 1 : self::CLIENT_ID,
-            'requested_by' => $internal ? self::EMP_ID : null,
+            'requested_by' => $internal ? $this->empId : null,
             'is_internal' => $internal ? 1 : 0,
             'branch_id' => (string) self::BRANCH_ID,
             'problem_category_ID' => 1,
