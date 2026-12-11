@@ -18,6 +18,7 @@ import { setDocumentTitleBadge } from '@/components/PageTitleUpdater';
 import {
   groupUnreadMessageNotifications,
   dispatchUnreadMessageCount,
+  playMessageDing,
 } from '@/utils/unreadMessages';
 
 /**
@@ -111,6 +112,7 @@ export default function Header({ sidebarHovered }) {
   const [activeTicket, setActiveTicket] = useState(null);
   const [assignModalTicket, setAssignModalTicket] = useState(null);
   const [activeNotificationId, setActiveNotificationId] = useState(null);
+  const prevUnreadMsgCountRef = React.useRef(null);
   const [activeEmployees, setActiveEmployees] = useState([]);
   const [activeDepartments, setActiveDepartments] = useState([]);
   const [activeTicketLoading, setActiveTicketLoading] = useState(false);
@@ -152,6 +154,14 @@ export default function Header({ sidebarHovered }) {
       setNotifications(list);
       setNotificationCount(data.unread_count || 0);
       const { totalUnread } = groupUnreadMessageNotifications(list);
+      if (
+        prevUnreadMsgCountRef.current !== null &&
+        totalUnread > prevUnreadMsgCountRef.current &&
+        !window.location.pathname.endsWith('/messages')
+      ) {
+        playMessageDing();
+      }
+      prevUnreadMsgCountRef.current = totalUnread;
       dispatchUnreadMessageCount(totalUnread);
     } catch (err) {
       if (err?.response?.status !== 401) {
@@ -186,7 +196,7 @@ export default function Header({ sidebarHovered }) {
   useRealtimeRefresh({
     refresh: fetchNotifications,
     channels: [{ name: 'ticket-updates', event: 'ticket.changed' }],
-    intervalMs: 30000,
+    intervalMs: 10000,
     deferRefresh: false,
   });
 
