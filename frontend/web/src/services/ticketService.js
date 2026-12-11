@@ -1245,7 +1245,20 @@ const fetchEmployeeAssignedTickets = async ({ employeeEmail }) => {
 
     const overrides = getEmployeeOverrides();
     return tickets.map((t) => {
-      const { status: _overrideStatus, ...overrideFields } = overrides[t.id] || {};
+      // The server owns the reassignment state. A local copy saved when the request was sent would
+      // otherwise keep the ticket under Pending Reassignment after CS rejects or approves it.
+      const {
+        status: _overrideStatus,
+        accepted: _overrideAccepted,
+        reassignmentRequested: _overrideRequested,
+        reassignmentStatus: _overrideReassignStatus,
+        reassignmentReason: _overrideReassignReason,
+        deniedReassignment: _overrideDenied,
+        reassignmentDenied: _overrideReassignDenied,
+        disapprovalReason: _overrideDisapprovalReason,
+        reassignmentDenyReason: _overrideDenyReason,
+        ...overrideFields
+      } = overrides[t.id] || {};
 
       return {
         ...t,
