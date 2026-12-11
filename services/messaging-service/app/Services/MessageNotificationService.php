@@ -317,14 +317,18 @@ class MessageNotificationService
         $emailAllowed = ($channel !== 'in_app');
 
         if ($recipient['type'] === 'client') {
-            $clientPrefs = $this->getCachedValue("client:notification_preferences:{$recipient['id']}");
-            if (is_array($clientPrefs)) {
-                if (isset($clientPrefs['in_app']) && $clientPrefs['in_app'] === false) {
-                    $inAppAllowed = false;
-                }
-                if (isset($clientPrefs['email']) && $clientPrefs['email'] === false) {
-                    $emailAllowed = false;
-                }
+            // customer-service stores the customer's channel choices on their clients row; a
+            // missing row or column means they never opted out.
+            try {
+                $client = DB::connection('mysql')->table('clients')->where('id', $recipient['id'])->first();
+            } catch (\Throwable $e) {
+                $client = null;
+            }
+            if ($client && isset($client->notify_in_app) && !$client->notify_in_app) {
+                $inAppAllowed = false;
+            }
+            if ($client && isset($client->notify_email) && !$client->notify_email) {
+                $emailAllowed = false;
             }
         }
 
@@ -418,22 +422,6 @@ class MessageNotificationService
         return ($empRole === 'cs')
             ? ('/cs/messages?selectedTicketId=' . $ticketId)
             : ('/employee/messages?selectedTicketId=' . $ticketId);
-    }
-
-    private function getCachedValue(string $key): mixed
-    {
-        try {
-            $val = Cache::store('redis')->get($key);
-            if ($val !== null) {
-                return $val;
-            }
-        } catch (\Throwable $e) {
-        }
-        try {
-            return Cache::get($key);
-        } catch (\Throwable $e) {
-            return null;
-        }
     }
 
     private function hasCachedKey(string $key): bool

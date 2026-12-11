@@ -139,4 +139,13 @@ return [
         'resend_cooldown_seconds' => (int) env('CUSTOMER_LOGIN_OTP_RESEND_COOLDOWN', 60),
     ],
 
+    // Code emailed to a new address a customer enters on their profile; the address changes
+    // only once the code is entered.
+    'customer_email_change' => [
+        'ttl_minutes' => (int) env('CUSTOMER_EMAIL_CHANGE_TTL_MINUTES', 15),
+        'max_attempts' => (int) env('CUSTOMER_EMAIL_CHANGE_MAX_ATTEMPTS', 5),
+        'max_sends' => (int) env('CUSTOMER_EMAIL_CHANGE_MAX_SENDS', 5),
+        'resend_cooldown_seconds' => (int) env('CUSTOMER_EMAIL_CHANGE_RESEND_COOLDOWN', 60),
+    ],
+
 ];

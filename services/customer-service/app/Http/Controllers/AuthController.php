@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\Request;
 use App\Services\AuthService;
 use App\Services\LoginOtpService;
+use App\Services\NotificationPreferenceService;
+use App\Services\EmailChangeService;
 use Illuminate\Support\Str;
 use App\Models\RefreshToken;
 use Illuminate\Support\Facades\Log;
@@ -978,10 +980,11 @@ class AuthController extends Controller
                 'updated_at' => $user->updated_at,
             ],
             'is_first_login' => optional($user->credential)->password_change_at === null,
+            'email_change' => $user instanceof Client ? app(EmailChangeService::class)->pending($user) : null,
         ]);
     }
 
-    public function updateProfile(Request $request)
+    public function updateProfile(Request $request, EmailChangeService $emailChangeService)
     {
         $user = $request->user();
         if (!$user) {
@@ -1020,11 +1023,34 @@ class AuthController extends Controller
             ], 409);
         }
 
-        // Email change verification / confirmation
+        // A new email address is not written here. It is held as pending and a code is sent to it;
+        // clients.email changes only when that code is entered (see EmailChangeService). If the
+        // code cannot be sent, nothing on the form is saved so the customer can simply retry.
         $oldEmail = strtolower(trim($user->email));
         $emailChanged = ($newEmail !== $oldEmail);
+        $emailChange = null;
         if ($emailChanged) {
-            Log::info("Customer email change for client {$user->id} from {$oldEmail} to {$newEmail}");
+            $emailChange = $emailChangeService->start($user, $newEmail);
+            if ($emailChange['status'] === EmailChangeService::RESULT_COOLDOWN) {
+                return response()->json([
+                    'error' => 'RESEND_COOLDOWN',
+                    'message' => 'A code was just sent. Please wait a minute before changing your email again.',
+                    'retry_after' => $emailChange['retry_after'],
+                ], 429);
+            }
+            if ($emailChange['status'] === EmailChangeService::RESULT_SEND_LIMIT) {
+                return response()->json([
+                    'error' => 'SEND_LIMIT',
+                    'message' => 'Too many codes sent. Please try changing your email again later.',
+                ], 429);
+            }
+            if ($emailChange['status'] !== EmailChangeService::RESULT_OK) {
+                return response()->json([
+                    'error' => 'EMAIL_CHANGE_SEND_FAILED',
+                    'message' => 'We could not send a verification code to that address. Check it and try again.',
+                ], 502);
+            }
+            Log::info("Customer email change requested for client {$user->id}; awaiting verification");
         }
 
         if ($request->has('firstName') || $request->has('lastName')) {
@@ -1034,8 +1060,6 @@ class AuthController extends Controller
         } elseif ($request->filled('name')) {
             $user->client_name = trim($request->name);
         }
-
-        $user->email = $newEmail;
 
         if ($request->has('phone')) {
             $user->contact_number = $request->phone ?? '';
@@ -1061,7 +1085,9 @@ class AuthController extends Controller
         $lastName = implode(' ', array_slice($parts, 1));
 
         return response()->json([
-            'message' => 'Your profile has been updated',
+            'message' => $emailChange
+                ? 'Your profile has been updated. Enter the code we sent to your new email address to finish changing it.'
+                : 'Your profile has been updated',
             'user' => [
                 'id' => $user->id,
                 'client_name' => $user->client_name,
@@ -1078,37 +1104,31 @@ class AuthController extends Controller
                 'created_at' => $user->created_at,
                 'updated_at' => $user->updated_at,
             ],
+            'email_change' => $emailChange ? [
+                'pending_email' => $emailChange['pending_email'],
+                'expires_in' => $emailChange['expires_in'],
+                'resend_in' => $emailChange['resend_in'],
+            ] : null,
         ], 200);
     }
 
-    public function getNotificationPreferences(Request $request)
+    public function getNotificationPreferences(Request $request, NotificationPreferenceService $preferences)
     {
         $user = $request->user();
         if (!$user) {
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
-        $key = "client:notification_preferences:{$user->id}";
-        try {
-            $prefs = Cache::store('redis')->get($key);
-        } catch (\Throwable $e) {
-            $prefs = Cache::get($key);
-        }
-        if (!$prefs) {
-            $prefs = [
-                'in_app' => true,
-                'email' => true,
-            ];
-        }
+        $prefs = $preferences->get($user);
 
         return response()->json([
             'preferences' => $prefs,
-            'in_app' => (bool) ($prefs['in_app'] ?? true),
-            'email' => (bool) ($prefs['email'] ?? true),
+            'in_app' => $prefs['in_app'],
+            'email' => $prefs['email'],
         ], 200);
     }
 
-    public function updateNotificationPreferences(Request $request)
+    public function updateNotificationPreferences(Request $request, NotificationPreferenceService $preferences)
     {
         $user = $request->user();
         if (!$user) {
@@ -1130,29 +1150,19 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $prefs = [
-            'in_app' => $inApp,
-            'email' => $email,
-            'updated_at' => now()->toISOString(),
-        ];
+        $prefs = $preferences->save($user, $inApp, $email);
 
-        $key = "client:notification_preferences:{$user->id}";
-        try {
-            Cache::store('redis')->put($key, $prefs, now()->addDays(365));
-        } catch (\Throwable $e) {
-            Cache::put($key, $prefs, 3600);
-        }
-
-        Log::info("Notification preferences updated for client ID {$user->id}", [
-            'client_id' => $user->id,
+        Log::info('Notification preferences updated', [
+            'user_type' => $user instanceof Client ? 'client' : 'staff',
+            'user_id' => $user->id ?? null,
             'preferences' => $prefs,
         ]);
 
         return response()->json([
             'message' => 'Notification preferences updated successfully',
             'preferences' => $prefs,
-            'in_app' => $inApp,
-            'email' => $email,
+            'in_app' => $prefs['in_app'],
+            'email' => $prefs['email'],
         ], 200);
     }
 }

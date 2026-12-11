@@ -3,6 +3,7 @@
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\EmailChangeController;
 use App\Http\Controllers\ProvisionController;
 use App\Http\Controllers\InternalCustomerDirectoryController;
 use App\Http\Controllers\InternalHospitalController;
@@ -50,6 +51,9 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::post('/change-password', [AuthController::class, 'changePassword'])->middleware(['throttle:otp_request', 'decrypt.rsa:current_password,new_password,new_password_confirmation']);
     Route::get('/profile', [AuthController::class, 'getProfile']);
     Route::put('/profile', [AuthController::class, 'updateProfile']);
+    Route::post('/profile/email/verify', [EmailChangeController::class, 'verify']);
+    Route::post('/profile/email/resend', [EmailChangeController::class, 'resend'])->middleware('throttle:otp_request');
+    Route::delete('/profile/email', [EmailChangeController::class, 'cancel']);
     Route::get('/notification-preferences', [AuthController::class, 'getNotificationPreferences']);
     Route::put('/notification-preferences', [AuthController::class, 'updateNotificationPreferences']);
     Route::post('/first-login/resend-otp', [AuthController::class, 'resendFirstLoginOtp'])->middleware('throttle:otp_request');

@@ -913,7 +913,13 @@ export function AuthProvider({ children }) {
       persistStoredUser(normalized);
       setUser(normalized);
 
-      return { success: true, user: normalized };
+      return {
+        success: true,
+        user: normalized,
+        message: response.data.message,
+        // Set when a new email address is waiting for its emailed code.
+        emailChange: response.data.email_change || null,
+      };
     } catch (err) {
       const errorMessage = err.response?.data?.message || 'Failed to update profile';
       setError(errorMessage);

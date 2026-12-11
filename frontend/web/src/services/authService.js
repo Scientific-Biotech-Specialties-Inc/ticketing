@@ -180,6 +180,34 @@ export const updateUserProfile = async (profileData) => {
   }
 };
 
+// A new email address only takes effect once the 6-digit code sent to it is entered.
+export const verifyEmailChange = async (code) => {
+  try {
+    const response = await axiosInstance.post('/profile/email/verify', { code });
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || error;
+  }
+};
+
+export const resendEmailChangeCode = async () => {
+  try {
+    const response = await axiosInstance.post('/profile/email/resend');
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || error;
+  }
+};
+
+export const cancelEmailChange = async () => {
+  try {
+    const response = await axiosInstance.delete('/profile/email');
+    return response.data;
+  } catch (error) {
+    throw error.response?.data || error;
+  }
+};
+
 export const getUserProfile = async () => {
   try {
     const response = await axiosInstance.get('/profile');

@@ -26,6 +26,8 @@ export default function Profile() {
   const location = useLocation();
   const { user, setUser } = useAuth();
   const [freshProfile, setFreshProfile] = useState(null);
+  // A customer's new email address that is still waiting for its emailed code.
+  const [pendingEmailChange, setPendingEmailChange] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isStale, setIsStale] = useState(false);
@@ -45,6 +47,7 @@ export default function Profile() {
       const res = await axiosInstance.get('/profile');
       if (res.data?.user) {
         setFreshProfile(res.data.user);
+        setPendingEmailChange(res.data.email_change || null);
         const now = new Date().toISOString();
         setLastSyncedAt(now);
         localStorage.setItem('profile_last_synced', now);
@@ -105,6 +108,11 @@ export default function Profile() {
   const handleProfileUpdated = (updatedUser) => {
     setFreshProfile(updatedUser);
     if (setUser) setUser(updatedUser);
+  };
+
+  const handleEmailVerified = (email) => {
+    handleProfileUpdated({ ...effectiveUser, email });
+    setPendingEmailChange(null);
   };
 
   // Full-page error state when no profile data can be loaded
@@ -203,7 +211,12 @@ export default function Profile() {
       <ProfileHero profile={profile} />
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <PersonalInfoCard profile={profile} onProfileUpdated={handleProfileUpdated} />
+        <PersonalInfoCard
+          profile={profile}
+          onProfileUpdated={handleProfileUpdated}
+          pendingEmailChange={pendingEmailChange}
+          onEmailVerified={handleEmailVerified}
+        />
         <PreferencesCard role={profile.role} />
       </div>
 

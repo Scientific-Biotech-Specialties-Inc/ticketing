@@ -22,9 +22,16 @@ import { useAuth } from '@/context/AuthContext';
 import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import EmailChangeVerification from '@/components/profile/EmailChangeVerification';
 
-export default function PersonalInfoCard({ profile, onProfileUpdated }) {
+export default function PersonalInfoCard({ profile, onProfileUpdated, pendingEmailChange = null, onEmailVerified }) {
   const { updateProfile } = useAuth();
+  // A new email address waiting for its code; the saved address stays in use until then.
+  const [pendingChange, setPendingChange] = useState(pendingEmailChange);
+
+  useEffect(() => {
+    setPendingChange(pendingEmailChange);
+  }, [pendingEmailChange]);
   const [isEditMode, setIsEditMode] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -208,15 +215,20 @@ export default function PersonalInfoCard({ profile, onProfileUpdated }) {
       });
 
       if (res.success) {
-        // Required email verification notice if email changed
-        if (emailWasChanged) {
-          setSuccess("We've sent a confirmation link to your new email, please verify to complete the update.");
+        if (emailWasChanged && res.emailChange) {
+          setPendingChange(res.emailChange);
+          setSuccess(
+            isPhoneChanging || isAddressChanging
+              ? 'Your other changes were saved. Enter the code we emailed to your new address to finish changing your email.'
+              : 'Enter the code we emailed to your new address to finish changing your email.'
+          );
         } else {
           setSuccess(res.message || 'Your profile has been updated successfully.');
         }
 
+        // The email only changes once its code is entered, so keep showing the current one.
         const newSaved = {
-          email: form.email.trim(),
+          email: res.user?.email || savedValues.email,
           phone: form.phone.trim(),
           address: (form.address || '').trim(),
         };
@@ -438,6 +450,26 @@ export default function PersonalInfoCard({ profile, onProfileUpdated }) {
           </div>
         )}
 
+        {pendingChange && !isEditMode && (
+          <EmailChangeVerification
+            pending={pendingChange}
+            onPendingChange={setPendingChange}
+            onVerified={(email, message) => {
+              setPendingChange(null);
+              setError('');
+              setSuccess(message || 'Your email address has been changed.');
+              setSavedValues((prev) => ({ ...prev, email }));
+              setForm((prev) => ({ ...prev, email }));
+              if (onEmailVerified) onEmailVerified(email);
+            }}
+            onCancelled={(message, isError) => {
+              setPendingChange(null);
+              setSuccess(isError ? '' : message);
+              setError(isError ? message : '');
+            }}
+          />
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Read-Only: Full Name - Full Row */}
           <div className="space-y-1.5 col-span-1 md:col-span-2">
@@ -647,7 +679,7 @@ export default function PersonalInfoCard({ profile, onProfileUpdated }) {
                     <Mail size={14} /> Email Change Notice
                   </p>
                   <p className="leading-relaxed">
-                    Updating your email address requires email verification. We&apos;ll send a verification link to your new address <strong className="underline text-amber-950 font-bold">{form.email}</strong>.
+                    We&apos;ll email a 6-digit code to <strong className="underline text-amber-950 font-bold">{form.email}</strong>. Your email address stays the same until you enter that code.
                   </p>
                 </div>
               )}
