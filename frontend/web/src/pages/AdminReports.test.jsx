@@ -479,4 +479,25 @@ describe('AdminReports Component Tests', () => {
     expect(screen.queryByRole('option', { name: 'Predictive Risk & Forecasting Model' })).toBeNull();
     expect(screen.getByRole('option', { name: 'Ticket Volume & Status Summary' })).toBeInTheDocument();
   });
+
+  it('shows the Reset button when a dropdown filter is changed and resets all filters to defaults', async () => {
+    ticketService.getAdminReports.mockResolvedValue(sampleTicketVolumeResponse);
+
+    render(<AdminReports />);
+
+    expect(screen.queryByRole('button', { name: /Reset/i })).toBeNull();
+
+    const prioritySelect = screen.getByLabelText('Severity / Priority');
+    fireEvent.change(prioritySelect, { target: { value: 'High' } });
+
+    const resetBtn = await screen.findByRole('button', { name: /Reset/i });
+    expect(resetBtn).toBeInTheDocument();
+
+    fireEvent.click(resetBtn);
+
+    await waitFor(() => {
+      expect(prioritySelect.value).toBe('All');
+      expect(screen.queryByRole('button', { name: /Reset/i })).toBeNull();
+    });
+  });
 });

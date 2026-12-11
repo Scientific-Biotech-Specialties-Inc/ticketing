@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileCode,
   Search,
+  RotateCcw,
 } from 'lucide-react';
 import { exportAdminReport, getAdminReports, getDepartments } from '@/services/ticketService';
 import { useBranch } from '@/context/BranchContext';
@@ -159,7 +160,23 @@ export default function AdminReports() {
       .catch(() => {
         // Keep the fallback list; the report itself still works with "All Departments".
       });
-    return () => {
+    const hasActiveFilters =
+    selectedReportType !== REPORT_TYPES[0].id ||
+    datePreset !== 'Last 30 Days' ||
+    selectedDepartment !== ALL_DEPARTMENTS ||
+    priorityFilter !== 'All';
+
+  const handleResetFilters = () => {
+    setSelectedReportType(REPORT_TYPES[0].id);
+    setDatePreset('Last 30 Days');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setDateRangeError('');
+    setSelectedDepartment(ALL_DEPARTMENTS);
+    setPriorityFilter('All');
+  };
+
+  return () => {
       cancelled = true;
     };
   }, []);
@@ -308,7 +325,23 @@ export default function AdminReports() {
       return undefined;
     }
     const timer = setTimeout(handleGeneratePreview, AUTO_PREVIEW_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    const hasActiveFilters =
+    selectedReportType !== REPORT_TYPES[0].id ||
+    datePreset !== 'Last 30 Days' ||
+    selectedDepartment !== ALL_DEPARTMENTS ||
+    priorityFilter !== 'All';
+
+  const handleResetFilters = () => {
+    setSelectedReportType(REPORT_TYPES[0].id);
+    setDatePreset('Last 30 Days');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setDateRangeError('');
+    setSelectedDepartment(ALL_DEPARTMENTS);
+    setPriorityFilter('All');
+  };
+
+  return () => clearTimeout(timer);
   }, [handleGeneratePreview]);
 
   // ─── Format Export Handlers (TS061 Criteria: PDF, Excel, CSV) ─────────────
@@ -363,6 +396,22 @@ export default function AdminReports() {
     }
   };
 
+  const hasActiveFilters =
+    selectedReportType !== REPORT_TYPES[0].id ||
+    datePreset !== 'Last 30 Days' ||
+    selectedDepartment !== ALL_DEPARTMENTS ||
+    priorityFilter !== 'All';
+
+  const handleResetFilters = () => {
+    setSelectedReportType(REPORT_TYPES[0].id);
+    setDatePreset('Last 30 Days');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setDateRangeError('');
+    setSelectedDepartment(ALL_DEPARTMENTS);
+    setPriorityFilter('All');
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -393,7 +442,8 @@ export default function AdminReports() {
 
       {/* ─── Filter Toolbar (Matches dropdown styling across other roles) ──── */}
       <div className="w-full space-y-2.5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 w-full">
+        <div className="flex flex-wrap items-end gap-3 w-full">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 flex-1 min-w-0">
           {/* 1. Report Type Selector */}
           <div>
             <label
@@ -486,6 +536,19 @@ export default function AdminReports() {
               <option value="Low">Low Only</option>
             </select>
           </div>
+          </div>
+
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleResetFilters}
+              className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </Button>
+          )}
         </div>
 
         {datePreset === 'Custom Range' && (
@@ -703,7 +766,23 @@ export default function AdminReports() {
           const endIdx = Math.min(startIdx + PAGE_SIZE, totalRows);
           const visibleRows = allDisplayRows.slice(startIdx, endIdx);
 
-          return (
+          const hasActiveFilters =
+    selectedReportType !== REPORT_TYPES[0].id ||
+    datePreset !== 'Last 30 Days' ||
+    selectedDepartment !== ALL_DEPARTMENTS ||
+    priorityFilter !== 'All';
+
+  const handleResetFilters = () => {
+    setSelectedReportType(REPORT_TYPES[0].id);
+    setDatePreset('Last 30 Days');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setDateRangeError('');
+    setSelectedDepartment(ALL_DEPARTMENTS);
+    setPriorityFilter('All');
+  };
+
+  return (
             <>
               <div className="overflow-x-auto rounded-lg border border-border">
                 <Table>
@@ -720,7 +799,23 @@ export default function AdminReports() {
                     {visibleRows.map((row, idx) => {
                       const isBranchSummaryTable = showingBranchSummary || selectedReportType === 'branch_performance';
                       const drillTarget = isBranchSummaryTable ? resolveBranchMatch(row.Branch) : null;
-                      return (
+                      const hasActiveFilters =
+    selectedReportType !== REPORT_TYPES[0].id ||
+    datePreset !== 'Last 30 Days' ||
+    selectedDepartment !== ALL_DEPARTMENTS ||
+    priorityFilter !== 'All';
+
+  const handleResetFilters = () => {
+    setSelectedReportType(REPORT_TYPES[0].id);
+    setDatePreset('Last 30 Days');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setDateRangeError('');
+    setSelectedDepartment(ALL_DEPARTMENTS);
+    setPriorityFilter('All');
+  };
+
+  return (
                         <TableRow
                           key={startIdx + idx}
                           onClick={drillTarget ? () => handleBranchDrillDown(row.Branch) : undefined}
@@ -734,7 +829,23 @@ export default function AdminReports() {
                             const isStatus = h === 'Status' || h === 'SLA Status' || h === 'Reliability Status';
                             const isPriority = h === 'Priority' || h === 'Confidence / Risk Level';
                             const isDrillBranchCell = drillTarget && h === 'Branch';
-                            return (
+                            const hasActiveFilters =
+    selectedReportType !== REPORT_TYPES[0].id ||
+    datePreset !== 'Last 30 Days' ||
+    selectedDepartment !== ALL_DEPARTMENTS ||
+    priorityFilter !== 'All';
+
+  const handleResetFilters = () => {
+    setSelectedReportType(REPORT_TYPES[0].id);
+    setDatePreset('Last 30 Days');
+    setCustomStartDate('');
+    setCustomEndDate('');
+    setDateRangeError('');
+    setSelectedDepartment(ALL_DEPARTMENTS);
+    setPriorityFilter('All');
+  };
+
+  return (
                               <TableCell key={h} className="text-xs py-2.5">
                                 {isStatus ? (
                                   <Badge variant={getStatusBadgeVariant(val)}>{val}</Badge>

@@ -467,19 +467,20 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
         <div className="space-y-4">
           {/* Filter Bar Controls */}
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* Free-text search */}
-              <div className="relative flex-1 min-w-[220px]">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-                <Input
-                  type="text"
-                  placeholder="Search by user, action, target, details, before/after..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="pl-9 h-9 text-xs bg-card"
-                />
-              </div>
+            {/* Row 1: Full-width free-text search */}
+            <div className="relative w-full">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+              <Input
+                type="text"
+                placeholder="Search by user, action, target, details, before/after..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-9 h-9 w-full text-xs bg-card"
+              />
+            </div>
 
+            {/* Row 2: Dropdown filters expanded evenly to match search bar width */}
+            <div className="flex flex-wrap items-center gap-2.5 w-full">
               {/* Date Preset Filter */}
               <select
                 value={datePreset}
@@ -487,7 +488,7 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
                   setDatePreset(e.target.value);
                   setDateRangeError('');
                 }}
-                className="h-9 rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                className="h-9 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
               >
                 <option value="all">All Dates</option>
                 <option value="today">Today</option>
@@ -500,7 +501,7 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
               <select
                 value={filterAction}
                 onChange={(e) => setFilterAction(e.target.value)}
-                className="h-9 rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                className="h-9 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
               >
                 <option value="">All Actions</option>
                 {actionOptions.map((a) => (
@@ -512,7 +513,7 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
               <select
                 value={filterActor}
                 onChange={(e) => setFilterActor(e.target.value)}
-                className="h-9 rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                className="h-9 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
               >
                 <option value="">All Actors</option>
                 {actorOptions.map((act) => (
@@ -524,7 +525,7 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
               <select
                 value={filterModule}
                 onChange={(e) => setFilterModule(e.target.value)}
-                className="h-9 rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                className="h-9 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
               >
                 <option value="">All Modules</option>
                 {moduleOptions.map((m) => (
@@ -536,7 +537,7 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
               <select
                 value={filterBranch}
                 onChange={(e) => setFilterBranch(e.target.value)}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-[#1E293B] outline-none focus:ring-2 focus:ring-[#2E85D8]/20 focus:border-[#2E85D8] cursor-pointer"
+                className="h-9 flex-1 min-w-[140px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-[#1E293B] outline-none focus:ring-2 focus:ring-[#2E85D8]/20 focus:border-[#2E85D8] cursor-pointer"
               >
                 <option value="">All Branches</option>
                 {branchOptions.map((b) => (
@@ -550,7 +551,7 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
                   variant="outline"
                   size="sm"
                   onClick={handleResetAllFilters}
-                  className="h-9 text-xs gap-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  className="h-9 text-xs gap-1.5 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset Filters</span>
