@@ -663,15 +663,45 @@ export default function MessagingPage() {
 
     const numericTargetId = Number(String(selectedContactId).replace(/\D/g, ''));
 
+    const mergeServerMessages = (msgs) => {
+      const filtered = (msgs || []).filter((m) => !m.ticket_id || Number(m.ticket_id) === numericTargetId);
+      setThreadAccess({
+        canReply: msgs?.canReply !== false,
+        readOnlyReason: msgs?.readOnlyReason || null,
+      });
+      setMessages((prev) => {
+        const pending = prev.filter((m) => m.isPending);
+        if (
+          pending.length === 0 &&
+          prev.length === filtered.length &&
+          prev.every(
+            (m, idx) =>
+              (m.id || m._id) === (filtered[idx]?.id || filtered[idx]?._id) &&
+              m.message === filtered[idx]?.message &&
+              m.updated_at === filtered[idx]?.updated_at
+          )
+        ) {
+          return prev;
+        }
+        if (pending.length === 0) return filtered;
+        const unmatchedPending = pending.filter(
+          (p) =>
+            !filtered.some(
+              (m) =>
+                String(m.sender_type) === String(p.sender_type) &&
+                Number(m.sender_id) === Number(p.sender_id) &&
+                (m.message || '') === (p.message || '')
+            )
+        );
+        return [...filtered, ...unmatchedPending];
+      });
+      return filtered;
+    };
+
     getTicketMessages(selectedContactId)
       .then(msgs => {
         if (active) {
-          setThreadAccess({
-            canReply: msgs?.canReply !== false,
-            readOnlyReason: msgs?.readOnlyReason || null,
-          });
-          const filtered = (msgs || []).filter(m => !m.ticket_id || Number(m.ticket_id) === numericTargetId);
-          setMessages(filtered);
+          const filtered = mergeServerMessages(msgs);
           setMessagesLoading(false);
           if (filtered.length > 0) {
             const lastMsg = filtered[filtered.length - 1];
@@ -685,6 +715,22 @@ export default function MessagingPage() {
         console.error("Failed to load messages", err);
         if (active) setMessagesLoading(false);
       });
+
+    // Silent polling fallback so customers and staff receive new messages without reloading even if WebSockets fail auth.
+    const refreshActiveMessages = () => {
+      if (!active || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+        return;
+      }
+      getTicketMessages(selectedContactId)
+        .then((msgs) => {
+          if (active) {
+            mergeServerMessages(msgs);
+          }
+        })
+        .catch(() => {});
+    };
+    const pollInterval = setInterval(refreshActiveMessages, 4000);
+    window.addEventListener('notifications:updated', refreshActiveMessages);
 
     // Use the singleton Echo instance
     const echo = getMessagingEcho();
@@ -763,6 +809,8 @@ export default function MessagingPage() {
 
     return () => {
       active = false;
+      clearInterval(pollInterval);
+      window.removeEventListener('notifications:updated', refreshActiveMessages);
       echo.leave(channelName);
     };
   }, [selectedContactId, currentUserKey]);
