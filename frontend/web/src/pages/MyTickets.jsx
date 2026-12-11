@@ -429,17 +429,6 @@ export default function MyTickets({ mode = 'all' }) {
     filters.date
   );
 
-  const activeFilterList = useMemo(() => {
-    const list = [];
-    if (filters.keywords) list.push({ key: 'keywords', label: `Search: "${filters.keywords}"` });
-    if (filters.machine) list.push({ key: 'machine', label: `Machine: ${filters.machine}` });
-    if (filters.status) list.push({ key: 'status', label: `Status: ${filters.status}` });
-    if (filters.category) list.push({ key: 'category', label: `Category: ${filters.category}` });
-    if (filters.priority) list.push({ key: 'priority', label: `Priority: ${filters.priority}` });
-    if (filters.date) list.push({ key: 'date', label: `Date: ${filters.date}` });
-    return list;
-  }, [filters]);
-
   const visibleTickets = useMemo(() => {
     const filtered = tickets.filter((ticket) => {
       const normalizedStatus = ticket.status === 'Discarded by Customer' ? 'Discarded' : ticket.status;
@@ -1350,37 +1339,6 @@ export default function MyTickets({ mode = 'all' }) {
             </div>
           </div>
 
-          {/* Active Filter Badges + Reset Actions */}
-          {activeFilterList.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[240px]">
-                {activeFilterList.map((item) => (
-                  <span
-                    key={item.key}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-50 text-[#252578] border border-blue-200/60 animate-in fade-in duration-150"
-                  >
-                    <span>{item.label}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove filter ${item.label}`}
-                      onClick={() => clearFilter(item.key)}
-                      className="hover:bg-blue-200/60 rounded-full p-0.5 transition cursor-pointer"
-                    >
-                      <X size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition cursor-pointer"
-              >
-                <RotateCcw size={12} /> Reset all filters
-              </button>
-            </div>
-          )}
-
           {error && (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-semibold flex items-center justify-between">
               <span>{error}</span>
@@ -1417,7 +1375,7 @@ export default function MyTickets({ mode = 'all' }) {
                     title="No tickets match your criteria"
                     description="Try adjusting your search keywords or clearing active filters."
                     action={
-                      activeFilterList.length > 0 && (
+                      hasActiveFilters && (
                         <Button variant="outline" size="sm" onClick={resetFilters} icon={<RotateCcw className="h-3.5 w-3.5" />}>
                           Clear all filters
                         </Button>

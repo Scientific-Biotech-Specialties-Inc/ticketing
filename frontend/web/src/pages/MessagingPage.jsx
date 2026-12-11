@@ -1277,7 +1277,16 @@ export default function MessagingPage() {
                     selectedContactId === contact.id ? 'bg-[#252578]/5' : ''
                   }`}
                 >
-                  <Avatar name={contact.subtitle} />
+                  <div className="relative shrink-0">
+                    <Avatar name={contact.subtitle} />
+                    {!contact.isArchived && (
+                      <span
+                        className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-green-500 ring-2 ring-white"
+                        title="Active CS"
+                        aria-label="Active CS"
+                      />
+                    )}
+                  </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-semibold text-gray-800 truncate">
@@ -1288,13 +1297,6 @@ export default function MessagingPage() {
                       <span className="text-xs text-gray-500 truncate">
                         {contact.subtitle}
                       </span>
-                      {contact.isArchived ? (
-                        <span className="text-[9px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full font-medium flex items-center gap-1">
-                          <Archive size={10} /> Archived
-                        </span>
-                      ) : (
-                        <span className="text-[9px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-medium">Active CS</span>
-                      )}
                     </div>
                   </div>
                 </button>
@@ -2019,27 +2021,7 @@ export default function MessagingPage() {
                     <div className="space-y-3">
                       <div className="flex items-center justify-between pb-1">
                         <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider">AI Conversation History</span>
-                        {aiConversations.length > 1 && (
-                          <span className="text-[10px] text-gray-400 font-mono">{aiConversations.length} sessions</span>
-                        )}
                       </div>
-
-                      {aiConversations.length > 1 && (
-                        <div>
-                          <label className="block text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-1">Select Session</label>
-                          <select
-                            value={selectedAiConvId || ''}
-                            onChange={(e) => setSelectedAiConvId(e.target.value)}
-                            className="w-full text-xs rounded-xl border border-gray-200 bg-white p-2 font-medium text-gray-700 outline-none focus:ring-1 focus:ring-[#252578]"
-                          >
-                            {aiConversations.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.title || 'Support Session'} ({c.message_count || (c.messages ? c.messages.length : 0)} msgs)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
 
                       {aiLoading ? (
                         <div className="text-center py-8 text-xs text-slate-muted animate-pulse">

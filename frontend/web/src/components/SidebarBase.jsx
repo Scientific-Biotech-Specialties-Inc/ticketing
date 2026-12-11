@@ -6,7 +6,7 @@ import useLockBodyScroll from '@/hooks/useLockBodyScroll';
 import { useAuth } from '@/context/AuthContext';
 import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 
-function NavList({ items, collapsed, expanded }) {
+function NavList({ items, collapsed, expanded, unreadMessageCount = 0 }) {
   const location = useLocation();
   const showLabel = expanded;
   const hasActiveChild = (children) => children?.some((child) => location.pathname === child.path);
@@ -72,12 +72,19 @@ function NavList({ items, collapsed, expanded }) {
       >
         <span className="relative flex-shrink-0 w-5 h-5 flex items-center justify-center">
           {item.icon}
-          {item.badge > 0 && !showLabel && (
+          {(item.badge > 0 && !showLabel) || (item.path?.endsWith('/messages') && unreadMessageCount > 0) ? (
             <>
-              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-[#2E85D8]" aria-hidden="true" />
-              <span className="sr-only">{item.badge} open</span>
+              <span
+                className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-[#2E85D8] ring-2 ring-[#252578]"
+                aria-hidden="true"
+              />
+              <span className="sr-only">
+                {item.path?.endsWith('/messages') && unreadMessageCount > 0
+                  ? `${unreadMessageCount} unread messages`
+                  : `${item.badge} open`}
+              </span>
             </>
-          )}
+          ) : null}
         </span>
         <span
           className={`font-semibold text-sm whitespace-nowrap transition-opacity duration-200 ${
@@ -109,6 +116,7 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
   const [isMobile, setIsMobile] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
   const asideRef = useRef(null);
   const hoverCapable = !isCoarsePointer;
   const { logout, user } = useAuth();
@@ -178,6 +186,14 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    const onUnreadMessages = (e) => {
+      setUnreadMessageCount(Number(e?.detail?.count || 0));
+    };
+    window.addEventListener('messages:unread', onUnreadMessages);
+    return () => window.removeEventListener('messages:unread', onUnreadMessages);
   }, []);
 
   useEffect(() => {
@@ -268,11 +284,11 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
               <span className="text-[10px] font-bold text-white/60 tracking-wider uppercase px-3 mb-1">
                 MAIN
               </span>
-              <NavList items={navItems} collapsed={false} expanded={true} />
+              <NavList items={navItems} collapsed={false} expanded={true} unreadMessageCount={unreadMessageCount} />
               {bottomItems && bottomItems.length > 0 && (
                 <>
                   <div className="mx-2 my-2 h-px bg-white/10 flex-shrink-0" />
-                  <NavList items={bottomItems} collapsed={false} expanded={true} />
+                  <NavList items={bottomItems} collapsed={false} expanded={true} unreadMessageCount={unreadMessageCount} />
                 </>
               )}
             </nav>
@@ -365,11 +381,11 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
                 MAIN
               </span>
             )}
-            <NavList items={navItems} collapsed={!isExpanded} expanded={isExpanded} />
+            <NavList items={navItems} collapsed={!isExpanded} expanded={isExpanded} unreadMessageCount={unreadMessageCount} />
             {bottomItems && bottomItems.length > 0 && (
               <>
                 <div className="mx-2 my-2 h-px bg-white/10 flex-shrink-0" />
-                <NavList items={bottomItems} collapsed={!isExpanded} expanded={isExpanded} />
+                <NavList items={bottomItems} collapsed={!isExpanded} expanded={isExpanded} unreadMessageCount={unreadMessageCount} />
               </>
             )}
           </nav>
