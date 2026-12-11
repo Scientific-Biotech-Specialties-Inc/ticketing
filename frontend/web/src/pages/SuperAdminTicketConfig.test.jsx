@@ -234,6 +234,18 @@ describe('SuperAdminTicketConfig - SLA business hours', () => {
     expect(await screen.findByLabelText('Timezone')).toHaveValue('Asia/Manila');
   });
 
+  it('lists one timezone per clock and keeps a saved zone outside the short list', async () => {
+    configurationService.getBusinessHoursConfig.mockResolvedValueOnce({ enabled: true, timezone: 'Pacific/Kiritimati', startTime: '09:00', endTime: '17:00', workingDays: [1, 2, 3, 4, 5] });
+    render(<SuperAdminTicketConfig />);
+
+    const select = await screen.findByLabelText('Timezone');
+    const options = Array.from(select.querySelectorAll('option'));
+    expect(options.length).toBeLessThan(40);
+    expect(options.find((o) => o.value === 'Asia/Manila')).toHaveTextContent('(UTC+08:00) Manila, Singapore');
+    expect(options.some((o) => o.value === 'Asia/Singapore')).toBe(false);
+    expect(select).toHaveValue('Pacific/Kiritimati');
+  });
+
   it('confirms before saving business hours, then saves them', async () => {
     render(<SuperAdminTicketConfig />);
     const start = await screen.findByLabelText('Start Time');

@@ -125,19 +125,10 @@ class SLARepository implements SLARepositoryInterface
         }
 
         // 3. Fallback: match any rule for department and priority
-        $rule = DB::table('sla_rules')
-            ->where('department_id', $departmentId)
-            ->whereRaw('LOWER(priority) = ?', [$priorityLower])
-            ->orderByDesc('updated_at')
-            ->orderByDesc('id')
-            ->first();
-
-        if ($rule) {
-            return $rule;
-        }
-
-        // 4. Global priority fallback (any department matching priority)
+        // A department with no rule of its own gets null here, never another department's
+        // rule, so the caller falls through to the system-wide Priority SLA limits.
         return DB::table('sla_rules')
+            ->where('department_id', $departmentId)
             ->whereRaw('LOWER(priority) = ?', [$priorityLower])
             ->orderByDesc('updated_at')
             ->orderByDesc('id')

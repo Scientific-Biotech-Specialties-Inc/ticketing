@@ -836,16 +836,46 @@ const getBrowserTimezone = () => {
   }
 };
 
-const getTimezoneOptions = () => {
-  try {
-    if (typeof Intl.supportedValuesOf === 'function') {
-      const list = Intl.supportedValuesOf('timeZone');
-      return list.includes('Asia/Manila') ? list : ['Asia/Manila', ...list];
-    }
-  } catch {
-    // fall through
-  }
-  return ['Asia/Manila', 'UTC', getBrowserTimezone()].filter((v, i, a) => a.indexOf(v) === i);
+// One entry per distinct clock, not every IANA zone: cities on the same offset and
+// daylight-saving rules count business hours identically. Each entry still saves a
+// real IANA zone, never a bare offset, so regions with daylight saving shift on the
+// right dates. Offsets in the labels are standard time.
+export const TIMEZONE_OPTIONS = [
+  { value: 'Pacific/Honolulu', label: '(UTC-10:00) Hawaii' },
+  { value: 'America/Anchorage', label: '(UTC-09:00) Alaska (DST)' },
+  { value: 'America/Los_Angeles', label: '(UTC-08:00) Los Angeles, Vancouver (DST)' },
+  { value: 'America/Denver', label: '(UTC-07:00) Denver (DST)' },
+  { value: 'America/Chicago', label: '(UTC-06:00) Chicago, Winnipeg (DST)' },
+  { value: 'America/New_York', label: '(UTC-05:00) New York, Toronto (DST)' },
+  { value: 'America/Sao_Paulo', label: '(UTC-03:00) Sao Paulo, Buenos Aires' },
+  { value: 'UTC', label: '(UTC+00:00) UTC' },
+  { value: 'Europe/London', label: '(UTC+00:00) London, Dublin, Lisbon (DST)' },
+  { value: 'Europe/Paris', label: '(UTC+01:00) Paris, Berlin, Madrid, Rome (DST)' },
+  { value: 'Africa/Lagos', label: '(UTC+01:00) Lagos, West Africa' },
+  { value: 'Europe/Athens', label: '(UTC+02:00) Athens, Helsinki, Kyiv (DST)' },
+  { value: 'Africa/Johannesburg', label: '(UTC+02:00) Johannesburg, Harare' },
+  { value: 'Europe/Moscow', label: '(UTC+03:00) Moscow, Istanbul, Riyadh' },
+  { value: 'Asia/Dubai', label: '(UTC+04:00) Dubai, Abu Dhabi' },
+  { value: 'Asia/Karachi', label: '(UTC+05:00) Karachi, Tashkent' },
+  { value: 'Asia/Kolkata', label: '(UTC+05:30) India, Sri Lanka' },
+  { value: 'Asia/Dhaka', label: '(UTC+06:00) Dhaka' },
+  { value: 'Asia/Bangkok', label: '(UTC+07:00) Bangkok, Jakarta, Ho Chi Minh City' },
+  { value: 'Asia/Manila', label: '(UTC+08:00) Manila, Singapore, Hong Kong, Taipei, Perth' },
+  { value: 'Asia/Tokyo', label: '(UTC+09:00) Tokyo, Seoul' },
+  { value: 'Australia/Brisbane', label: '(UTC+10:00) Brisbane, Guam' },
+  { value: 'Australia/Sydney', label: '(UTC+10:00) Sydney, Melbourne (DST)' },
+  { value: 'Pacific/Auckland', label: '(UTC+12:00) Auckland (DST)' },
+];
+
+// A saved or browser zone outside the short list is still shown, under its own name,
+// so an existing setting never silently disappears from the dropdown.
+const getTimezoneOptions = (...extraZones) => {
+  const known = new Set(TIMEZONE_OPTIONS.map((o) => o.value));
+  const extras = extraZones
+    .filter((z) => z && !known.has(z))
+    .filter((z, i, a) => a.indexOf(z) === i)
+    .map((z) => ({ value: z, label: z }));
+  return [...extras, ...TIMEZONE_OPTIONS];
 };
 
 // Convert an "HH:MM" wall time in one timezone to "HH:MM" in another (for today's date).
@@ -1415,7 +1445,6 @@ export default function SuperAdminTicketConfig() {
 
   // SLA business hours (working hours in which SLA minutes are counted)
   const browserTimezone = useMemo(() => getBrowserTimezone(), []);
-  const timezoneOptions = useMemo(() => getTimezoneOptions(), []);
   const [businessHours, setBusinessHours] = useState(DEFAULT_BUSINESS_HOURS);
   const [savedBusinessHours, setSavedBusinessHours] = useState(DEFAULT_BUSINESS_HOURS);
   const [businessHoursLoading, setBusinessHoursLoading] = useState(true);
@@ -8816,7 +8845,7 @@ export default function SuperAdminTicketConfig() {
                         <Info size={14} />
                       </button>
                       <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden w-80 rounded-xl bg-gray-900 p-3 text-center text-xs text-white shadow-xl group-hover:block z-50 leading-relaxed">
-                        Fallback response and resolution targets used only when no Branch SLA or Department/Priority SLA rule matches.
+                        Last-resort response and resolution targets, used only for a priority with no Priority SLA limits of its own and no matching Branch SLA or Department SLA rule.
                         <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
                       </div>
                     </div>
@@ -8869,7 +8898,7 @@ export default function SuperAdminTicketConfig() {
               </div>
 
               <p className="text-xs text-gray-500 mt-5 pt-3 border-t border-gray-100 leading-relaxed">
-                Branch SLAs and Department/Priority SLA rules always apply first. This Default SLA Policy is only used as a fallback when no rule matches a ticket.
+                Branch SLAs, Department SLA rules and each priority's own Priority SLA limits always apply first. This Default SLA Policy only covers a priority that has no limits set.
               </p>
             </div>
           </div>
@@ -9398,7 +9427,7 @@ export default function SuperAdminTicketConfig() {
             <div className="rounded-xl border border-blue-100 bg-blue-50/80 p-4 text-xs text-blue-900 flex items-start gap-2.5" data-testid="sla-precedence-note">
               <Info size={16} className="shrink-0 text-blue-600 mt-0.5" />
               <p className="leading-relaxed">
-                <span className="font-bold">SLA Resolution Precedence:</span> Policies are evaluated sequentially. The first match applies: (1) Branch Category × Priority Policy, (2) Branch Priority Override, (3) Department SLA Rule, and (4) Default SLA Policy.
+                <span className="font-bold">SLA Resolution Precedence:</span> Policies are evaluated sequentially. The first match applies: (1) Branch Category × Priority Policy, (2) Branch Priority Override, (3) Department SLA Rule, (4) Priority SLA limits, and (5) Default SLA Policy, for a priority with no limits set.
               </p>
             </div>
 
@@ -10339,8 +10368,8 @@ export default function SuperAdminTicketConfig() {
                         onChange={(e) => setBusinessHours((prev) => ({ ...prev, timezone: e.target.value }))}
                         className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium outline-none focus:ring-2 focus:ring-[#252578]"
                       >
-                        {(timezoneOptions.includes(businessHours.timezone) ? timezoneOptions : [businessHours.timezone, ...timezoneOptions]).map((tz) => (
-                          <option key={tz} value={tz}>{tz}</option>
+                        {getTimezoneOptions(businessHours.timezone, browserTimezone).map((tz) => (
+                          <option key={tz.value} value={tz.value}>{tz.label}</option>
                         ))}
                       </select>
                       {businessHours.timezone !== browserTimezone && (
