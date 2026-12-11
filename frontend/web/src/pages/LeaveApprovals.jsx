@@ -13,6 +13,7 @@ import {
 import { PageHeader } from '@/components/ui/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ConfirmationModal } from '@/components/ui/confirmation-modal';
 import SkeletonLoader from '@/components/SkeletonLoader';
 import LeaveHandoverPanel from '@/components/leave/LeaveHandoverPanel';
 import {
@@ -49,6 +50,7 @@ export default function LeaveApprovals() {
   const [error, setError] = useState('');
   const [banner, setBanner] = useState('');
   const [actingId, setActingId] = useState(null);
+  const [pendingDecision, setPendingDecision] = useState(null);
   const [noteById, setNoteById] = useState({});
   const [expanded, setExpanded] = useState({});
   const [focusTick, setFocusTick] = useState(0);
@@ -267,7 +269,7 @@ export default function LeaveApprovals() {
                           variant="outline"
                           size="sm"
                           disabled={isActing}
-                          onClick={() => handleDecision(req, 'reject')}
+                          onClick={() => setPendingDecision({ req, action: 'reject' })}
                           className="flex-1 sm:flex-initial border-red-200 text-red-700 hover:bg-red-50 cursor-pointer gap-1"
                         >
                           {isActing ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}
@@ -278,7 +280,7 @@ export default function LeaveApprovals() {
                           size="sm"
                           disabled={isActing || ticketsBlockApproval}
                           title={ticketsBlockApproval ? 'Hand over every open ticket first' : undefined}
-                          onClick={() => handleDecision(req, 'approve')}
+                          onClick={() => setPendingDecision({ req, action: 'approve' })}
                           className="flex-1 sm:flex-initial bg-[#252578] hover:bg-[#1b1b5e] text-white cursor-pointer gap-1 disabled:cursor-not-allowed"
                         >
                           {isActing ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
@@ -324,6 +326,25 @@ export default function LeaveApprovals() {
           })}
         </div>
       )}
+      <ConfirmationModal
+        isOpen={Boolean(pendingDecision)}
+        onClose={() => { if (!actingId) setPendingDecision(null); }}
+        onConfirm={async () => {
+          if (!pendingDecision) return;
+          const { req, action } = pendingDecision;
+          await handleDecision(req, action);
+          setPendingDecision(null);
+        }}
+        loading={Boolean(pendingDecision && actingId === pendingDecision.req?.id)}
+        variant={pendingDecision?.action === 'approve' ? 'primary' : 'destructive'}
+        title={pendingDecision?.action === 'approve' ? 'Approve Leave Request?' : 'Reject Leave Request?'}
+        description={
+          pendingDecision?.action === 'approve'
+            ? `Approve ${pendingDecision.req?.employee_name}'s leave request (${pendingDecision.req?.start_date} to ${pendingDecision.req?.end_date})?`
+            : `Reject ${pendingDecision?.req?.employee_name}'s leave request (${pendingDecision?.req?.start_date} to ${pendingDecision?.req?.end_date})?`
+        }
+        confirmLabel={pendingDecision?.action === 'approve' ? 'Confirm Approve' : 'Confirm Reject'}
+      />
     </div>
   );
 }

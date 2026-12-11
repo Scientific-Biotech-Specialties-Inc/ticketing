@@ -13,6 +13,7 @@ export default function BoundedSelect({
   disabled = false,
   hasError = false,
   searchable = false,
+  hideSearch = false,
   required = false,
   triggerClassName = '',
 }) {
@@ -51,7 +52,7 @@ export default function BoundedSelect({
   }, [isOpen, onBlur]);
 
   const query = searchQuery.trim().toLowerCase();
-  const showSearch = searchable || allOptions.length > 6;
+  const showSearch = !hideSearch && (searchable || allOptions.length > 6);
 
   const filteredGroups = groups
     ? groups

@@ -41,6 +41,7 @@ import { DataTableSkeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import BoundedSelect from '@/components/BoundedSelect';
 import SecurityIncidentModal from '@/components/security/SecurityIncidentModal';
 import SystemAlertModal from '@/components/security/SystemAlertModal';
 import {
@@ -490,16 +491,17 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
               </select>
 
               {/* Dynamic Action Filter */}
-              <select
-                value={filterAction}
-                onChange={(e) => setFilterAction(e.target.value)}
-                className="h-9 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-              >
-                <option value="">All Actions</option>
-                {actionOptions.map((a) => (
-                  <option key={a} value={a}>{humanize(a)}</option>
-                ))}
-              </select>
+              <div className="flex-1 min-w-[140px]">
+                <BoundedSelect
+                  aria-label="Filter by action"
+                  value={filterAction}
+                  onChange={(val) => setFilterAction(val)}
+                  placeholder="All Actions"
+                  hideSearch
+                  options={actionOptions.map((a) => ({ value: a, label: humanize(a) }))}
+                  triggerClassName="h-9 rounded-lg border-border bg-card px-3 py-0 text-xs font-normal"
+                />
+              </div>
 
               {/* Dynamic Actor Filter */}
               <select
