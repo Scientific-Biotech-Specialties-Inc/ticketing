@@ -261,7 +261,27 @@ class GeminiService
             }
 
             $responseData = $response->json();
-            $rawText = $responseData['candidates'][0]['content']['parts'][0]['text'] ?? '';
+            $rawText = $this->replyText($responseData, 'chat');
+
+            // Now and then a reply arrives as a word or two ("Step") with the rest missing. Ask once
+            // more and keep the longer answer, so the customer does not have to retry by hand.
+            if ($this->looksCutShort($rawText, $responseData)) {
+                Log::warning('Gemini chat reply looked cut short; retrying once', [
+                    'finish_reason' => $responseData['candidates'][0]['finishReason'] ?? null,
+                    'words' => $this->wordCount($rawText),
+                ]);
+                try {
+                    $retry = Http::withHeaders($this->requestHeaders())->connectTimeout($this->connectTimeout)->timeout($this->timeout)->post($url, $payload);
+                    if ($retry->successful()) {
+                        $retryText = $this->replyText($retry->json(), 'chat retry');
+                        if ($this->wordCount($retryText) > $this->wordCount($rawText)) {
+                            $rawText = $retryText;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('Gemini chat retry failed; keeping the first reply: ' . $e->getMessage());
+                }
+            }
 
             if (empty($rawText)) {
                 return $this->fallbackToManual($messages, 'Empty response from Gemini.');
@@ -604,7 +624,7 @@ class GeminiService
                     ->post($url, $payload);
 
                 if ($response->successful()) {
-                    $raw = $response->json('candidates.0.content.parts.0.text') ?? '';
+                    $raw = $this->replyText($response->json(), 'department classification');
                     if (preg_match('/\{[\s\S]*\}/', $raw, $m)) {
                         $data = json_decode($m[0], true);
                         if (is_array($data) && isset($data['department'])) {
@@ -714,7 +734,7 @@ class GeminiService
             }
 
             if ($response->successful()) {
-                $raw = $response->json('candidates.0.content.parts.0.text') ?? '';
+                $raw = $this->replyText($response->json(), 'category classification');
                 if (preg_match('/\{[\s\S]*\}/', $raw, $m)) {
                     $data = json_decode($m[0], true);
                     $picked = is_array($data) ? ($data['category_id'] ?? null) : null;
@@ -792,6 +812,68 @@ class GeminiService
                 : 'Your problem description indicates physical machinery or hardware maintenance. Equipment selection is required.',
             'source' => 'heuristic'
         ];
+    }
+
+    /**
+     * The full text of Gemini's first candidate.
+     *
+     * Gemini can split one answer across several parts, so reading only the first part can leave
+     * a single word such as "Step". All text parts are joined in order; thought parts are skipped
+     * because they are the model's reasoning, not its answer. A stop reason other than STOP is
+     * logged, since it means the answer may be incomplete.
+     */
+    protected function replyText(?array $responseData, string $call): string
+    {
+        $candidate = $responseData['candidates'][0] ?? null;
+        if (!is_array($candidate)) {
+            return '';
+        }
+
+        $text = '';
+        foreach ((array) ($candidate['content']['parts'] ?? []) as $part) {
+            if (!is_array($part) || !empty($part['thought']) || !isset($part['text']) || !is_string($part['text'])) {
+                continue;
+            }
+            $text .= $part['text'];
+        }
+
+        $finishReason = $candidate['finishReason'] ?? null;
+        if ($finishReason !== null && $finishReason !== 'STOP') {
+            Log::warning('Gemini reply stopped early', [
+                'call' => $call,
+                'finish_reason' => $finishReason,
+                'parts' => count((array) ($candidate['content']['parts'] ?? [])),
+                'chars' => mb_strlen($text),
+            ]);
+        }
+
+        return $text;
+    }
+
+    /**
+     * Whether a chat reply is too short to be a real answer, or Gemini says it stopped early.
+     * Every real reply has troubleshooting steps or a full sentence, so under three words is a
+     * fragment. An empty reply is left to the caller, which hands the customer a manual ticket.
+     */
+    protected function looksCutShort(string $text, ?array $responseData): bool
+    {
+        if (trim($text) === '') {
+            return false;
+        }
+
+        $finishReason = $responseData['candidates'][0]['finishReason'] ?? null;
+        if (in_array($finishReason, ['MAX_TOKENS', 'RECITATION', 'OTHER'], true)) {
+            return true;
+        }
+
+        return $this->wordCount($text) < 3;
+    }
+
+    protected function wordCount(string $text): int
+    {
+        $words = preg_split('/\s+/u', trim($text), -1, PREG_SPLIT_NO_EMPTY);
+
+        return is_array($words) ? count($words) : 0;
     }
 
     /**
