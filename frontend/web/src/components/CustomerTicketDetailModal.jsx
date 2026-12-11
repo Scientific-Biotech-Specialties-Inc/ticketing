@@ -42,6 +42,7 @@ import {
   getMessagesPath,
   resolveTicketSlaDueDate,
   formatTicketResponseSla,
+  withoutMessageDuplicates,
 } from './ticket-modal';
 import { isFeedbackFormEnabled } from '@/data/mockFeedbackData';
 import { getWindowConfiguration, getCachedWindowConfiguration } from '@/services/configurationService';
@@ -444,7 +445,7 @@ export default function CustomerTicketDetailModal({
   }, [ticketNumericId]);
 
   const allFiles = useMemo(() => {
-    return [...normalizedAttachments, ...messageFiles, ...proofFiles];
+    return [...withoutMessageDuplicates(normalizedAttachments, messageFiles), ...messageFiles, ...proofFiles];
   }, [normalizedAttachments, messageFiles, proofFiles]);
 
   const loadTimeline = useCallback(async () => {
@@ -587,6 +588,14 @@ export default function CustomerTicketDetailModal({
   const hasAssignment =
     assignee.isAssigned ||
     (Array.isArray(effectiveTicket?.assigned) && effectiveTicket.assigned.length > 0);
+
+  // A reopened ticket goes back to Customer Service with no assignee. Its status reads
+  // In Progress, but the stepper must not show it as Assigned until someone is assigned again.
+  const stepperStatus = String(effectiveTicket?.status || '').trim().toLowerCase();
+  const awaitingReassignment =
+    !hasAssignment &&
+    (stepperStatus === 'reopened' ||
+      (stepperStatus === 'in progress' && String(effectiveTicket?.in_progress_owner || '').toLowerCase() === 'cs'));
 
   if (!effectiveTicket) return null;
 
@@ -799,6 +808,7 @@ export default function CustomerTicketDetailModal({
           <StatusStepper
             status={effectiveTicket.status}
             isAssigned={hasAssignment}
+            activeStepIndex={awaitingReassignment ? 0 : null}
           />
 
           {/* Plain-Language Status Alert Banner */}

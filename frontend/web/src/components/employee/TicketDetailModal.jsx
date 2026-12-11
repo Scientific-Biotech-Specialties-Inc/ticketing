@@ -37,6 +37,7 @@ import {
   StaffTimelineView,
   resolveTicketSlaDueDate,
   formatTicketResponseSla,
+  withoutMessageDuplicates,
 } from '../ticket-modal';
 import { mergeLiveTicket } from '@/hooks/useLiveTicket';
 import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
@@ -206,14 +207,13 @@ export default function TicketDetailModal({
     const list = [];
     const ticketDate = currentTicket?.date_created || currentTicket?.created_at || currentTicket?.date;
     if (Array.isArray(currentTicket.attachments)) {
-      currentTicket.attachments.forEach((item, idx) => {
-        list.push({
-          ...(typeof item === 'string' ? { name: item, url: item } : item),
-          id: item?.id || item?.attachment_id || `att-${idx}`,
-          source: item?.source || 'ticket',
-          created_at: item?.created_at || item?.uploaded_at || ticketDate,
-        });
-      });
+      const ticketFiles = currentTicket.attachments.map((item, idx) => ({
+        ...(typeof item === 'string' ? { name: item, url: item } : item),
+        id: item?.id || item?.attachment_id || `att-${idx}`,
+        source: item?.source || 'ticket',
+        created_at: item?.created_at || item?.uploaded_at || ticketDate,
+      }));
+      list.push(...withoutMessageDuplicates(ticketFiles, messageFiles));
     }
     if (Array.isArray(messageFiles)) {
       list.push(...messageFiles);

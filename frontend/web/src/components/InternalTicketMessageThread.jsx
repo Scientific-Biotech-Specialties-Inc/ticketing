@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { downloadAttachment } from '@/utils/attachmentFiles';
+import MessageImageAttachment from '@/components/messaging/MessageImageAttachment';
 import {
   MessageSquare,
   Send,
@@ -498,32 +499,12 @@ export default function InternalTicketMessageThread({
 
                         if (isImageAtt && attUrl) {
                           return (
-                            <div key={attIdx} className="space-y-1.5">
-                              <div className="overflow-hidden rounded-xl border border-white/20 bg-black/5 max-w-[280px] sm:max-w-[340px]">
-                                <img
-                                  src={attUrl}
-                                  alt={attName}
-                                  loading="lazy"
-                                  className="w-full max-h-[240px] object-contain bg-white/95 rounded-t-xl block"
-                                />
-                                <div
-                                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] ${
-                                    isMine ? 'bg-white/10 text-white' : 'bg-background text-foreground border-t border-border'
-                                  }`}
-                                >
-                                  <span className="truncate font-medium">{attName}</span>
-                                  <a
-                                    href={attUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="shrink-0 opacity-80 hover:opacity-100"
-                                    title={`Download ${attName}`}
-                                  >
-                                    <Download className="w-3.5 h-3.5" />
-                                  </a>
-                                </div>
-                              </div>
-                            </div>
+                            <MessageImageAttachment
+                              key={attIdx}
+                              fileUrl={attUrl}
+                              fileName={attName}
+                              isMine={isMine}
+                            />
                           );
                         }
 

@@ -107,6 +107,29 @@ export const isQuarantinedFile = (file) => {
 };
 
 /**
+ * Drop ticket attachments that are really chat uploads. attachment-service binds a chat
+ * upload to its ticket, so the ticket's attachment list repeats every file sent in messages;
+ * the message entry is kept because it carries the sender. Matches on the shared attachment
+ * id, or on the stored path when an id is missing.
+ */
+export const withoutMessageDuplicates = (ticketFiles, messageFiles) => {
+  if (!Array.isArray(ticketFiles)) return [];
+  if (!Array.isArray(messageFiles) || messageFiles.length === 0) return ticketFiles;
+  const ids = new Set();
+  const urls = new Set();
+  messageFiles.forEach((f) => {
+    if (f?.id !== undefined && f?.id !== null) ids.add(String(f.id));
+    const url = getFileUrl(f);
+    if (url) urls.add(url);
+  });
+  return ticketFiles.filter((f) => {
+    if (f?.id !== undefined && f?.id !== null && ids.has(String(f.id))) return false;
+    const url = getFileUrl(f);
+    return !(url && urls.has(url));
+  });
+};
+
+/**
  * 4-Step Stepper Definition
  */
 export const STEPPER_STEPS = [
