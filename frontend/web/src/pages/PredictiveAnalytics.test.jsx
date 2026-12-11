@@ -176,6 +176,30 @@ describe('PredictiveAnalytics Component Tests', () => {
     expect(issueValue.className).not.toContain('truncate');
   });
 
+  it('ranks issues and equipment by incident count, not by the growth order the server sends', () => {
+    const payload = livePayload({
+      recurring_issues: {
+        categories: [
+          { item_name: 'Hardware', recent_frequency: 13, change_percentage: 153 },
+          { item_name: 'Software', recent_frequency: 15, change_percentage: 40 },
+          { item_name: 'Service', recent_frequency: 32, change_percentage: 10 },
+        ],
+        machines: [
+          { item_name: 'Hematology Analyzer', recent_frequency: 6 },
+          { item_name: 'Heart Monitor', recent_frequency: 7 },
+        ],
+      },
+    });
+
+    render(<PredictiveAnalytics selectedPreset="Next 7 Days" analyticsData={payload} branch={mockBranch} />);
+
+    expect(screen.getByText(/Service issues have the highest statistical recurrence rate/i)).toBeInTheDocument();
+    expect(screen.getByText('+10% Frequency Growth')).toBeInTheDocument();
+    expect(screen.getByText(/Heart Monitor exhibits the highest recurrence or failure indicator \(7 incidents\)/i)).toBeInTheDocument();
+    const [issueBar] = screen.getAllByTestId('bar-chart');
+    expect(JSON.parse(issueBar.dataset.labels)).toEqual(['Service', 'Software', 'Hardware']);
+  });
+
   it('uses live volume_forecast entries for projected totals, peak, and underlying data when provided', () => {
     render(
       <PredictiveAnalytics
