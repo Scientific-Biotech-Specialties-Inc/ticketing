@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Http;
 use App\Jobs\DispatchTicketCreatedSideEffectsJob;
 use App\Models\Client;
 use App\Services\CategoryVisibilityService;
+use App\Services\DuplicateTicketGuard;
 use App\Services\SLAService;
 use App\Services\TicketCacheService;
 use App\Services\TicketLimitService;
@@ -111,7 +112,16 @@ class CreateTicketAction
             $ticketId = $this->ticketLimitService->createWithinLimit(
                 $clientId,
                 false,
-                fn () => DB::table('tickets')->insertGetId($ticketData)
+                function () use ($ticketData) {
+                    // Same machine and same problem as a ticket still being worked: refuse it.
+                    app(DuplicateTicketGuard::class)->assertNotDuplicate(
+                        $ticketData['machine_ID'],
+                        (string) $ticketData['title'],
+                        (string) $ticketData['description']
+                    );
+
+                    return DB::table('tickets')->insertGetId($ticketData);
+                }
             );
 
             try {

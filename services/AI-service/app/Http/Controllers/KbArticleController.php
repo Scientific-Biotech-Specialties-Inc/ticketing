@@ -12,6 +12,7 @@ use App\Models\KbEmbedding;
 use App\Services\RagService;
 use App\Services\AuditLoggingService;
 use App\Services\ClamAVScanner;
+use App\Services\KbDuplicateGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -91,6 +92,19 @@ class KbArticleController extends Controller
     /**
      * Shared error response for indexing failures (502) and a held index lock (409).
      */
+    /**
+     * 409 response naming the article that already covers this content.
+     */
+    protected function duplicateResponse(KbArticle $existing): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'error_code' => 'DUPLICATE_ARTICLE',
+            'message' => app(KbDuplicateGuard::class)->message($existing),
+            'existing_article_id' => $existing->id,
+        ], 409);
+    }
+
     protected function indexingErrorResponse(\Throwable $e, KbArticle $article): JsonResponse
     {
         if ($e instanceof IndexingInProgressException) {
@@ -327,6 +341,15 @@ class KbArticleController extends Controller
             $size = sprintf('%.1f KB', max(strlen($content) / 1024, 0.1));
         }
 
+        $duplicate = app(KbDuplicateGuard::class)->findDuplicate($validated['title'], $validated['machine'] ?? null, $content);
+        if ($duplicate !== null) {
+            if ($storedPath) {
+                Storage::disk('public')->delete($storedPath);
+            }
+
+            return $this->duplicateResponse($duplicate);
+        }
+
         $tags = $validated['tags'] ?? [];
         if (is_string($tags)) {
             $tags = array_values(array_filter(array_map('trim', explode(',', $tags))));
@@ -445,6 +468,18 @@ class KbArticleController extends Controller
         unset($validated['status'], $validated['processing_status']);
 
         $article->fill($validated);
+
+        if ($article->isDirty(['title', 'machine', 'content'])) {
+            $duplicate = app(KbDuplicateGuard::class)->findDuplicate(
+                (string) $article->title,
+                $article->machine,
+                $article->content,
+                (int) $article->id
+            );
+            if ($duplicate !== null) {
+                return $this->duplicateResponse($duplicate);
+            }
+        }
 
         // Capture old -> new values for the audit trail before saving. Long text bodies are
         // flagged as changed rather than copied, to keep the audit row small.
@@ -761,6 +796,15 @@ class KbArticleController extends Controller
             ], 422);
         }
 
+        // Extract before touching the stored file so a duplicate upload leaves the article as it was.
+        $extractedContent = $this->extractTextFromFile($file, $ext);
+        if (!empty($extractedContent)) {
+            $duplicate = app(KbDuplicateGuard::class)->findDuplicate('', null, $extractedContent, (int) $article->id);
+            if ($duplicate !== null) {
+                return $this->duplicateResponse($duplicate);
+            }
+        }
+
         // 2. Remove old physical file if exists
         $this->ragService->deleteArticleFiles($article);
 
@@ -768,8 +812,7 @@ class KbArticleController extends Controller
         $safeName = $article->id . '_' . time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', $file->getClientOriginalName());
         $storedPath = $file->storeAs('kb_articles', $safeName, 'public');
 
-        // 4. Extract content
-        $extractedContent = $this->extractTextFromFile($file, $ext);
+        // 4. Apply the extracted content
         if (!empty($extractedContent)) {
             $article->content = $extractedContent;
             // Update description if previous was empty or generic
@@ -1117,6 +1160,8 @@ class KbArticleController extends Controller
         $importedArticles = [];
         $failedCount = 0;
         $indexFailedCount = 0;
+        $duplicateCount = 0;
+        $seenTitleKeys = [];
         $groupedArticles = [];
         $currentArticle = null;
 
@@ -1235,6 +1280,15 @@ class KbArticleController extends Controller
             $fullContent = implode("\n\n", $contentBlocks);
             $description = !empty($symptoms) ? mb_substr($symptoms, 0, 250) : "SOP imported from CSV";
 
+            // Skip rows already in the knowledge base or repeated earlier in this same file.
+            $duplicateGuard = app(KbDuplicateGuard::class);
+            $titleKey = $duplicateGuard->titleKey($title, $machine);
+            if (isset($seenTitleKeys[$titleKey]) || $duplicateGuard->findDuplicate($title, $machine, $fullContent) !== null) {
+                $duplicateCount++;
+                continue;
+            }
+            $seenTitleKeys[$titleKey] = true;
+
             // Parse tags
             $tags = [];
             if (!empty($tagsRaw)) {
@@ -1281,9 +1335,11 @@ class KbArticleController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => "Successfully imported " . count($importedArticles) . " knowledge articles from CSV.",
+            'message' => "Successfully imported " . count($importedArticles) . " knowledge articles from CSV."
+                . ($duplicateCount > 0 ? " Skipped {$duplicateCount} duplicate article" . ($duplicateCount === 1 ? '' : 's') . '.' : ''),
             'count' => count($importedArticles),
             'skipped' => $failedCount,
+            'duplicates' => $duplicateCount,
             'index_failed' => $indexFailedCount,
             'data' => $importedArticles,
         ], 201);

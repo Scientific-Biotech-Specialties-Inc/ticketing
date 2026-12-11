@@ -377,11 +377,20 @@ class TicketService
 
         $ticketData['origin'] = $validated['origin'] ?? 'manual';
 
-        $ticketId = $this->ticketLimitService->createWithinLimit(
+        $ticketId = DB::transaction(fn () => $this->ticketLimitService->createWithinLimit(
             $clientId,
             false,
-            fn () => DB::table('tickets')->insertGetId($ticketData)
-        );
+            function () use ($ticketData) {
+                // Same machine and same problem as a ticket still being worked: refuse it.
+                app(DuplicateTicketGuard::class)->assertNotDuplicate(
+                    $ticketData['machine_ID'],
+                    (string) $ticketData['title'],
+                    (string) $ticketData['description']
+                );
+
+                return DB::table('tickets')->insertGetId($ticketData);
+            }
+        ));
 
         try {
             $priorityName = DB::table('ticket_priorities')->where('priority_ID', $priorityId)->value('priority_name') ?? 'Low';
