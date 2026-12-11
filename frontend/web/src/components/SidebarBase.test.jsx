@@ -113,4 +113,29 @@ describe('SidebarBase toggle-sidebar behavior', () => {
     });
     expect(nav.className).toContain('-translate-x-full');
   });
+
+  it('shows the unread message dot on the messages nav item and hides it when count reaches 0', () => {
+    const itemsWithMessages = [
+      ...navItems,
+      { name: 'Messages', path: '/cs/messages', icon: <span>M</span> },
+    ];
+
+    render(
+      <MemoryRouter>
+        <SidebarBase navItems={itemsWithMessages} />
+      </MemoryRouter>
+    );
+
+    expect(screen.queryByText(/unread messages/i)).not.toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('messages:unread', { detail: { count: 2 } }));
+    });
+    expect(screen.getByText('2 unread messages')).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('messages:unread', { detail: { count: 0 } }));
+    });
+    expect(screen.queryByText(/unread messages/i)).not.toBeInTheDocument();
+  });
 });

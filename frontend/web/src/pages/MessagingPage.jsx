@@ -27,7 +27,13 @@ import {
   getTicketDetails,
   updateTicket,
   getManagerTickets,
+  getNotifications,
+  markNotificationRead,
 } from '@/services/ticketService';
+import {
+  groupUnreadMessageNotifications,
+  dispatchUnreadMessageCount,
+} from '@/utils/unreadMessages';
 import { getMessagingConfiguration, getWindowConfiguration } from '@/services/configurationService';
 import axiosInstance from '@/api/axiosInstance';
 import { AI_API_URL } from '@/config/api.config';
@@ -149,6 +155,34 @@ export default function MessagingPage() {
   const [csFilter, setCsFilter] = useState('external');
   const [conversationTab, setConversationTab] = useState('active'); // 'active' | 'archived'
   const [reopening, setReopening] = useState(false);
+  const [unreadByTicketId, setUnreadByTicketId] = useState(() => new Map());
+  const unmatchedUnreadRef = useRef(0);
+  const markingTicketIdsRef = useRef(new Set());
+
+  const loadUnreadMessageNotifications = useCallback(async () => {
+    if (typeof getNotifications !== 'function') return;
+    try {
+      const data = await getNotifications();
+      const list = data?.notifications || [];
+      const { totalUnread, byTicketId, unmatchedCount } = groupUnreadMessageNotifications(list);
+      unmatchedUnreadRef.current = unmatchedCount;
+      setUnreadByTicketId(byTicketId);
+      dispatchUnreadMessageCount(totalUnread);
+    } catch {
+      // Non-critical: leave existing unread state intact on transient fetch errors.
+    }
+  }, []);
+
+  useEffect(() => {
+    loadUnreadMessageNotifications();
+    const handleNotificationsUpdated = () => {
+      loadUnreadMessageNotifications();
+    };
+    window.addEventListener('notifications:updated', handleNotificationsUpdated);
+    return () => {
+      window.removeEventListener('notifications:updated', handleNotificationsUpdated);
+    };
+  }, [loadUnreadMessageNotifications]);
 
   // Live presence heartbeat for currently active ticket thread (suppresses in-app notification alerts for viewer)
   useEffect(() => {
@@ -506,6 +540,44 @@ export default function MessagingPage() {
     const numId = Number(String(selectedContactId).replace(/\D/g, ''));
     return contacts.find(c => c.id === selectedContactId || (numId && Number(c.ticket_ID) === numId));
   }, [contacts, selectedContactId]);
+
+  // Mark unread message notifications for the active conversation as read once its thread loads.
+  useEffect(() => {
+    if (!selectedContact || messagesLoading) return;
+    const numericTicketId = Number(
+      selectedContact.ticket_ID || String(selectedContact.id || '').replace(/\D/g, '')
+    );
+    if (!numericTicketId) return;
+
+    const unreadIds = unreadByTicketId.get(numericTicketId);
+    if (!unreadIds || unreadIds.length === 0) return;
+    if (markingTicketIdsRef.current.has(numericTicketId)) return;
+
+    markingTicketIdsRef.current.add(numericTicketId);
+
+    setUnreadByTicketId((prev) => {
+      const next = new Map(prev);
+      next.delete(numericTicketId);
+      let remaining = unmatchedUnreadRef.current;
+      for (const ids of next.values()) {
+        remaining += ids.length;
+      }
+      dispatchUnreadMessageCount(remaining);
+      return next;
+    });
+
+    if (typeof markNotificationRead === 'function') {
+      Promise.allSettled(unreadIds.map((id) => markNotificationRead(id)))
+        .then(() => {
+          window.dispatchEvent(new Event('notifications:updated'));
+        })
+        .finally(() => {
+          markingTicketIdsRef.current.delete(numericTicketId);
+        });
+    } else {
+      markingTicketIdsRef.current.delete(numericTicketId);
+    }
+  }, [selectedContact, messagesLoading, unreadByTicketId]);
 
   // An escalation manager reads the thread but joins before posting; the join leaves a system message.
   const hasJoinedConversation = useMemo(
@@ -1270,38 +1342,71 @@ export default function MessagingPage() {
                 )}
               </div>
             ) : (
-              displayedContacts.map((contact, cIdx) => (
-                <button
-                  key={contact.id ? `contact-${contact.id}` : `contact-idx-${cIdx}`}
-                  onClick={() => handleSelectContact(contact.id)}
-                  className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-all hover:bg-gray-50 border-b border-gray-50 cursor-pointer ${
-                    selectedContactId === contact.id ? 'bg-[#252578]/5' : ''
-                  }`}
-                >
-                  <div className="relative shrink-0">
-                    <Avatar name={contact.subtitle} />
-                    {!contact.isArchived && (
-                      <span
-                        className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-green-500 ring-2 ring-white"
-                        title="Active CS"
-                        aria-label="Active CS"
-                      />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-gray-800 truncate">
-                        {contact.displayTitle}
-                      </span>
+              displayedContacts.map((contact, cIdx) => {
+                const numericContactTicketId = Number(
+                  contact.ticket_ID || String(contact.id || '').replace(/\D/g, '')
+                );
+                const unreadIds = numericContactTicketId
+                  ? unreadByTicketId.get(numericContactTicketId) || []
+                  : [];
+                const isUnread = unreadIds.length > 0;
+                const isSelected = selectedContactId === contact.id;
+
+                return (
+                  <button
+                    key={contact.id ? `contact-${contact.id}` : `contact-idx-${cIdx}`}
+                    onClick={() => handleSelectContact(contact.id)}
+                    className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-all border-b border-gray-50 cursor-pointer ${
+                      isUnread && isSelected
+                        ? 'bg-[#252578]/10 border-l-4 border-l-[#2E85D8]'
+                        : isUnread
+                          ? 'bg-[#2E85D8]/10 hover:bg-[#2E85D8]/15 border-l-4 border-l-[#2E85D8]'
+                          : isSelected
+                            ? 'bg-[#252578]/5 hover:bg-gray-50'
+                            : 'hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <Avatar name={contact.subtitle} />
+                      {!contact.isArchived && (
+                        <span
+                          className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-green-500 ring-2 ring-white"
+                          title="Active CS"
+                          aria-label="Active CS"
+                        />
+                      )}
                     </div>
-                    <div className="flex items-center justify-between mt-0.5">
-                      <span className="text-xs text-gray-500 truncate">
-                        {contact.subtitle}
-                      </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-sm truncate ${
+                            isUnread ? 'font-bold text-[#252578]' : 'font-semibold text-gray-800'
+                          }`}
+                        >
+                          {contact.displayTitle}
+                        </span>
+                        {isUnread && (
+                          <span
+                            className="shrink-0 inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#2E85D8] text-white text-[10px] font-bold"
+                            aria-label={`${unreadIds.length} unread`}
+                          >
+                            {unreadIds.length}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between mt-0.5">
+                        <span
+                          className={`text-xs truncate ${
+                            isUnread ? 'font-medium text-slate-700' : 'text-gray-500'
+                          }`}
+                        >
+                          {contact.subtitle}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
