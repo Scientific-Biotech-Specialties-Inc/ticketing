@@ -105,7 +105,8 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
       log.action === 'System Alert' ||
       log.action === 'Alert Burst' ||
       log.incident_id ||
-      /malware|quarantine|threat|infected|system alert/i.test((log.action || '') + ' ' + (log.details || ''))
+      /malware|quarantine|threat|infected/i.test((log.action || '') + ' ' + (log.details || '')) ||
+      /system alert/i.test(log.action || '')
     );
   }, []);
 
@@ -762,9 +763,9 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
                                   </span>
                                 )}
                                 {log.burst_count > 1 && (
-                                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
+                                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1" title="Occurrence number within this incident">
                                     <Layers size={10} />
-                                    +{log.burst_count} bursts
+                                    Occurrence {log.burst_count}
                                   </span>
                                 )}
                               </div>

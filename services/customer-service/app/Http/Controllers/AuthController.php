@@ -469,6 +469,12 @@ class AuthController extends Controller
         ]);
     }
 
+    /**
+     * Seconds after a rotation during which the just-revoked refresh token is still accepted,
+     * so concurrent refreshes from several tabs are not mistaken for token theft.
+     */
+    private const REFRESH_ROTATION_GRACE_SECONDS = 30;
+
     public function refresh(Request $request)
     {
         $raw = $request->cookie('refresh_token');
@@ -483,8 +489,17 @@ class AuthController extends Controller
             return response()->json(['message' => 'Invalid or expired refresh token'], 401);
         }
 
+        // Two browser tabs share the refresh cookie, so when their access tokens expire together
+        // both post the same refresh token: one rotates it and the other arrives holding the token
+        // that was revoked a moment earlier. A replay inside this short window is that race, not
+        // theft, so it gets a fresh access token without rotating again. The winning response has
+        // already set the new cookie, so it is left untouched here.
+        $withinRotationGrace = $rt->is_revoked
+            && $rt->updated_at
+            && $rt->updated_at->gt(now()->subSeconds(self::REFRESH_ROTATION_GRACE_SECONDS));
+
         // Token reuse detection (AC-5): If presented token is already revoked, purge all tokens & alert
-        if ($rt->is_revoked) {
+        if ($rt->is_revoked && !$withinRotationGrace) {
             Log::warning('Security breach detected: Revoked refresh token reuse attempt', [
                 'token_id' => $rt->id,
                 'client_id' => $rt->client_id,
@@ -548,6 +563,16 @@ class AuthController extends Controller
         }
 
         $user = $client ?: $employee;
+
+        if ($withinRotationGrace) {
+            return response()->json([
+                'token' => $user->createToken($user instanceof Employee ? 'employee' : 'client')->accessToken,
+                'user' => $user,
+                'is_first_login' => $user instanceof Employee
+                    ? $user->password_change_at === null
+                    : optional($user->credential)->password_change_at === null,
+            ], 200);
+        }
 
         // Rotate refresh token atomically (AC-4)
         $rawNew = Str::random(80);
