@@ -116,7 +116,9 @@ export default function SidebarBase({ navItems, bottomItems, collapsed = true, o
   const [isMobile, setIsMobile] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+  const [unreadMessageCount, setUnreadMessageCount] = useState(() =>
+    typeof window !== 'undefined' ? Number(window.__unreadMessageCount || 0) : 0
+  );
   const asideRef = useRef(null);
   const hoverCapable = !isCoarsePointer;
   const { logout, user } = useAuth();

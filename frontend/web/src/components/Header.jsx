@@ -15,6 +15,10 @@ import tokenStore from '@/auth/tokenStore';
 import { isReassignmentDenied } from '@/utils/reassignmentUtils';
 import { checkIsRequestor } from '@/utils/ticketingAccess';
 import { setDocumentTitleBadge } from '@/components/PageTitleUpdater';
+import {
+  groupUnreadMessageNotifications,
+  dispatchUnreadMessageCount,
+} from '@/utils/unreadMessages';
 
 /**
  * Profile card role line. Department managers read as their manager title rather than
@@ -147,21 +151,8 @@ export default function Header({ sidebarHovered }) {
       const list = data.notifications || [];
       setNotifications(list);
       setNotificationCount(data.unread_count || 0);
-      const unreadMsgCount = list.filter((n) => {
-        if (n.is_read || n.unread === false) return false;
-        let parsed = {};
-        try {
-          parsed = typeof n.data === 'string' ? JSON.parse(n.data) : (n.data || {});
-        } catch {
-          parsed = {};
-        }
-        return (
-          parsed.type === 'new_message' ||
-          /new\s+message/i.test(n.title || '') ||
-          /sent\s+a\s+(new\s+)?message/i.test(n.message || '')
-        );
-      }).length;
-      window.dispatchEvent(new CustomEvent('messages:unread', { detail: { count: unreadMsgCount } }));
+      const { totalUnread } = groupUnreadMessageNotifications(list);
+      dispatchUnreadMessageCount(totalUnread);
     } catch (err) {
       if (err?.response?.status !== 401) {
         console.warn('Failed to fetch notifications:', err);

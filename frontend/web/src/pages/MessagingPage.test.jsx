@@ -64,6 +64,8 @@ vi.mock('@/services/ticketService', () => ({
   getEmployeeAssignedTickets: vi.fn(() => Promise.resolve({ tickets: [] })),
   getTicketDetails: vi.fn(() => Promise.resolve({})),
   updateTicket: vi.fn(() => Promise.resolve({})),
+  getNotifications: vi.fn(() => Promise.resolve({ notifications: [] })),
+  markNotificationRead: vi.fn(() => Promise.resolve({})),
 }));
 
 // Mock useRealtimeRefresh
@@ -754,6 +756,76 @@ describe('MessagingPage Component Tests (Acceptance Criteria)', () => {
       expect(screen.queryByRole('button', { name: /Send message/i })).not.toBeInTheDocument();
     } finally {
       authModule.useAuth.mockReturnValue({ user: mockUser });
+    }
+  });
+
+  it('highlights unread conversations and clears the sidebar unread dot once all messages are read', async () => {
+    const ticketService = await import('@/services/ticketService');
+    const messagingService = await import('@/services/messagingService');
+
+    ticketService.getCSIncomingTickets.mockResolvedValueOnce([
+      {
+        ticket_ID: 101,
+        id: 101,
+        subject: 'Network printer offline',
+        status: 'In Progress',
+        status_name: 'In Progress',
+        priority: 'High',
+        created_at: '2026-10-22T08:00:00Z',
+        is_internal: false,
+        customer: { name: 'Acme Corp' },
+      },
+      {
+        ticket_ID: 102,
+        id: 102,
+        subject: 'Scanner driver issue',
+        status: 'Open',
+        status_name: 'Open',
+        priority: 'Medium',
+        created_at: '2026-10-22T09:00:00Z',
+        is_internal: false,
+        customer: { name: 'Beta Labs' },
+      },
+    ]);
+
+    ticketService.getNotifications.mockResolvedValueOnce({
+      notifications: [
+        {
+          id: 501,
+          ticket_id: 102,
+          is_read: false,
+          title: 'New Message',
+          message: 'Beta Labs sent a new message',
+          data: JSON.stringify({ type: 'new_message', ticket_id: 102 }),
+        },
+      ],
+    });
+
+    messagingService.getTicketMessages.mockResolvedValue(initialMessages);
+
+    const unreadEvents = [];
+    const onUnread = (e) => unreadEvents.push(e.detail?.count);
+    window.addEventListener('messages:unread', onUnread);
+
+    try {
+      render(<MessagingPage />);
+
+      const unreadBadge = await screen.findByLabelText('1 unread');
+      expect(unreadBadge).toBeInTheDocument();
+      const unreadButton = unreadBadge.closest('button');
+      expect(unreadButton.className).toContain('border-l-[#2E85D8]');
+
+      fireEvent.click(unreadButton);
+
+      await waitFor(() => {
+        expect(ticketService.markNotificationRead).toHaveBeenCalledWith(501);
+      });
+      await waitFor(() => {
+        expect(screen.queryByLabelText('1 unread')).not.toBeInTheDocument();
+      });
+      expect(unreadEvents).toContain(0);
+    } finally {
+      window.removeEventListener('messages:unread', onUnread);
     }
   });
 });
