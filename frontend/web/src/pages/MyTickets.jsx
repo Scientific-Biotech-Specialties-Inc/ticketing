@@ -1278,7 +1278,7 @@ export default function MyTickets({ mode = 'all' }) {
                 onChange={(e) => updateFilter('status', e.target.value)}
                 className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
               >
-                <option value="">All statuses</option>
+                <option value="">All Statuses</option>
                 {availableStatuses.map((s) => (
                   <option key={s} value={s}>{s}</option>
                 ))}
@@ -1289,7 +1289,7 @@ export default function MyTickets({ mode = 'all' }) {
                 onChange={(e) => updateFilter('category', e.target.value)}
                 className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
               >
-                <option value="">All categories</option>
+                <option value="">All Categories</option>
                 {availableCategories.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
@@ -1300,7 +1300,7 @@ export default function MyTickets({ mode = 'all' }) {
                 onChange={(e) => updateFilter('priority', e.target.value)}
                 className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
               >
-                <option value="">All priorities</option>
+                <option value="">All Priorities</option>
                 {availablePriorities.map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
