@@ -112,10 +112,10 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0, 
   return (
     <div className="space-y-6">
       {/* Search and filters */}
-      <div className="bg-surface rounded-2xl border border-slate-200/80 p-4 sm:p-6 shadow-sm space-y-4">
+      <div className="space-y-3">
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-muted-slate" />
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-slate pointer-events-none" />
             <Input
               type="text"
               aria-label="Search customers"
@@ -129,7 +129,7 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0, 
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearchTerm('')}
-                className="absolute right-4 top-1/2 -translate-y-1/2 text-muted-slate hover:text-dark-slate"
+                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-slate hover:text-dark-slate"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -148,7 +148,7 @@ export default function AllItemsTable({ branchScope, branchName, reloadKey = 0, 
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label htmlFor="filter-type" className="text-xs font-semibold text-slate-600 mb-2 block">Type</label>
             <select

@@ -109,28 +109,26 @@ export default function HospitalDirectoryTable({ branchScope, branchName, reload
 
   return (
     <div className="space-y-6">
-      <div className="bg-surface rounded-2xl border border-slate-200/80 p-4 sm:p-6 shadow-sm">
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-muted-slate" />
-          <Input
-            type="text"
-            aria-label="Search hospitals"
-            placeholder="Search by hospital name or any login email..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 h-10 w-full text-sm rounded-xl"
-          />
-          {searchTerm && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => setSearchTerm('')}
-              className="absolute right-4 top-1/2 -translate-y-1/2 text-muted-slate hover:text-dark-slate"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
+      <div className="relative w-full">
+        <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-slate pointer-events-none" />
+        <Input
+          type="text"
+          aria-label="Search hospitals"
+          placeholder="Search by hospital name or any login email..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="pl-10 h-10 w-full text-sm rounded-xl"
+        />
+        {searchTerm && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => setSearchTerm('')}
+            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-slate hover:text-dark-slate"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="bg-surface rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
