@@ -6,6 +6,7 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 abstract class TestCase extends BaseTestCase
 {
@@ -22,6 +23,9 @@ abstract class TestCase extends BaseTestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        // Retry pauses (e.g. the Gemini chat retry) are recorded, never actually waited out.
+        Sleep::fake();
 
         if (empty(config('services.gemini.api_key'))) {
             config(['services.gemini.api_key' => 'test-key']);

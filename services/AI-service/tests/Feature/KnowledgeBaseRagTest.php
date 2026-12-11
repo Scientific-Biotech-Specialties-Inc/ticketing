@@ -244,4 +244,46 @@ class KnowledgeBaseRagTest extends TestCase
 
         $this->assertLessThan(5000, $durationMs, "RAG retrieval took {$durationMs}ms, which exceeds the 5000ms threshold.");
     }
+
+    /**
+     * A procedure split over several chunks must reach Gemini whole, even past topK: its later
+     * steps rarely mention the symptom, and dropping them made the chat skip steps.
+     */
+    public function test_best_article_is_returned_whole_even_past_top_k()
+    {
+        $steps = [];
+        foreach (range(1, 6) as $n) {
+            $steps[] = "Step {$n}: On the Sysmex XN analyzer, carry out procedure part {$n}. "
+                . str_repeat("Follow the on screen prompts carefully and wait for the confirmation message before continuing. ", 3);
+        }
+        $procedure = KbArticle::create([
+            'title' => 'Sysmex XN results not sent to LIS',
+            'category' => 'Troubleshooting Guides',
+            'machine' => 'Sysmex XN-1000',
+            'status' => 'Published',
+        ]);
+        $this->ragService->indexArticle($procedure, implode("
+
+", $steps));
+        $this->ragService->publishArticle($procedure);
+
+        $other = KbArticle::create([
+            'title' => 'Sysmex XN daily cleaning',
+            'category' => 'Maintenance',
+            'machine' => 'Sysmex XN-1000',
+            'status' => 'Published',
+        ]);
+        $this->ragService->indexArticle($other, 'Sysmex XN analyzer daily cleaning routine.');
+        $this->ragService->publishArticle($other);
+
+        $chunkCount = KbChunk::where('article_id', $procedure->id)->count();
+        $this->assertGreaterThan(2, $chunkCount, 'The procedure must span more chunks than topK for this test to mean anything.');
+
+        // Word for word the procedure's opening, so it is clearly the best match.
+        $results = $this->ragService->retrieve($steps[0], 2, 0.10);
+        $chunks = $results['chunks'];
+
+        $this->assertSame([$procedure->id], array_values(array_unique(array_column($chunks, 'article_id'))));
+        $this->assertSame(range(0, $chunkCount - 1), array_column($chunks, 'chunk_index'));
+    }
 }

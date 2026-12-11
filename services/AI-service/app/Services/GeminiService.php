@@ -6,11 +6,19 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 
 class GeminiService
 {
+    /** Seconds one chat attempt may take; a second attempt follows a failure (see postChat()). */
+    public const CHAT_ATTEMPT_TIMEOUT = 12;
+
+    /** Answers that mean "busy or broken right now", which a second attempt can get past. */
+    public const RETRYABLE_STATUSES = [429, 500, 502, 503, 504];
+
     protected string $apiKey;
     protected string $model;
+    protected string $backupModel;
     protected string $baseUrl;
     protected int $timeout;
     protected int $connectTimeout;
@@ -20,6 +28,8 @@ class GeminiService
     {
         $this->apiKey = config('services.gemini.api_key') ?? env('GEMINI_API_KEY', '');
         $this->model = config('services.gemini.model') ?? env('GEMINI_MODEL', 'gemini-3.5-flash');
+        // Empty, or the same as the main model, means a failed chat call retries the main model.
+        $this->backupModel = (string) config('services.gemini.backup_model', '');
         // At most 15 seconds, then escalate to a manual ticket.
         $this->timeout = max(1, min((int) config('services.gemini.timeout', 15), 15));
         // Connecting must leave time for the answer itself, so it never reaches the request timeout.
@@ -147,13 +157,11 @@ class GeminiService
         }
 
         try {
-            $url = "{$this->baseUrl}/{$this->model}:generateContent";
-
             // 4. Construct System Instruction with Published Article Sources Grounding
             $systemInstruction = "You are an expert enterprise technical support AI assistant for an industrial, equipment, and IT ticketing platform. " .
                 "Your objective is to guide customers through clear, step-by-step diagnostic and troubleshooting actions for their machines, hardware, or software problems.\n\n" .
                 "Key Guidelines:\n" .
-                "1. Format all troubleshooting steps clearly using numbered step headers: `Step 1: **[Short Action Title]** — [Clear, actionable instruction]`, `Step 2: **[Short Action Title]** — [Instruction]`, etc. (3 to 5 concise steps, under 180 words total). Always include expected outcome or verification at the final step.\n" .
+                "1. Format all troubleshooting steps clearly using numbered step headers: `Step 1: **[Short Action Title]** — [Clear, actionable instruction]`, `Step 2: **[Short Action Title]** — [Instruction]`, etc. Give EVERY step of the matching procedure, in its original order: do not skip, merge or shorten steps away, even when the procedure has many. Keep each step's wording concise. Always include expected outcome or verification at the final step.\n" .
                 "2. Base your guidance strictly on the approved published documentation provided below. If multiple articles or procedures are provided, prioritize the most recently updated procedure and provide the numbered troubleshooting steps in chronological order. Never invent, hallucinate, or reference draft or archived procedures.\n" .
                 "   Every step you give MUST come from those sources. Do NOT use general knowledge, typical manufacturer advice, or guesses to fill gaps. " .
                 "If the sources are about a different device, model or symptom than the one the customer describes, or do not contain steps for it, do NOT write troubleshooting steps: " .
@@ -256,16 +264,17 @@ class GeminiService
                     ]
                 ],
                 'contents' => $contents,
-                // Thinking tokens count against maxOutputTokens and add seconds of latency, which cut
-                // replies off mid JSON. Troubleshooting steps grounded in KB sources do not need it.
-                'generationConfig' => $this->withThinkingOff([
+                // Thinking is switched off per model in postChat(): thinking tokens count against
+                // maxOutputTokens and add seconds of latency, which cut replies off mid JSON.
+                'generationConfig' => [
                     'temperature' => 0.2,
-                    // Room for 3 to 5 steps plus the escalation JSON block, so the block is not cut off.
-                    'maxOutputTokens' => 1024,
-                ]),
+                    // A cap, not a cost: room for a long procedure (every step) plus the escalation
+                    // JSON block, so neither is cut off. Short answers still stop early.
+                    'maxOutputTokens' => 2048,
+                ],
             ];
 
-            $response = Http::withHeaders($this->requestHeaders())->connectTimeout($this->connectTimeout)->timeout($this->timeout)->post($url, $payload);
+            [$response, $url, $payload] = $this->postChat($payload);
 
             if (!$response->successful()) {
                 Log::error('Gemini API request failed', [
@@ -676,13 +685,83 @@ class GeminiService
      * budget (MAX_TOKENS, 10s+). Flash lite models do not think by default and reject
      * `thinkingBudget: 0` with HTTP 400 INVALID_ARGUMENT, so they get no thinking setting at all.
      */
-    protected function withThinkingOff(array $generationConfig): array
+    protected function withThinkingOff(array $generationConfig, ?string $model = null): array
     {
-        if (!str_contains(strtolower((string) $this->model), 'lite')) {
+        if (!str_contains(strtolower((string) ($model ?? $this->model)), 'lite')) {
             $generationConfig['thinkingConfig'] = ['thinkingBudget' => 0];
         }
 
         return $generationConfig;
+    }
+
+    /**
+     * Send the chat request, riding out a busy or stalled model.
+     *
+     * Google answers HTTP 503 "This model is currently experiencing high demand" during demand
+     * spikes, and through the relay a call can also hang with 0 bytes received. Either one used
+     * to drop the customer straight to "AI unavailable". Now a second attempt goes to the backup
+     * model (GEMINI_BACKUP_MODEL), whose capacity is separate, or, when none is set or it equals
+     * the main model, to the same model after a 1 second pause. Each attempt is capped at
+     * CHAT_ATTEMPT_TIMEOUT seconds so two attempts stay well inside the gateway's 60s limit.
+     * Errors that a retry cannot fix (400, 401, 403, 404) return at once.
+     *
+     * @param  array  $payload  the request body; thinking is switched off to suit each model
+     * @return array{0: \Illuminate\Http\Client\Response, 1: string, 2: array} the last response,
+     *         with the url and payload that produced it, so a follow up call can repeat it
+     *
+     * @throws ConnectionException when no attempt got any answer at all
+     */
+    protected function postChat(array $payload): array
+    {
+        $models = array_values(array_unique(array_filter([$this->model, $this->backupModel])));
+        if (count($models) === 1) {
+            $models[] = $models[0];
+        }
+
+        $attemptTimeout = min($this->timeout, self::CHAT_ATTEMPT_TIMEOUT);
+        $last = null;
+        $lastError = null;
+        $reason = '';
+
+        foreach ($models as $i => $model) {
+            if ($i > 0) {
+                Log::warning('Gemini chat attempt failed; trying again', [
+                    'failed_model' => $models[$i - 1],
+                    'next_model' => $model,
+                    'reason' => $reason,
+                ]);
+                if ($model === $models[$i - 1]) {
+                    Sleep::for(1)->second();
+                }
+            }
+
+            $url = "{$this->baseUrl}/{$model}:generateContent";
+            $attemptPayload = $payload;
+            $attemptPayload['generationConfig'] = $this->withThinkingOff((array) ($payload['generationConfig'] ?? []), $model);
+
+            try {
+                $response = Http::withHeaders($this->requestHeaders())
+                    ->connectTimeout(min($this->connectTimeout, $attemptTimeout))
+                    ->timeout($attemptTimeout)
+                    ->post($url, $attemptPayload);
+            } catch (ConnectionException $e) {
+                $lastError = $e;
+                $reason = $e->getMessage();
+                continue;
+            }
+
+            $last = [$response, $url, $attemptPayload];
+            if (!in_array($response->status(), self::RETRYABLE_STATUSES, true)) {
+                return $last;
+            }
+            $reason = 'HTTP ' . $response->status();
+        }
+
+        if ($last !== null) {
+            return $last;
+        }
+
+        throw $lastError;
     }
 
     /**
