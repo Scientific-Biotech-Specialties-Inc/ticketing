@@ -55,6 +55,7 @@ class ChatCustomerAssetListTest extends TestCase
         ]);
         $this->mock(GeminiService::class, function ($mock) {
             $mock->shouldReceive('generateResponse')->once()->andReturn(['content' => 'Try a power cycle.', 'escalate' => false, 'ticket_data' => null]);
+            $mock->shouldReceive('draftTicketText')->andReturnArg(0);
         });
 
         $this->actingAs($this->customer(), 'api')

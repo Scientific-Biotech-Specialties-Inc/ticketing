@@ -62,7 +62,7 @@ return [
         'embedding_model' => env('KB_EMBEDDING_MODEL', 'gemini-embedding-001'),
         'embedding_dims' => (int) env('KB_EMBEDDING_DIMS', 768),
         'embedding_timeout' => (int) env('KB_EMBEDDING_TIMEOUT_SECONDS', 20),
-        'min_score' => (float) env('KB_MIN_SCORE', 0.55),
+        'min_score' => (float) env('KB_MIN_SCORE', 0.65),
     ],
 
     'clamav' => [

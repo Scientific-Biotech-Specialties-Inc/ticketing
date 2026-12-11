@@ -24,6 +24,7 @@ class ChatVerifiedIdentityTest extends TestCase
         $this->mock(GeminiService::class, function ($mock) {
             $mock->shouldReceive('generateResponse')->andReturn(['content' => 'Hello', 'escalate' => false, 'ticket_data' => null]);
             $mock->shouldReceive('classifyDepartment')->andReturn(['department' => 'IT']);
+            $mock->shouldReceive('draftTicketText')->andReturnArg(0);
         });
     }
 

@@ -45,7 +45,7 @@ class RagService
      */
     public function minScore(): float
     {
-        return (float) config('services.kb.min_score', 0.55);
+        return (float) config('services.kb.min_score', 0.65);
     }
 
     /**
@@ -686,10 +686,14 @@ class RagService
         $matchedArticles = array_filter($articleGroups, fn ($a) => $a['max_score'] >= $minScore);
 
         // Select chunks from the top ranked articles in chronological order (chunk_index ASC)
-        // so Gemini receives complete numbered troubleshooting steps in sequence.
+        // so Gemini receives numbered troubleshooting steps in sequence. Only chunks that clear
+        // the threshold themselves are kept: one relevant passage must not pull the rest of a
+        // long article into the prompt, where unrelated text invites the model to improvise.
+        // An article only reaches this loop when its best chunk clears the threshold, so every
+        // matched article still contributes at least one chunk.
         $selectedChunks = [];
         foreach ($matchedArticles as $art) {
-            $chunks = $art['chunks'];
+            $chunks = array_values(array_filter($art['chunks'], fn ($c) => $c['score'] >= $minScore));
             usort($chunks, fn ($c1, $c2) => $c1['chunk_index'] <=> $c2['chunk_index']);
 
             foreach ($chunks as $c) {

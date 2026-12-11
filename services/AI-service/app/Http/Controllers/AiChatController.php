@@ -170,6 +170,10 @@ class AiChatController extends Controller
 
             // Only offer a ticket once one owned item is identified.
             $result = $gate->apply($result, $assets, $selectedAssetId, $storedAssetId, $incomingMessages);
+
+            // Runs after the gate so the ticket is written once, with the item known, and only
+            // when a ticket is really being offered (not while the customer is still asked to pick).
+            $result = $this->geminiService->draftTicketText($result, $incomingMessages);
         }
 
         // Retrieve or initialize conversation record and persist
