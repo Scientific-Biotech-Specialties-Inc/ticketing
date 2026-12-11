@@ -2213,89 +2213,81 @@ class TicketService
             }
         }
 
+        $proofHandledStatus = false;
         if (array_key_exists('proof_rejected', $validated) && $validated['proof_rejected']) {
+            $proofHandledStatus = true;
+            $ticketRefForProof = TicketNumberGeneratorService::refFor($ticketId);
+            $proofRejectReason = (string) ($validated['rejection_reason'] ?? '');
             $assignedEmployeeId = $ticket->assigned_to;
             if ($assignedEmployeeId) {
-                $ticketRefForProof = TicketNumberGeneratorService::refFor($ticketId);
-                $proofRejectData = [
+                $this->notifyAndEmailEmployee(
+                    (int) $assignedEmployeeId,
+                    $ticket,
+                    'Proof of Completion Rejected',
+                    "Your proof of completion for ticket {$ticketRefForProof} has been rejected. Reason: \"{$proofRejectReason}\".",
+                    [
+                        'ticket_id' => $ticketId,
+                        'ticket_ref' => $ticketRefForProof,
+                        'reason' => $proofRejectReason,
+                        'type' => 'proof_rejected',
+                    ],
+                    'ticket_status_changed',
+                    ['ticket_status' => 'In Progress', 'rejection_reason' => $proofRejectReason]
+                );
+            }
+
+            $this->notifyAndEmailTicketHolder(
+                $ticket,
+                'Proof of Completion Rejected',
+                "The proof of completion for ticket {$ticketRefForProof} has been rejected by customer service.",
+                [
                     'ticket_id' => $ticketId,
                     'ticket_ref' => $ticketRefForProof,
-                    'reason' => $validated['rejection_reason'] ?? '',
                     'type' => 'proof_rejected',
-                ];
-                $this->notificationService->notifyRecipient(
-                    $assignedEmployeeId,
-                    'employee',
-                    'Proof of Completion Rejected',
-                    "Your proof of completion for ticket {$ticketRefForProof} has been rejected. Reason: \"" . ($validated['rejection_reason'] ?? '') . "\".",
-                    $ticketId,
-                    $proofRejectData
-                );
-            }
-            
-            $proofRejectCustData = [
-                'ticket_id' => $ticketId,
-                'ticket_ref' => TicketNumberGeneratorService::refFor($ticketId),
-                'type' => 'proof_rejected',
-            ];
-            $this->notificationService->notifyCustomer(
-                $ticket->created_by,
-                'Proof of Completion Rejected',
-                "The proof of completion for ticket " . TicketNumberGeneratorService::refFor($ticketId) . " has been rejected by customer service.",
-                $ticketId,
-                $proofRejectCustData
-            );
-
-            $catNameRej = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
-            $prioNameRej = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
-            $this->notificationService->sendCustomerEmail(
-                $ticket->created_by,
-                'Proof of Completion Rejected',
-                "The proof of completion for your ticket " . TicketNumberGeneratorService::refFor($ticketId) . " has been rejected.",
-                $ticketId,
-                $ticket->title,
-                $catNameRej,
-                $prioNameRej
+                ],
+                'ticket_status_changed',
+                ['ticket_status' => 'In Progress', 'rejection_reason' => $proofRejectReason]
             );
         } else if (array_key_exists('ticket_status_ID', $validated) && ($validated['ticket_status_ID'] == 3 || $validated['ticket_status_ID'] == 4) && $ticket->ticket_status_ID == 6) {
+            $proofHandledStatus = true;
+            $ticketRefClosed = TicketNumberGeneratorService::refFor($ticketId);
+            $statusName = DB::table('ticket_statuses')->where('ticket_status_ID', $validated['ticket_status_ID'])->value('status_name') ?? 'Closed';
+            $eventKeyClose = ((int) $validated['ticket_status_ID'] === 3) ? 'ticket_resolved' : 'ticket_closed';
+            $closeExtra = [
+                'previous_status' => 'Pending',
+                'ticket_status' => (string) $statusName,
+                'resolved_at' => now()->format('M j, Y g:i A'),
+                'closed_at' => now()->format('M j, Y g:i A'),
+            ];
+
             $assignedEmployeeId = $ticket->assigned_to;
             if ($assignedEmployeeId) {
-                $this->notificationService->notifyRecipient(
-                    $assignedEmployeeId,
-                    'employee',
+                $this->notifyAndEmailEmployee(
+                    (int) $assignedEmployeeId,
+                    $ticket,
                     'Proof of Completion Approved',
-                    "Your proof of completion for ticket " . TicketNumberGeneratorService::refFor($ticketId) . " has been approved.",
-                    $ticketId
+                    "Your proof of completion for ticket {$ticketRefClosed} has been approved.",
+                    [
+                        'ticket_id' => $ticketId,
+                        'ticket_ref' => $ticketRefClosed,
+                        'type' => $eventKeyClose,
+                    ],
+                    $eventKeyClose,
+                    $closeExtra
                 );
             }
 
-            $statusName = DB::table('ticket_statuses')->where('ticket_status_ID', $validated['ticket_status_ID'])->value('status_name') ?? 'Closed';
-            $notificationTitle = "Ticket {$statusName}";
-            $statusText = "has been marked as {$statusName}";
-
-            $closedData = [
-                'ticket_id' => $ticketId,
-                'ticket_ref' => TicketNumberGeneratorService::refFor($ticketId),
-                'type' => 'ticket_closed',
-            ];
-            $this->notificationService->notifyCustomer(
-                $ticket->created_by,
-                $notificationTitle,
-                "Your ticket " . TicketNumberGeneratorService::refFor($ticketId) . " {$statusText}.",
-                $ticketId,
-                $closedData
-            );
-
-            $catNameClose = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
-            $prioNameClose = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
-            $this->notificationService->sendCustomerEmail(
-                $ticket->created_by,
-                $notificationTitle,
-                "Your ticket " . TicketNumberGeneratorService::refFor($ticketId) . " {$statusText}.",
-                $ticketId,
-                $ticket->title,
-                $catNameClose,
-                $prioNameClose
+            $this->notifyAndEmailTicketHolder(
+                $ticket,
+                "Ticket {$statusName}",
+                "Your ticket {$ticketRefClosed} has been marked as {$statusName}.",
+                [
+                    'ticket_id' => $ticketId,
+                    'ticket_ref' => $ticketRefClosed,
+                    'type' => $eventKeyClose,
+                ],
+                $eventKeyClose,
+                $closeExtra
             );
         }
 
@@ -2303,8 +2295,14 @@ class TicketService
             $field = $chg['field'];
             $oldVal = $chg['old'];
             $newVal = $chg['new'];
-            
+
+            if ($field === 'ticket_status_ID' && $proofHandledStatus) {
+                continue;
+            }
+
             $detailText = '';
+            $oldStatus = '';
+            $newStatus = '';
             if ($field === 'ticket_status_ID') {
                 $oldStatus = DB::table('ticket_statuses')->where('ticket_status_ID', $oldVal)->value('status_name') ?? $oldVal;
                 $newStatus = DB::table('ticket_statuses')->where('ticket_status_ID', $newVal)->value('status_name') ?? $newVal;
@@ -2314,48 +2312,25 @@ class TicketService
                 $newPriority = DB::table('ticket_priorities')->where('priority_ID', $newVal)->value('priority_name') ?? $newVal;
                 $detailText = "priority was updated from \"{$oldPriority}\" to \"{$newPriority}\"";
             }
-            
+
             if ($detailText) {
                 $ticketRefFields = TicketNumberGeneratorService::refFor($ticketId);
                 $customerTitle = 'Ticket Updated';
-                $customerData = null;
+                $customerData = ['ticket_id' => $ticketId, 'ticket_ref' => $ticketRefFields];
+                $emailEventKey = 'ticket_status_changed';
+                $emailData = [];
 
                 if ($field === 'ticket_status_ID') {
                     $newStatusName = DB::table('ticket_statuses')->where('ticket_status_ID', $newVal)->value('status_name') ?? '';
                     if ($newStatusName === 'Resolved') {
                         $customerTitle = 'Ticket Resolved';
-                        $customerData = [
-                            'ticket_id' => $ticketId,
-                            'ticket_ref' => $ticketRefFields,
-                            'type' => 'ticket_resolved',
-                            'feedback_link' => url("/feedback/{$ticketId}"),
-                        ];
+                        $customerData['type'] = 'ticket_resolved';
+                        $customerData['feedback_link'] = url("/feedback/{$ticketId}");
                     } elseif ($newStatusName === 'Closed') {
                         $customerTitle = 'Ticket Closed';
-                        $customerData = [
-                            'ticket_id' => $ticketId,
-                            'ticket_ref' => $ticketRefFields,
-                            'type' => 'ticket_closed',
-                        ];
+                        $customerData['type'] = 'ticket_closed';
                     }
-                }
 
-                $this->notificationService->notifyCustomer(
-                    $ticket->created_by,
-                    $customerTitle,
-                    "Your ticket {$ticketRefFields} {$detailText}.",
-                    $ticketId,
-                    $customerData
-                );
-
-                $catName = DB::table('problem_categories')->where('problem_category_ID', $ticket->problem_category_ID)->value('category_name') ?? '';
-                $prioName = DB::table('ticket_priorities')->where('priority_ID', $ticket->priority_ID ?? 1)->value('priority_name') ?? '';
-
-                // "Ticket Updated" does not name an event, so status changes pick their template here.
-                // Priority changes have no template and use the branded fallback email.
-                $emailEventKey = null;
-                $emailData = [];
-                if ($field === 'ticket_status_ID') {
                     $emailEventKey = match ($newStatus) {
                         'Resolved' => 'ticket_resolved',
                         'Closed'   => 'ticket_closed',
@@ -2369,17 +2344,32 @@ class TicketService
                     ];
                 }
 
-                $this->notificationService->sendCustomerEmail(
-                    $ticket->created_by,
+                $this->notifyAndEmailTicketHolder(
+                    $ticket,
                     $customerTitle,
                     "Your ticket {$ticketRefFields}: \"" . $ticket->title . "\" {$detailText}.",
-                    $ticketId,
-                    $ticket->title,
-                    $catName,
-                    $prioName,
-                    $emailEventKey,
+                    $customerData,
+                    $field === 'ticket_status_ID' ? $emailEventKey : 'ticket_status_changed',
                     $emailData
                 );
+
+                if (
+                    $field === 'ticket_status_ID'
+                    && $statusToSet !== 5
+                    && !empty($ticket->assigned_to)
+                    && (int) $ticket->assigned_to !== (int) $assignedBy
+                    && (!$ticket->is_internal || (int) $ticket->assigned_to !== (int) ($ticket->requested_by ?? 0))
+                ) {
+                    $this->notifyAndEmailEmployee(
+                        (int) $ticket->assigned_to,
+                        $ticket,
+                        $customerTitle,
+                        "Ticket {$ticketRefFields}: \"" . $ticket->title . "\" {$detailText}.",
+                        $customerData,
+                        $emailEventKey,
+                        $emailData
+                    );
+                }
             }
         }
 
@@ -2618,7 +2608,6 @@ class TicketService
             $result = $this->stateMachine->applyTransition($ticketId, 'hold', $holdContext, $user);
 
             if (($result['status'] ?? 0) === 200 && !empty($result['data']['transitioned'])) {
-                // TODO: TS005 per-user notification preferences
                 try {
                     $ticketRef = TicketNumberGeneratorService::refFor($ticketId);
                     $customerHoldData = [
@@ -2632,37 +2621,34 @@ class TicketService
                         'reason' => $trimmedReason,
                         'type' => 'ticket_on_hold',
                     ];
+                    $holdEmailExtra = [
+                        'ticket_status' => 'On Hold',
+                        'hold_reason' => $trimmedReason,
+                    ];
 
-                    if ($ticket->is_internal && !empty($ticket->requested_by)) {
-                        $this->notificationService->notifyRecipient(
-                            (int) $ticket->requested_by,
-                            'employee',
-                            'Ticket Placed On Hold',
-                            "Ticket {$ticketRef} has been placed on hold.",
-                            $ticketId,
-                            $customerHoldData
-                        );
-                    } else {
-                        $this->notificationService->notifyCustomer(
-                            (int) $ticket->created_by,
-                            'Ticket Placed On Hold',
-                            "Ticket {$ticketRef} has been placed on hold.",
-                            $ticketId,
-                            $customerHoldData
-                        );
-                    }
+                    $this->notifyAndEmailTicketHolder(
+                        $ticket,
+                        'Ticket Placed On Hold',
+                        "Ticket {$ticketRef} has been placed on hold.",
+                        $customerHoldData,
+                        'ticket_status_changed',
+                        $holdEmailExtra
+                    );
 
                     $skipAssignee = (int) ($options['skip_assignee_notify_emp_id'] ?? 0);
                     if (!empty($ticket->assigned_to) && (int) $ticket->assigned_to !== $skipAssignee) {
-                        $this->notificationService->notifyRecipient(
+                        $this->notifyAndEmailEmployee(
                             (int) $ticket->assigned_to,
-                            'employee',
+                            $ticket,
                             'Assigned Ticket Placed On Hold',
                             "Ticket {$ticketRef} assigned to you has been placed on hold. Reason: \"{$trimmedReason}\".",
-                            $ticketId,
-                            $employeeHoldData
+                            $employeeHoldData,
+                            'ticket_status_changed',
+                            $holdEmailExtra
                         );
                     }
+
+                    app(CustomerStatusNotifier::class)->markHandled($ticketId);
                 } catch (\Throwable $e) {
                     Log::warning("Failed to dispatch hold notifications for ticket {$ticketId}: " . $e->getMessage());
                 }
@@ -2733,25 +2719,19 @@ class TicketService
                         'ticket_ref' => $ticketRef,
                         'type' => 'ticket_resumed',
                     ];
+                    $resumeEmailExtra = [
+                        'previous_status' => 'On Hold',
+                        'ticket_status' => 'In Progress',
+                    ];
 
-                    if ($ticket->is_internal && !empty($ticket->requested_by)) {
-                        $this->notificationService->notifyRecipient(
-                            (int) $ticket->requested_by,
-                            'employee',
-                            'Ticket Resumed',
-                            "Ticket {$ticketRef} has been resumed and is back in progress.",
-                            $ticketId,
-                            $resumeData
-                        );
-                    } else {
-                        $this->notificationService->notifyCustomer(
-                            (int) $ticket->created_by,
-                            'Ticket Resumed',
-                            "Ticket {$ticketRef} has been resumed and is back in progress.",
-                            $ticketId,
-                            $resumeData
-                        );
-                    }
+                    $this->notifyAndEmailTicketHolder(
+                        $ticket,
+                        'Ticket Resumed',
+                        "Ticket {$ticketRef} has been resumed and is back in progress.",
+                        $resumeData,
+                        'ticket_status_changed',
+                        $resumeEmailExtra
+                    );
 
                     if ($resumedByAssignee) {
                         // Tell the CSR who delegated the ticket that the employee resumed it.
@@ -2762,25 +2742,29 @@ class TicketService
                         if ($delegatorId > 0 && $delegatorId !== $resumingEmpId) {
                             $emp = DB::table('employees')->where('emp_id', $resumingEmpId)->first();
                             $empName = $emp ? trim($emp->first_name . ' ' . $emp->last_name) : 'The assigned employee';
-                            $this->notificationService->notifyRecipient(
+                            $this->notifyAndEmailEmployee(
                                 $delegatorId,
-                                'employee',
+                                $ticket,
                                 'Ticket Resumed',
                                 "{$empName} resumed Ticket {$ticketRef} from On Hold. It is back in progress.",
-                                $ticketId,
-                                $resumeData
+                                $resumeData,
+                                'ticket_status_changed',
+                                $resumeEmailExtra
                             );
                         }
                     } elseif (!empty($ticket->assigned_to)) {
-                        $this->notificationService->notifyRecipient(
+                        $this->notifyAndEmailEmployee(
                             (int) $ticket->assigned_to,
-                            'employee',
+                            $ticket,
                             'Assigned Ticket Resumed',
                             "Ticket {$ticketRef} assigned to you has been resumed.",
-                            $ticketId,
-                            $resumeData
+                            $resumeData,
+                            'ticket_status_changed',
+                            $resumeEmailExtra
                         );
                     }
+
+                    app(CustomerStatusNotifier::class)->markHandled($ticketId);
                 } catch (\Throwable $e) {
                     Log::warning("Failed to dispatch resume notifications for ticket {$ticketId}: " . $e->getMessage());
                 }
@@ -3071,46 +3055,47 @@ class TicketService
                     'reason' => $trimmedReason,
                     'type' => 'ticket_reopened',
                 ];
+                $reopenEmailExtra = [
+                    'ticket_status' => 'In Progress',
+                    'reason' => $trimmedReason,
+                ];
 
                 // Notify CS
                 $this->notificationService->notifyCS(
                     'Ticket Reopened',
                     "Ticket {$ticketRef} has been reopened. Reason: \"{$trimmedReason}\".",
                     $ticketId,
-                    $reopenNotificationData
+                    $reopenNotificationData,
+                    null,
+                    'status_update'
                 );
 
-                // Notify previously assigned employee if one existed
+                // Notify and email previously assigned employee if one existed
                 if ($previousAssignedTo) {
-                    $this->notificationService->notifyRecipient(
+                    $this->notifyAndEmailEmployee(
                         (int) $previousAssignedTo,
-                        'employee',
+                        $ticket,
                         'Assigned Ticket Reopened',
                         "Ticket {$ticketRef} previously assigned to you has been reopened. Reason: \"{$trimmedReason}\".",
-                        $ticketId,
-                        $reopenNotificationData
+                        $reopenNotificationData,
+                        'ticket_status_changed',
+                        $reopenEmailExtra
                     );
                 }
 
-                // Notify customer or internal requester
-                if ($ticket->is_internal && !empty($ticket->requested_by)) {
-                    $this->notificationService->notifyRecipient(
-                        (int) $ticket->requested_by,
-                        'employee',
-                        'Ticket Reopened',
-                        "Ticket {$ticketRef} has been reopened. Reason: \"{$trimmedReason}\".",
-                        $ticketId,
-                        $reopenNotificationData
-                    );
-                } else {
-                    $this->notificationService->notifyCustomer(
-                        (int) $ticket->created_by,
-                        'Ticket Reopened',
-                        "Your ticket {$ticketRef} has been reopened. Reason: \"{$trimmedReason}\".",
-                        $ticketId,
-                        $reopenNotificationData
-                    );
-                }
+                // Notify and email customer or internal requester
+                $this->notifyAndEmailTicketHolder(
+                    $ticket,
+                    'Ticket Reopened',
+                    ($ticket->is_internal && !empty($ticket->requested_by)
+                        ? "Ticket {$ticketRef} has been reopened. Reason: \"{$trimmedReason}\"."
+                        : "Your ticket {$ticketRef} has been reopened. Reason: \"{$trimmedReason}\"."),
+                    $reopenNotificationData,
+                    'ticket_status_changed',
+                    $reopenEmailExtra
+                );
+
+                app(CustomerStatusNotifier::class)->markHandled($ticketId);
             } catch (\Throwable $e) {
                 Log::warning("Failed to dispatch reopen notifications for ticket {$ticketId}: " . $e->getMessage());
             }
@@ -3325,35 +3310,25 @@ class TicketService
                 'type' => 'ticket_reclassified',
             ];
 
-            // Notify customer or internal requester
-            if ($ticket->is_internal && !empty($ticket->requested_by)) {
-                $this->notificationService->notifyRecipient(
-                    (int) $ticket->requested_by,
-                    'employee',
-                    'Ticket Classification Updated',
-                    "Ticket {$ticketRef} classification has been updated.",
-                    $ticketId,
-                    $reclassifyData
-                );
-            } else {
-                $this->notificationService->notifyCustomer(
-                    (int) $ticket->created_by,
-                    'Ticket Classification Updated',
-                    "Your ticket {$ticketRef} classification has been updated.",
-                    $ticketId,
-                    $reclassifyData
-                );
-            }
+            $this->notifyAndEmailTicketHolder(
+                $ticket,
+                'Ticket Classification Updated',
+                ($ticket->is_internal && !empty($ticket->requested_by)
+                    ? "Ticket {$ticketRef} classification has been updated."
+                    : "Your ticket {$ticketRef} classification has been updated."),
+                $reclassifyData,
+                'ticket_status_changed'
+            );
 
-            // Notify assigned employee if assigned
+            // Notify and email assigned employee if assigned
             if (!empty($ticket->assigned_to)) {
-                $this->notificationService->notifyRecipient(
+                $this->notifyAndEmailEmployee(
                     (int) $ticket->assigned_to,
-                    'employee',
+                    $ticket,
                     'Assigned Ticket Classification Updated',
                     "Ticket {$ticketRef} assigned to you has been reclassified.",
-                    $ticketId,
-                    $reclassifyData
+                    $reclassifyData,
+                    'ticket_status_changed'
                 );
             }
         } catch (\Throwable $e) {
@@ -3746,5 +3721,83 @@ class TicketService
                 'tickets' => $tickets,
             ],
         ];
+    }
+
+    /**
+     * Dispatch both an in-app notification and email for a status change to the customer or
+     * internal employee requester, honoring the 'status_update' delivery channel configuration.
+     */
+    private function notifyAndEmailTicketHolder(
+        object $ticket,
+        string $title,
+        string $message,
+        array $data = [],
+        string $eventKey = 'ticket_status_changed',
+        array $emailExtra = []
+    ): void {
+        $ticketId = (int) $ticket->ticket_ID;
+        $context = $this->notificationService->ticketEmailContext($ticket);
+
+        if (!empty($ticket->is_internal) && !empty($ticket->requested_by)) {
+            $requesterId = (int) $ticket->requested_by;
+            $this->notificationService->notifyRecipient($requesterId, 'employee', $title, $message, $ticketId, $data, 'status_update');
+            $this->notificationService->sendTicketEmail(
+                $requesterId,
+                $title,
+                $message,
+                $ticketId,
+                (string) ($ticket->title ?? ''),
+                $context['category'],
+                $context['priority'],
+                $eventKey,
+                $emailExtra
+            );
+            return;
+        }
+
+        if (!empty($ticket->created_by)) {
+            $customerId = (int) $ticket->created_by;
+            $this->notificationService->notifyCustomer($customerId, $title, $message, $ticketId, $data, 'status_update');
+            $this->notificationService->sendCustomerEmail(
+                $customerId,
+                $title,
+                $message,
+                $ticketId,
+                (string) ($ticket->title ?? ''),
+                $context['category'],
+                $context['priority'],
+                $eventKey,
+                $emailExtra
+            );
+        }
+    }
+
+    /**
+     * Dispatch both an in-app notification and email for a status change to an employee recipient.
+     */
+    private function notifyAndEmailEmployee(
+        int $empId,
+        object $ticket,
+        string $title,
+        string $message,
+        array $data = [],
+        string $eventKey = 'ticket_status_changed',
+        array $emailExtra = []
+    ): void {
+        $ticketId = (int) $ticket->ticket_ID;
+        $context = $this->notificationService->ticketEmailContext($ticket);
+
+        $this->notificationService->notifyRecipient($empId, 'employee', $title, $message, $ticketId, $data, 'status_update');
+        $this->notificationService->sendTicketEmail(
+            $empId,
+            $title,
+            $message,
+            $ticketId,
+            (string) ($ticket->title ?? ''),
+            $context['category'],
+            $context['priority'],
+            $eventKey,
+            $emailExtra
+        );
     }
 }

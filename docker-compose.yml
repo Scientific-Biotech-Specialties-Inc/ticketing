@@ -192,6 +192,7 @@ services:
       CACHE_DRIVER: redis
       BROADCAST_DRIVER: reverb
       QUEUE_CONNECTION: redis
+      NOTIFICATION_USE_QUEUE: "true"
       SESSION_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -243,6 +244,7 @@ services:
       CACHE_DRIVER: redis
       BROADCAST_DRIVER: reverb
       QUEUE_CONNECTION: redis
+      NOTIFICATION_USE_QUEUE: "true"
       SESSION_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -291,6 +293,9 @@ services:
       - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
       - ./packages/ticketing-reporting:/var/www/packages/ticketing-reporting
       - ticket-service-vendor:/var/www/vendor
+    networks:
+      - default
+      - shared-capstone-network
     environment:
       DB_CONNECTION: mysql
       DB_HOST: db
@@ -303,13 +308,25 @@ services:
       QUEUE_CONNECTION: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-${INTERNAL_TOKEN}}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
       REVERB_APP_ID: local
       REVERB_APP_KEY: local
       REVERB_APP_SECRET: local
       REVERB_HOST: reverb
       REVERB_PORT: 6001
     command: >
-      sh -lc "php artisan queue:work redis --queue=ticket-service --sleep=1 --tries=3 --timeout=90"
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan queue:work redis --queue=ticket-service --sleep=1 --tries=3 --timeout=90"
     depends_on:
       db:
         condition: service_healthy
@@ -344,6 +361,7 @@ services:
       CACHE_DRIVER: redis
       BROADCAST_DRIVER: reverb
       QUEUE_CONNECTION: redis
+      NOTIFICATION_USE_QUEUE: "true"
       SESSION_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -397,6 +415,7 @@ services:
       CACHE_DRIVER: redis
       BROADCAST_DRIVER: reverb
       QUEUE_CONNECTION: redis
+      NOTIFICATION_USE_QUEUE: "true"
       SESSION_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -424,6 +443,56 @@ services:
         condition: service_started
       employee-service:
         condition: service_started
+
+  employee-service-queue:
+    image: ${COMPOSE_PROJECT_NAME:-enterprise-ticketing-system}-employee-service
+    build:
+      context: ./services/employee-service
+    container_name: employee-service-queue
+    volumes:
+      - ./services/employee-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - employee-service-vendor:/var/www/vendor
+    networks:
+      - default
+      - shared-capstone-network
+    environment:
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      BROADCAST_DRIVER: reverb
+      QUEUE_CONNECTION: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
+      REVERB_APP_ID: local
+      REVERB_APP_KEY: local
+      REVERB_APP_SECRET: local
+      REVERB_HOST: reverb
+      REVERB_PORT: 6001
+    command: >
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan queue:work redis --queue=employee-service --sleep=1 --tries=3 --timeout=90"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      employee-service:
+        condition: service_started
+    restart: unless-stopped
 
   notification-service:
     build:
@@ -803,6 +872,7 @@ services:
       CACHE_DRIVER: redis
       BROADCAST_DRIVER: reverb
       QUEUE_CONNECTION: redis
+      NOTIFICATION_USE_QUEUE: "true"
       SESSION_DRIVER: redis
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -832,6 +902,61 @@ services:
         condition: service_started
       messaging-reverb:
         condition: service_started
+
+  messaging-service-queue:
+    image: ${COMPOSE_PROJECT_NAME:-enterprise-ticketing-system}-messaging-service
+    build:
+      context: ./services/messaging-service
+    container_name: messaging-service-queue
+    volumes:
+      - ./services/messaging-service:/var/www
+      - ./packages/ticketing-auth:/var/www/packages/ticketing-auth
+      - messaging-service-vendor:/var/www/vendor
+    networks:
+      - default
+      - shared-capstone-network
+    env_file:
+      - ./services/messaging-service/.env
+    environment:
+      DB_CONNECTION: mongodb
+      PASSPORT_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: ${MYSQL_DATABASE}
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CACHE_DRIVER: redis
+      BROADCAST_DRIVER: reverb
+      QUEUE_CONNECTION: redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-${INTERNAL_TOKEN}}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
+      CONFIGURATION_SERVICE_URL: ${CONFIGURATION_SERVICE_URL:-http://configuration-service:8000}
+      MAIL_MAILER: smtp
+      MAIL_HOST: ${MAIL_HOST:-smtp-relay.brevo.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS}
+      MAIL_FROM_NAME: "${MAIL_FROM_NAME:-Enterprise Ticketing System}"
+      REVERB_APP_ID: messaging-local
+      REVERB_APP_KEY: messaging-local-key
+      REVERB_APP_SECRET: messaging-local-secret
+      REVERB_HOST: messaging-reverb
+      REVERB_PORT: 6002
+    command: >
+      sh -lc "while [ ! -f vendor/autoload.php ] || [ ! -f .env ]; do sleep 5; done && php artisan queue:work redis --queue=messaging-service --sleep=1 --tries=3 --timeout=90"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      messaging-service:
+        condition: service_started
+    restart: unless-stopped
 
   ticketing-frontend:
     build:

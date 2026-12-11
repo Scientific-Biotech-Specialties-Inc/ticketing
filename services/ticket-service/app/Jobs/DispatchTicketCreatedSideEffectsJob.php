@@ -42,14 +42,16 @@ class DispatchTicketCreatedSideEffectsJob implements ShouldQueue
 
     public function handle(TicketNotificationService $notifications): void
     {
-        if ($this->isInternal) {
-            $this->handleInternal($notifications);
-        } else {
-            $this->handleExternal($notifications);
-        }
+        $notifications->runSynchronously(function () use ($notifications): void {
+            if ($this->isInternal) {
+                $this->handleInternal($notifications);
+            } else {
+                $this->handleExternal($notifications);
+            }
 
-        $this->broadcastCreated($notifications);
-        $this->sendInitialChatMessage();
+            $this->broadcastCreated($notifications);
+            $this->sendInitialChatMessage();
+        });
     }
 
     private function handleExternal(TicketNotificationService $notifications): void

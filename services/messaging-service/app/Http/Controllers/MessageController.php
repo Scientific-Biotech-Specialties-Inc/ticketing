@@ -5,9 +5,11 @@ namespace App\Http\Controllers;
 use App\Events\MessageSent;
 use App\Events\MessageUpdated;
 use App\Events\MessageDeleted;
+use App\Jobs\DispatchMessageNotificationsJob;
 use App\Models\Message;
 use App\Services\EscalationAccess;
 use App\Services\HospitalScope;
+use App\Services\MessageNotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -38,29 +40,7 @@ class MessageController extends Controller
      */
     protected function chatClientRecipients(int $ticketId, int $creatorId): array
     {
-        $active = $this->hospital()->activeMemberIds($creatorId);
-
-        $ids = [$creatorId];
-        try {
-            $posters = Message::where('ticket_id', $ticketId)
-                ->where('sender_type', 'customer')
-                ->whereNotNull('sender_id')
-                ->get(['sender_id']);
-            foreach ($posters as $poster) {
-                $ids[] = (int) $poster->sender_id;
-            }
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning('Could not read chat posters for recipients: ' . $e->getMessage());
-        }
-
-        $recipients = [];
-        foreach (array_unique($ids) as $id) {
-            if ($id > 0 && in_array($id, $active, true)) {
-                $recipients[] = ['id' => $id, 'type' => 'client'];
-            }
-        }
-
-        return $recipients;
+        return app(MessageNotificationService::class)->chatClientRecipients($ticketId, $creatorId);
     }
 
     protected function getMessagingConfig(): array
@@ -749,15 +729,16 @@ class MessageController extends Controller
         // Broadcast to Reverb (port 6002) for real-time messaging
         broadcast(new MessageSent($message))->toOthers();
 
-        // Create Notifications in MySQL & Broadcast TicketChanged on central Reverb
+        // Record first-response SLA synchronously, then offload notifications, emails, and
+        // central Reverb TicketChanged broadcast to the queue worker.
         try {
-            $ticket = \Illuminate\Support\Facades\DB::connection('mysql')
-                ->table('tickets')
-                ->where('ticket_ID', (int)$ticket_id)
-                ->first();
+            if ($senderType === 'cs' || $senderType === 'employee') {
+                $ticket = \Illuminate\Support\Facades\DB::connection('mysql')
+                    ->table('tickets')
+                    ->where('ticket_ID', (int) $ticket_id)
+                    ->first(['first_response_at', 'response_due_at']);
 
-            if ($ticket) {
-                if (($senderType === 'cs' || $senderType === 'employee') && !$ticket->first_response_at) {
+                if ($ticket && !$ticket->first_response_at) {
                     $now = now();
                     $status = null;
                     if (!empty($ticket->response_due_at)) {
@@ -766,351 +747,32 @@ class MessageController extends Controller
                     }
                     \Illuminate\Support\Facades\DB::connection('mysql')
                         ->table('tickets')
-                        ->where('ticket_ID', (int)$ticket_id)
+                        ->where('ticket_ID', (int) $ticket_id)
                         ->update([
                             'first_response_at' => $now,
                             'response_sla_status' => $status,
                             'updated_at' => $now,
                         ]);
                 }
+            }
 
-                $recipients = []; // array of ['id' => X, 'type' => 'client'|'employee']
-
-                // The internal requester plays the customer's part: their messages must reach CS too.
-                $senderIsRequester = $senderType === 'customer'
-                    || (!empty($ticket->is_internal) && !empty($ticket->requested_by) && (int) $ticket->requested_by === (int) $senderId && $senderType === 'employee');
-
-                // 1. Thread participant: Requester
-                if (!empty($ticket->is_internal) && !empty($ticket->requested_by)) {
-                    $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
-                } elseif (!empty($ticket->created_by)) {
-                    array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
-                }
-
-                // 2. Thread participant: Currently Assigned Employee(s) from MySQL at send-time
-                $assignedEmpIds = [];
-                if (!empty($ticket->assigned_to)) {
-                    $assignedEmpIds[] = (int)$ticket->assigned_to;
-                }
-                $dbAssigned = \Illuminate\Support\Facades\DB::connection('mysql')
-                    ->table('ticket_assignments')
-                    ->where('ticket_ID', (int)$ticket_id)
-                    ->pluck('employee_ID')
-                    ->map(fn($id) => (int)$id)
-                    ->all();
-                $assignedEmpIds = array_unique(array_merge($assignedEmpIds, $dbAssigned));
-
-                foreach ($assignedEmpIds as $empId) {
-                    $recipients[] = ['id' => (int)$empId, 'type' => 'employee'];
-                }
-
-                // 3. Thread participants: Historical staff message authors from MongoDB for this ticket
-                try {
-                    $historicalStaffSenders = Message::where('ticket_id', (int)$ticket_id)
-                        ->whereIn('sender_type', ['cs', 'employee'])
-                        ->whereNotNull('sender_id')
-                        ->get(['sender_id', 'sender_type']);
-
-                    foreach ($historicalStaffSenders as $hSender) {
-                        $hId = (int)$hSender->sender_id;
-                        if ($hId > 0) {
-                            $recipients[] = ['id' => $hId, 'type' => 'employee'];
-                        }
-                    }
-                } catch (\Throwable $thSenders) {
-                    \Illuminate\Support\Facades\Log::warning("Could not fetch historical message senders: " . $thSenders->getMessage());
-                }
-
-                // 4. Configurable routing tokens from ticket_configurations
-                $routingTokens = ['contextual_assigned'];
-                try {
-                    $routingRow = \Illuminate\Support\Facades\DB::connection('mysql')
-                        ->table('ticket_configurations')
-                        ->where('key', 'routing')
-                        ->value('value');
-                    if ($routingRow) {
-                        $parsed = is_string($routingRow) ? json_decode($routingRow, true) : $routingRow;
-                        if (is_array($parsed) && !empty($parsed['new_message'])) {
-                            $routingTokens = $parsed['new_message'];
-                        }
-                    }
-                } catch (\Throwable $e) {}
-
-                foreach ($routingTokens as $token) {
-                    if ($token === 'contextual_assigned') {
-                        if ($senderIsRequester && empty($assignedEmpIds)) {
-                            // Fallback to CS if no employee assigned so customer message is never lost
-                            $csIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                                ->table('employees')
-                                ->whereRaw('LOWER(role) IN (?, ?, ?, ?, ?)', ['customer service', 'cs', 'customer support', 'head of cs', 'head of customer service'])
-                                ->pluck('emp_id')
-                                ->map(fn($id) => (int)$id)
-                                ->all();
-                            foreach ($csIds as $empId) {
-                                $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                            }
-                        }
-                    } elseif ($token === 'contextual_requester') {
-                        if ($ticket->is_internal) {
-                            $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
-                        } else {
-                            array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
-                        }
-                    } elseif ($token === 'role_cs') {
-                        $csIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                            ->table('employees')
-                            ->whereRaw('LOWER(role) IN (?, ?, ?, ?, ?)', ['customer service', 'cs', 'customer support', 'head of cs', 'head of customer service'])
-                            ->pluck('emp_id')
-                            ->map(fn($id) => (int)$id)
-                            ->all();
-                        foreach ($csIds as $empId) {
-                            $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                        }
-                    } elseif ($token === 'role_service') {
-                        $svcIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                            ->table('employees')
-                            ->whereIn('role', ['service', 'service engineer', 'technician'])
-                            ->pluck('emp_id')
-                            ->map(fn($id) => (int)$id)
-                            ->all();
-                        foreach ($svcIds as $empId) {
-                            $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                        }
-                    } elseif ($token === 'role_it_admin') {
-                        $itIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                            ->table('employees')
-                            ->whereIn('role', ['it admin', 'it_admin', 'it administrator'])
-                            ->pluck('emp_id')
-                            ->map(fn($id) => (int)$id)
-                            ->all();
-                        foreach ($itIds as $empId) {
-                            $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                        }
-                    } elseif ($token === 'role_superadmin') {
-                        $adminIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                            ->table('employees')
-                            ->whereRaw('LOWER(REPLACE(role, " ", "")) = ?', ['superadmin'])
-                            ->pluck('emp_id')
-                            ->map(fn($id) => (int)$id)
-                            ->all();
-                        foreach ($adminIds as $empId) {
-                            $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                        }
-                    } elseif (str_starts_with($token, 'dept_')) {
-                        $deptId = (int) substr($token, 5);
-                        $deptEmpIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                            ->table('employees')
-                            ->where('department_id', $deptId)
-                            ->pluck('emp_id')
-                            ->map(fn($id) => (int)$id)
-                            ->all();
-                        foreach ($deptEmpIds as $empId) {
-                            $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                        }
-                    }
-                }
-
-                // Fallback: If sender is employee/CS and no recipients resolved, always ensure customer/requester gets notified
-                if (!$senderIsRequester && empty($recipients)) {
-                    if ($ticket->is_internal) {
-                        $recipients[] = ['id' => (int)$ticket->requested_by, 'type' => 'employee'];
-                    } else {
-                        array_push($recipients, ...$this->chatClientRecipients((int)$ticket_id, (int)$ticket->created_by));
-                    }
-                }
-
-                // Fallback: If sender is customer and no recipients resolved (unassigned ticket), notify CS
-                if ($senderIsRequester && empty($recipients)) {
-                    $csIds = \Illuminate\Support\Facades\DB::connection('mysql')
-                        ->table('employees')
-                        ->whereRaw('LOWER(role) IN (?, ?, ?, ?, ?)', ['customer service', 'cs', 'customer support', 'head of cs', 'head of customer service'])
-                        ->pluck('emp_id')
-                        ->map(fn($id) => (int)$id)
-                        ->all();
-                    foreach ($csIds as $empId) {
-                        $recipients[] = ['id' => $empId, 'type' => 'employee'];
-                    }
-                }
-
-                // 5. Filter out the sender and enforce strict scoping
-                $scopedRecipients = [];
-                foreach ($recipients as $r) {
-                    $rId = (int)($r['id'] ?? 0);
-                    $rType = $r['type'] ?? 'employee';
-
-                    // Internal ticket scoping: Never leak to clients
-                    if (!empty($ticket->is_internal) && $rType === 'client') {
-                        continue;
-                    }
-
-                    // Exclude message sender
-                    if ($senderType === 'customer' && $rType === 'client' && $rId === (int)$senderId) {
-                        continue;
-                    }
-                    if ($senderType !== 'customer' && $rType === 'employee' && $rId === (int)$senderId) {
-                        continue;
-                    }
-
-                    if ($rId > 0) {
-                        $scopedRecipients[$rType . ':' . $rId] = ['id' => $rId, 'type' => $rType];
-                    }
-                }
-                $recipients = array_values($scopedRecipients);
-
-                // 6. Check system delivery channel configuration for 'new_message'
-                $channel = 'both';
-                try {
-                    $chVal = \Illuminate\Support\Facades\DB::connection('mysql')
-                        ->table('notification_channels')
-                        ->where('alert_key', 'new_message')
-                        ->value('channel');
-                    if ($chVal && in_array($chVal, ['email', 'in_app', 'both'], true)) {
-                        $channel = $chVal;
-                    }
-                } catch (\Throwable $e) {}
-
-                // Build message preview and notification content
-                $previewText = !empty(trim($message->message ?? ''))
-                    ? \Illuminate\Support\Str::limit($message->message, 80)
-                    : ('Sent an attachment' . (!empty($message->attachments) && count($message->attachments) > 1 ? ' (' . count($message->attachments) . ' files)' : ''));
-                $notificationTitle = 'New Message on Ticket #' . $ticket_id;
-                $notificationBody = $senderName . ': ' . $previewText;
-
-                // 7. Deliver to each recipient, respecting preferences & live presence suppression
-                foreach ($recipients as $recipient) {
-                    $inAppAllowed = ($channel !== 'email');
-                    $emailAllowed = ($channel !== 'in_app');
-
-                    // Check client notification preferences from Redis / Cache
-                    if ($recipient['type'] === 'client') {
-                        try {
-                            $clientPrefs = \Illuminate\Support\Facades\Cache::store('redis')->get("client:notification_preferences:{$recipient['id']}");
-                        } catch (\Throwable $e) {
-                            $clientPrefs = null;
-                        }
-                        if (!$clientPrefs) {
-                            try {
-                                $clientPrefs = \Illuminate\Support\Facades\Cache::get("client:notification_preferences:{$recipient['id']}");
-                            } catch (\Throwable $e) {}
-                        }
-                        if (is_array($clientPrefs)) {
-                            if (isset($clientPrefs['in_app']) && $clientPrefs['in_app'] === false) {
-                                $inAppAllowed = false;
-                            }
-                            if (isset($clientPrefs['email']) && $clientPrefs['email'] === false) {
-                                $emailAllowed = false;
-                            }
-                        }
-                    }
-
-                    // Check "already viewing live" thread presence in Redis
-                    $isViewingLive = false;
-                    if ($inAppAllowed) {
-                        $presenceKeys = ($recipient['type'] === 'client')
-                            ? ["ticket:presence:{$ticket_id}:customer:{$recipient['id']}", "ticket:presence:{$ticket_id}:client:{$recipient['id']}"]
-                            : ["ticket:presence:{$ticket_id}:employee:{$recipient['id']}", "ticket:presence:{$ticket_id}:cs:{$recipient['id']}"];
-                        foreach ($presenceKeys as $pkey) {
-                            try {
-                                if (\Illuminate\Support\Facades\Cache::store('redis')->has($pkey) || \Illuminate\Support\Facades\Cache::has($pkey)) {
-                                    $isViewingLive = true;
-                                    break;
-                                }
-                            } catch (\Throwable $e) {}
-                        }
-                    }
-
-                    // Resolve deep link
-                    if ($recipient['type'] === 'client') {
-                        $deepLink = '/messages?selectedTicketId=' . $ticket_id;
-                    } else {
-                        $empRole = '';
-                        try {
-                            $empRow = \Illuminate\Support\Facades\DB::connection('mysql')
-                                ->table('employees')
-                                ->where('emp_id', $recipient['id'])
-                                ->first();
-                            $dept = strtolower($empRow->department ?? '');
-                            $role = strtolower($empRow->role ?? '');
-                            if (str_contains($dept, 'customer service') || str_contains($dept, 'support') || $dept === 'cs' || str_contains($role, 'cs')) {
-                                $empRole = 'cs';
-                            }
-                        } catch (\Throwable $e) {}
-                        $deepLink = ($empRole === 'cs')
-                            ? ('/cs/messages?selectedTicketId=' . $ticket_id)
-                            : ('/employee/messages?selectedTicketId=' . $ticket_id);
-                    }
-
-                    // Insert in-app notification if allowed and not suppressed by live presence
-                    if ($inAppAllowed && !$isViewingLive) {
-                        try {
-                            \Illuminate\Support\Facades\DB::connection('mysql')
-                                ->table('notifications')
-                                ->insert([
-                                    'recipient_id' => $recipient['id'],
-                                    'recipient_type' => $recipient['type'],
-                                    'title' => $notificationTitle,
-                                    'message' => $notificationBody,
-                                    'ticket_id' => (int)$ticket_id,
-                                    'data' => json_encode([
-                                        'type' => 'new_message',
-                                        'ticket_id' => (int)$ticket_id,
-                                        'ticketId' => (int)$ticket_id,
-                                        'sender_id' => $senderId,
-                                        'sender_name' => $senderName,
-                                        'sender_type' => $senderType,
-                                        'sender_role' => $senderRole,
-                                        'message_preview' => $previewText,
-                                        'link' => $deepLink,
-                                    ]),
-                                    'is_read' => false,
-                                    'created_at' => now(),
-                                    'updated_at' => now(),
-                                ]);
-                        } catch (\Throwable $insertErr) {
-                            \Illuminate\Support\Facades\Log::warning("Failed to insert notification for recipient {$recipient['type']}:{$recipient['id']}: " . $insertErr->getMessage());
-                        }
-                    }
-
-                    // Attempt transactional email delivery if enabled
-                    if ($emailAllowed) {
-                        try {
-                            $recipientEmail = null;
-                            if ($recipient['type'] === 'client') {
-                                $recipientEmail = \Illuminate\Support\Facades\DB::connection('mysql')->table('clients')->where('id', $recipient['id'])->value('email');
-                            } else {
-                                $recipientEmail = \Illuminate\Support\Facades\DB::connection('mysql')->table('employees')->where('emp_id', $recipient['id'])->value('email');
-                            }
-
-                            if ($recipientEmail) {
-                                // Spec 0040: configuration-service (Brevo API) first, Brevo SMTP relay as backup.
-                                app(\App\Services\Mail\ConfigServiceMailer::class)->sendHtml(
-                                    $recipientEmail,
-                                    $notificationTitle,
-                                    "<p><strong>{$senderName}</strong> ({$senderRole}) posted a new message on ticket #{$ticket_id}:</p><blockquote>" . e($previewText) . "</blockquote><p><a href=\"" . url($deepLink) . "\">View ticket conversation</a></p>",
-                                    'new_message',
-                                    \App\Services\Mail\ConfigServiceMailer::CATEGORY_NOTIFICATION,
-                                    'new_message'
-                                );
-                            }
-                        } catch (\Throwable $mailEx) {
-                            \Illuminate\Support\Facades\Log::warning("Email notification dispatch for recipient {$recipient['type']}:{$recipient['id']} failed: " . $mailEx->getMessage());
-                        }
-                    }
-                }
-
-                // Broadcast TicketChanged event to update frontend headers (port 6001) in real-time
-                event(new \App\Events\TicketChanged([
-                    'action' => 'message_sent',
-                    'ticket_ID' => (int)$ticket_id,
-                    'ticketId' => (int)$ticket_id,
-                    'updated_at' => now()->toISOString(),
-                    'customer_id' => $ticket->created_by,
-                    'assigned_to' => $ticket->assigned_to,
-                    'ticket_status_ID' => $ticket->ticket_status_ID,
-                ]));
+            $useQueueWorker = filter_var(env('NOTIFICATION_USE_QUEUE', false), FILTER_VALIDATE_BOOLEAN);
+            $jobArgs = [
+                (int) $ticket_id,
+                (int) $senderId,
+                (string) $senderName,
+                (string) $senderType,
+                (string) $senderRole,
+                (string) ($message->message ?? ''),
+                is_array($message->attachments) ? count($message->attachments) : 0,
+            ];
+            if (app()->runningUnitTests() || $useQueueWorker) {
+                DispatchMessageNotificationsJob::dispatch(...$jobArgs);
+            } else {
+                DispatchMessageNotificationsJob::dispatchAfterResponse(...$jobArgs);
             }
         } catch (\Exception $ex) {
-            \Illuminate\Support\Facades\Log::error('Error creating notification for message: ' . $ex->getMessage());
+            \Illuminate\Support\Facades\Log::error('Error queuing notification for message: ' . $ex->getMessage());
         }
 
         return response()->json([
