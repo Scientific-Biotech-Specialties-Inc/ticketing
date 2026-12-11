@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Search, X } from 'lucide-react';
+import { Search, X, RotateCcw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import {
   getEmployeeAssignedTickets,
   getInternalTickets,
@@ -88,6 +89,22 @@ export default function EmployeeProgress() {
   const [dateFilter, setDateFilter] = useState('');
   const [page, setPage] = useState(1);
   const itemsPerPage = 10;
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    statusFilter !== 'All Status' ||
+    categoryFilter !== 'All Category' ||
+    priorityFilter !== 'All Priority' ||
+    dateFilter
+  );
+
+  const resetFilters = () => {
+    setSearch('');
+    setStatusFilter('All Status');
+    setCategoryFilter('All Category');
+    setPriorityFilter('All Priority');
+    setDateFilter('');
+  };
 
   const loadHistory = useCallback(async ({ forceRefresh = false } = {}) => {
     const email = user?.email || 'frontend@example.com';
@@ -303,7 +320,7 @@ export default function EmployeeProgress() {
             className="h-10 flex-1 sm:flex-initial min-w-[120px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
           >
             {['All Status', 'Closed', 'Resolved'].map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{s === 'All Status' ? 'All Statuses' : s}</option>
             ))}
           </select>
           <select
@@ -320,7 +337,7 @@ export default function EmployeeProgress() {
               'Ventilator',
               'Defibrillator',
             ].map((c) => (
-              <option key={c} value={c}>{c}</option>
+              <option key={c} value={c}>{c === 'All Category' ? 'All Categories' : c}</option>
             ))}
           </select>
           <select
@@ -329,7 +346,7 @@ export default function EmployeeProgress() {
             className="h-10 flex-1 sm:flex-initial min-w-[110px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
           >
             {['All Priority', 'Critical', 'High', 'Medium', 'Low'].map((p) => (
-              <option key={p} value={p}>{p}</option>
+              <option key={p} value={p}>{p === 'All Priority' ? 'All Priorities' : p}</option>
             ))}
           </select>
           <div className="relative flex-1 sm:flex-initial">
@@ -351,6 +368,17 @@ export default function EmployeeProgress() {
               </button>
             )}
           </div>
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+              className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </Button>
+          )}
         </div>
       </div>
 

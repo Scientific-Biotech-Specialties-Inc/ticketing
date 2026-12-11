@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { Filter, Plus, Search, Inbox, AlertTriangle, XCircle, UserPlus } from 'lucide-react';
+import { Filter, Plus, Search, Inbox, AlertTriangle, XCircle, UserPlus, RotateCcw } from 'lucide-react';
 import TicketModal from '@/components/TicketModal';
 import TicketDraftsPanel from '@/components/TicketDraftsPanel';
 import CustomerTicketDetailModal from '@/components/CustomerTicketDetailModal';
@@ -281,6 +281,26 @@ export default function EmployeeMyTickets({ roleContext }) {
 
   const updateFilter = (key, value) => {
     setFilters((current) => ({ ...current, [key]: value }));
+  };
+
+  const hasActiveFilters = Boolean(
+    filters.search.trim() ||
+    filters.status ||
+    filters.category ||
+    filters.priority ||
+    filters.dateFrom ||
+    filters.dateTo
+  );
+
+  const resetFilters = () => {
+    setFilters({
+      status: '',
+      category: '',
+      priority: '',
+      dateFrom: '',
+      dateTo: '',
+      search: '',
+    });
   };
 
   const currentEmployeeId = user?.id ?? user?.emp_id;
@@ -647,7 +667,7 @@ export default function EmployeeMyTickets({ roleContext }) {
                 onChange={(event) => updateFilter('status', event.target.value)}
                 className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
               >
-                <option value="">All statuses</option>
+                <option value="">All Statuses</option>
                 {STATUSES.map((status) => (
                   <option key={status} value={status}>{status}</option>
                 ))}
@@ -657,7 +677,7 @@ export default function EmployeeMyTickets({ roleContext }) {
                 onChange={(event) => updateFilter('category', event.target.value)}
                 className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
               >
-                <option value="">All categories</option>
+                <option value="">All Categories</option>
                 {categories.map((category) => (
                   <option key={category} value={category}>{category}</option>
                 ))}
@@ -667,7 +687,7 @@ export default function EmployeeMyTickets({ roleContext }) {
                 onChange={(event) => updateFilter('priority', event.target.value)}
                 className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
               >
-                <option value="">All priorities</option>
+                <option value="">All Priorities</option>
                 {['Low', 'Medium', 'High', 'Critical'].map((priority) => (
                   <option key={priority} value={priority}>{priority}</option>
                 ))}
@@ -694,6 +714,17 @@ export default function EmployeeMyTickets({ roleContext }) {
                   </button>
                 )}
               </div>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={resetFilters}
+                  className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset
+                </Button>
+              )}
             </div>
           </div>
 
