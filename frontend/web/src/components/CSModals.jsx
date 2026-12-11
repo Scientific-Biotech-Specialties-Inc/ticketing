@@ -1801,7 +1801,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
       const rejectTimelineEvent = {
         id: `reassign-deny-${Date.now()}`,
         type: 'reassign',
-        text: `Reassignment request rejected by CS. Reason: "${reason}". Ticket status returned to In Progress.`,
+        text: `Reassignment request rejected by CS. Reason: "${reason}". Ticket returned to Pending Assignment.`,
         timestamp,
       };
       const nextTimeline = [...(ticket.timeline || []), rejectTimelineEvent];
@@ -1810,7 +1810,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         reassignmentStatus: 'Denied',
         reassignmentDenyReason: reason,
         reassignmentHandled: true,
-        status: 'In Progress',
+        // The server sends a denied ticket back to Pending Assignment for the employee to accept again.
+        status: 'Pending Assignment',
         timeline: nextTimeline,
       };
       setLocalPatch(patch);

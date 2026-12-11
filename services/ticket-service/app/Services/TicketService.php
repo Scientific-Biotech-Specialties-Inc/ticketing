@@ -985,7 +985,7 @@ class TicketService
                 $timelineText = "Reassignment request approved by {$actorName}. Ticket status reset to Open.";
             } elseif ($log->action_type === 'reassign_deny' || $log->action_type === 'reassign_reject') {
                 $reason = $details['reason'] ?? '';
-                $timelineText = "Reassignment request denied by {$actorName}." . ($reason !== '' ? " Reason: \"{$reason}\"." : '') . " Ticket status returned to In Progress.";
+                $timelineText = "Reassignment request denied by {$actorName}." . ($reason !== '' ? " Reason: \"{$reason}\"." : '') . " Ticket returned to Pending Assignment.";
             } elseif ($log->action_type === 'hold') {
                 $reason = $details['reason'] ?? '';
                 $timelineText = "Ticket placed on hold by {$actorName}." . ($reason !== '' ? " Reason: \"{$reason}\"." : '');

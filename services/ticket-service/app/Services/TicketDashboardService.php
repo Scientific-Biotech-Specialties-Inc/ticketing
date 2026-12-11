@@ -1090,6 +1090,18 @@ class TicketDashboardService
     }
 
     /**
+     * A pending reassignment request on a ticket someone is holding. An employee who asks to be
+     * taken off before accepting leaves the ticket in Pending Assignment, so nobody holds it: that
+     * request is CS's to triage on Incoming, not a held ticket on Assigned. The request flips the
+     * requester's assignment row to reassign_requested, so the ticket status is what tells the two
+     * cases apart.
+     */
+    private function heldReassignSql(): string
+    {
+        return "({$this->pendingReassignSql()} AND ts.status_name <> 'Pending Assignment')";
+    }
+
+    /**
      * A live assignment exists. Closed department manager rows and the rows a reopen ended
      * ('reopened_unassigned') are history, not current assignees.
      */
@@ -1124,7 +1136,8 @@ class TicketDashboardService
 
     /**
      * Spec 0037: the Incoming tab's membership, formerly computed in CSIncoming.jsx.
-     * Excludes tickets with a pending reassignment, accepted tickets unless Reopened,
+     * Excludes tickets with a pending reassignment someone still holds (a request made before
+     * accepting stays here, in Pending Assignment), accepted tickets unless Reopened,
      * Pending Evaluation tickets unless Reopened, In Progress tickets (someone is working them),
      * and finished tickets (Resolved, Closed, Discarded, Cancelled), which belong in History.
      * These are the same statuses the Incoming page hides, so the tab counts match the list.
@@ -1134,7 +1147,7 @@ class TicketDashboardService
     {
         $query->where(function ($q) {
             $q->where(function ($normal) {
-                $normal->whereRaw("NOT {$this->pendingReassignSql()}")
+                $normal->whereRaw("NOT {$this->heldReassignSql()}")
                     ->whereRaw("NOT ({$this->acceptedAssignmentSql()} AND ts.status_name NOT IN ('Reopened', 'Reopen'))")
                     ->where('ts.status_name', '!=', 'Pending Evaluation')
                     ->whereNotIn('ts.status_name', ['In Progress', 'Resolved', 'Closed', 'Discarded', 'Discarded by Customer', 'Cancelled']);
@@ -1188,7 +1201,7 @@ class TicketDashboardService
             'in_progress' => $query->where('ts.status_name', 'In Progress'),
             'pending_evaluation' => $query->where('ts.status_name', 'Pending Evaluation'),
             'on_hold' => $query->where('ts.status_name', 'On Hold'),
-            'reassigned' => $query->whereRaw($this->pendingReassignSql()),
+            'reassigned' => $query->whereRaw($this->heldReassignSql()),
             'manager_reassigned' => $query->whereRaw(ManagerReassignmentNotice::pendingSql('t')),
             'resolved_closed' => $query->whereIn('ts.status_name', ['Resolved', 'Closed']),
             default => null,
@@ -1215,7 +1228,7 @@ class TicketDashboardService
             ->selectRaw($count("ts.status_name NOT IN ({$hiddenList})") . ' as active_count')
             ->selectRaw($count("ts.status_name = 'In Progress'") . ' as in_progress')
             ->selectRaw($count("ts.status_name = 'Pending Evaluation'") . ' as pending_eval')
-            ->selectRaw($count($this->pendingReassignSql()) . ' as reassigned')
+            ->selectRaw($count($this->heldReassignSql()) . ' as reassigned')
             ->selectRaw($count(ManagerReassignmentNotice::pendingSql('t')) . ' as manager_reassigned')
             ->selectRaw($count("ts.status_name = 'On Hold'") . ' as on_hold')
             ->selectRaw($count("ts.status_name IN ('Resolved', 'Closed')") . ' as resolved_closed')
