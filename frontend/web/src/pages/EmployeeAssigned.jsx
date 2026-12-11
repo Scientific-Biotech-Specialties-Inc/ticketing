@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useCallback, useEffect, useRef } from 'react';
 import TicketStatusBadge from '@/components/TicketStatusBadge';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Search, Filter, Inbox, AlertTriangle, Bell } from 'lucide-react';
+import { Search, Filter, Inbox, AlertTriangle, Bell, RotateCcw } from 'lucide-react';
 import {
   statusColors,
   priorityColors,
@@ -115,6 +115,20 @@ export default function EmployeeAssigned() {
   const [statusFilter, setStatusFilter] = useState('All Status');
   const [categoryFilter, setCategoryFilter] = useState('All Category');
   const [priorityFilter, setPriorityFilter] = useState('All Priority');
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    statusFilter !== 'All Status' ||
+    categoryFilter !== 'All Category' ||
+    priorityFilter !== 'All Priority'
+  );
+
+  const resetFilters = () => {
+    setSearch('');
+    setStatusFilter('All Status');
+    setCategoryFilter('All Category');
+    setPriorityFilter('All Priority');
+  };
   const [sortPriority, setSortPriority] = useState('Priority');
 
   const [isAccepting, setIsAccepting] = useState(false);
@@ -653,7 +667,7 @@ export default function EmployeeAssigned() {
               'Ventilator',
               'Defibrillator',
             ].map((c) => (
-              <option key={c} value={c}>{c}</option>
+              <option key={c} value={c}>{c === 'All Category' ? 'All Categories' : c}</option>
             ))}
           </select>
           <select
@@ -662,9 +676,20 @@ export default function EmployeeAssigned() {
             className="h-10 flex-1 sm:flex-initial min-w-[130px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
           >
             {['All Priority', 'Critical', 'High', 'Medium', 'Low'].map((p) => (
-              <option key={p} value={p}>{p}</option>
+              <option key={p} value={p}>{p === 'All Priority' ? 'All Priorities' : p}</option>
             ))}
           </select>
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+              className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </Button>
+          )}
         </div>
       </div>
 

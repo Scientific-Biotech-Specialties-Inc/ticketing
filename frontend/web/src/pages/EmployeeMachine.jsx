@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Search, AlertTriangle, Clock, CheckCircle2, PauseCircle, HelpCircle } from 'lucide-react';
+import { Search, AlertTriangle, Clock, CheckCircle2, PauseCircle, HelpCircle, RotateCcw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { sortTicketsByPriority } from '@/constants/employeeTickets';
 import TicketInfoModal from '@/components/employee/TicketInfoModal';
 import ReassignmentModal from '@/components/employee/ReassignmentModal';
@@ -164,6 +165,22 @@ export default function EmployeeMachine() {
   const [slaFilter, setSlaFilter] = useState('All SLA');
   const [categoryFilter, setCategoryFilter] = useState('All Category');
   const [priorityFilter, setPriorityFilter] = useState('All Priority');
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    statusFilter !== 'All Status' ||
+    slaFilter !== 'All SLA' ||
+    categoryFilter !== 'All Category' ||
+    priorityFilter !== 'All Priority'
+  );
+
+  const resetFilters = () => {
+    setSearch('');
+    setStatusFilter('All Status');
+    setSlaFilter('All SLA');
+    setCategoryFilter('All Category');
+    setPriorityFilter('All Priority');
+  };
 
   const [typeFilter, setTypeFilter] = useState('all');
   // Start on the tab a redirect asked for, so the page never flashes the default tab first.
@@ -505,7 +522,7 @@ export default function EmployeeMachine() {
             onChange={(e) => setCategoryFilter(e.target.value)}
             className="h-10 flex-1 sm:flex-initial min-w-[120px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
           >
-            <option value="All Category">All Category</option>
+            <option value="All Category">All Categories</option>
             <option value="MRI">MRI</option>
             <option value="CT Scan">CT Scan</option>
             <option value="Ultrasound">Ultrasound</option>
@@ -518,12 +535,23 @@ export default function EmployeeMachine() {
             onChange={(e) => setPriorityFilter(e.target.value)}
             className="h-10 flex-1 sm:flex-initial min-w-[110px] rounded-xl border border-gray-200 bg-surface px-3 text-sm text-dark-slate outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
           >
-            <option value="All Priority">All Priority</option>
+            <option value="All Priority">All Priorities</option>
             <option value="Critical">Critical</option>
             <option value="High">High</option>
             <option value="Medium">Medium</option>
             <option value="Low">Low</option>
           </select>
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+              className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </Button>
+          )}
         </div>
       </div>
 
