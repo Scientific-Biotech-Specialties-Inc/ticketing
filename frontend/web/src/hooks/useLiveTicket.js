@@ -12,6 +12,8 @@ const LIVE_FIELDS = [
   'ticket_status_ID',
   'state',
   'allowed_transitions',
+  'can_cancel',
+  'reopened_awaiting_cs',
   'in_progress_owner',
   'accepted',
   'assigned',

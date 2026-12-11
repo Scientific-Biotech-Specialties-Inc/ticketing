@@ -226,7 +226,9 @@ export default function MyTickets({ mode = 'all' }) {
             proofAttachments: fullTicket.proofAttachments || [],
             proofFiles: fullTicket.proofFiles || [],
             attachments: fullTicket.attachments || fullTicket.ticket_attachments || [],
-            can_discard: (fullTicket.status || 'Open') === 'Open' && !fullTicket.assigned_to,
+            can_discard: typeof fullTicket.can_cancel === 'boolean'
+              ? fullTicket.can_cancel
+              : (fullTicket.status || 'Open') === 'Open' && !fullTicket.assigned_to,
           });
         }
       } catch (err) {
@@ -751,7 +753,9 @@ export default function MyTickets({ mode = 'all' }) {
         proofAttachments: fullTicket.proofAttachments || [],
         proofFiles: fullTicket.proofFiles || [],
         attachments: fullTicket.attachments || fullTicket.ticket_attachments || t.attachments || localDetails.attachments || [],
-        can_discard: (fullTicket.status || t.status) === 'Open' && !fullTicket.assigned_to,
+        can_discard: typeof fullTicket.can_cancel === 'boolean'
+          ? fullTicket.can_cancel
+          : (fullTicket.status || t.status) === 'Open' && !fullTicket.assigned_to,
       });
 
       try {
@@ -893,6 +897,9 @@ export default function MyTickets({ mode = 'all' }) {
   // matrix result it decides; otherwise fall back to the same Open and unassigned rule.
   const canCancelTicket = (t) => {
     if (!t) return false;
+    // The server's verdict also covers a reopened ticket that is back with Customer Service
+    // (In Progress) and nobody has been assigned to since the reopen.
+    if (typeof t.can_cancel === 'boolean') return t.can_cancel;
     if (Array.isArray(t.allowed_transitions)) {
       return t.allowed_transitions.includes('Cancelled') && canEditTicket(t);
     }
@@ -1406,7 +1413,7 @@ export default function MyTickets({ mode = 'all' }) {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col items-start gap-1">
-                          <TicketStatusBadge ticket={ticket} />
+                          <TicketStatusBadge ticket={ticket} showReopened />
                           {/* A rating belongs to a finished ticket. Once reopened, the earlier
                               rating no longer describes the ticket, so hide the badge until it is
                               Resolved or Closed again. */}

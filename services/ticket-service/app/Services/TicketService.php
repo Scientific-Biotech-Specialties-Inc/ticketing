@@ -1492,6 +1492,11 @@ class TicketService
             'in_progress_owner' => $ticket->in_progress_owner,
             'state' => $this->stateMachine->resolveState($ticket),
             'allowed_transitions' => $this->stateMachine->getAllowedTransitions($this->stateMachine->resolveState($ticket)),
+            // Whether the customer may cancel now: also true for a reopened ticket nobody has been
+            // assigned to since the reopen, which reads In Progress while it waits for CS.
+            'can_cancel' => $isCustomer && !empty($this->customerCancellableTicketIds([$ticket])),
+            // Reopened and back with CS, nobody assigned since: shown as "Reopened" to customers.
+            'reopened_awaiting_cs' => !empty($this->reopenedAwaitingCsTicketIds([$ticket])),
             'priority' => $ticket->priority_name,
             'priority_color' => $ticket->priority_color ?? null,
             'date' => $createdAtIso,
@@ -2549,10 +2554,12 @@ class TicketService
 
         // A customer may discard only a ticket that was never delegated to an employee. The state
         // check above alone is not enough: a ticket returned to CS is In Progress (CS-owned) again
-        // but has already been worked on by an employee.
+        // but has already been worked on by an employee. A reopened ticket starts over: the
+        // assignments the reopen ended are history, so only assignments made after the latest
+        // reopen count.
         if ($user instanceof \App\Models\Client) {
             $delegated = !empty($ticket->assigned_to)
-                || DB::table('ticket_assignments')->where('ticket_ID', $ticketId)->exists();
+                || in_array($ticketId, $this->ticketIdsDelegatedSinceLastReopen([$ticketId]), true);
             if ($delegated) {
                 return [
                     'status' => 422,
@@ -2566,6 +2573,110 @@ class TicketService
 
         $context = $reason !== '' ? ['reason' => $reason] : [];
         return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, $context, $user);
+    }
+
+    /**
+     * Of the given ticket ids, the ones delegated to an employee since they were last reopened
+     * (ever, for a ticket never reopened). Assignments a reopen ended are history and do not count.
+     *
+     * @param  int[]  $ticketIds
+     * @return int[]
+     */
+    public function ticketIdsDelegatedSinceLastReopen(array $ticketIds): array
+    {
+        $ticketIds = array_values(array_unique(array_map('intval', $ticketIds)));
+        if (empty($ticketIds)) {
+            return [];
+        }
+
+        $lastReopenAt = DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $ticketIds)
+            ->where('action_type', 'reopen')
+            ->groupBy('ticket_ID')
+            ->select('ticket_ID', DB::raw('MAX(created_at) as last_reopen_at'))
+            ->get()
+            ->pluck('last_reopen_at', 'ticket_ID');
+
+        $assignments = DB::table('ticket_assignments')
+            ->whereIn('ticket_ID', $ticketIds)
+            ->select('ticket_ID', 'assignment_status', DB::raw('COALESCE(assigned_at, created_at) as started_at'))
+            ->get();
+
+        $delegated = [];
+        foreach ($assignments as $row) {
+            $ticketId = (int) $row->ticket_ID;
+            $reopenedAt = $lastReopenAt->get($ticketId);
+            if ($reopenedAt === null) {
+                $delegated[$ticketId] = true;
+                continue;
+            }
+            if ($row->assignment_status === 'reopened_unassigned' || $row->started_at === null) {
+                continue;
+            }
+            if (Carbon::parse($row->started_at)->gte(Carbon::parse($reopenedAt))) {
+                $delegated[$ticketId] = true;
+            }
+        }
+
+        return array_keys($delegated);
+    }
+
+    /**
+     * Of the given ticket rows (ticket_ID, ticket_status_ID, in_progress_owner, assigned_to), the
+     * ids that were reopened and are back with Customer Service with nobody assigned since. Their
+     * status stays In Progress; customer screens label them "Reopened" for display only.
+     *
+     * @return int[]
+     */
+    public function reopenedAwaitingCsTicketIds(iterable $tickets): array
+    {
+        $candidates = [];
+        foreach ($tickets as $ticket) {
+            $ticket = (object) $ticket;
+            if (!empty($ticket->assigned_to)
+                || (int) ($ticket->ticket_status_ID ?? 0) !== TicketStateMachine::STATUS_ID_IN_PROGRESS
+                || ($ticket->in_progress_owner ?? null) !== TicketStateMachine::OWNER_CS) {
+                continue;
+            }
+            $candidates[] = (int) $ticket->ticket_ID;
+        }
+        if (empty($candidates)) {
+            return [];
+        }
+
+        $reopened = DB::table('ticket_audit_logs')
+            ->whereIn('ticket_ID', $candidates)
+            ->where('action_type', 'reopen')
+            ->distinct()
+            ->pluck('ticket_ID')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return array_values(array_diff($reopened, $this->ticketIdsDelegatedSinceLastReopen($reopened)));
+    }
+
+    /**
+     * Of the given ticket rows (ticket_ID, ticket_status_ID, in_progress_owner, assigned_to), the
+     * ids a customer may cancel right now: the matrix allows Cancelled from the current state and
+     * no employee holds or has been delegated the ticket since it was last reopened.
+     *
+     * @return int[]
+     */
+    public function customerCancellableTicketIds(iterable $tickets): array
+    {
+        $candidates = [];
+        foreach ($tickets as $ticket) {
+            $ticket = (object) $ticket;
+            if (!empty($ticket->assigned_to)) {
+                continue;
+            }
+            $allowed = $this->stateMachine->getAllowedTransitions($this->stateMachine->resolveState($ticket));
+            if (in_array(TicketStateMachine::STATE_CANCELLED, $allowed, true)) {
+                $candidates[] = (int) $ticket->ticket_ID;
+            }
+        }
+
+        return array_values(array_diff($candidates, $this->ticketIdsDelegatedSinceLastReopen($candidates)));
     }
 
     /**

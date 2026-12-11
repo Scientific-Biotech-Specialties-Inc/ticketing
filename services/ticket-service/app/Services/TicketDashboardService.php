@@ -149,6 +149,8 @@ class TicketDashboardService
                 ->select(
                     't.ticket_ID',
                     't.ticket_status_ID as cs_label_status_ID',
+                    't.ticket_status_ID',
+                    't.in_progress_owner',
                     't.custom_status_id',
                     't.ticket_number',
                     't.machine_ID',
@@ -256,7 +258,12 @@ class TicketDashboardService
                 }
             }
 
-            return $rows->map(function ($row) use ($fallbackAssignees) {
+            // A customer may cancel a ticket nobody has picked up yet, including a reopened ticket
+            // that is back with CS (In Progress) and has no assignee since the reopen.
+            $cancellable = array_flip(app(TicketService::class)->customerCancellableTicketIds($rows));
+            $reopenedAwaitingCs = array_flip(app(TicketService::class)->reopenedAwaitingCsTicketIds($rows));
+
+            return $rows->map(function ($row) use ($fallbackAssignees, $cancellable, $reopenedAwaitingCs) {
                     $assignedName = $row->direct_assignee_name ?: ($fallbackAssignees[(int) $row->ticket_ID] ?? null);
                     return [
                         'id' => TicketNumberGeneratorService::refFor($row->ticket_ID, $row->ticket_number ?? null),
@@ -282,6 +289,8 @@ class TicketDashboardService
                         'assigned_employee_name' => $assignedName,
                         'assigned_to_name' => $assignedName,
                         'created_by' => (int) $row->created_by,
+                        'can_cancel' => isset($cancellable[(int) $row->ticket_ID]),
+                        'reopened_awaiting_cs' => isset($reopenedAwaitingCs[(int) $row->ticket_ID]),
                     ];
                 })
                 ->values()

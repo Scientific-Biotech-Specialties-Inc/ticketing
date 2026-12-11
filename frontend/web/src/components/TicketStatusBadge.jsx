@@ -6,8 +6,23 @@ import { customStatusBadgeStyle, ticketStatusLabel } from '@/utils/ticketStatusL
  * A ticket's status badge. Shows the custom status name and color when the server sent a label
  * (e.g. "Pending Parts"), otherwise the usual system status badge. Counts and filters elsewhere
  * keep using the system status.
+ *
+ * With showReopened (customer screens), a reopened ticket that is back with Customer Service and
+ * has nobody assigned reads "Reopened". Its status stays In Progress, so filters, tabs and counts
+ * are unchanged; this only changes the text on the badge.
  */
-export default function TicketStatusBadge({ ticket, fallback = '' }) {
+export default function TicketStatusBadge({ ticket, fallback = '', showReopened = false }) {
+  if (showReopened && ticket?.reopened_awaiting_cs === true) {
+    return (
+      <Badge
+        variant={getStatusBadgeVariant('In Progress')}
+        title="Reopened and waiting for Customer Service to assign it"
+        data-testid="ticket-status-badge-reopened"
+      >
+        Reopened
+      </Badge>
+    );
+  }
   const label = ticketStatusLabel(ticket, fallback);
   if (label.isCustom) {
     return (
