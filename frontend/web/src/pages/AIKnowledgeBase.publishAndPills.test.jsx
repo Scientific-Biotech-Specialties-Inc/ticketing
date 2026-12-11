@@ -110,7 +110,7 @@ describe('AIKnowledgeBase publish status and tab pills', () => {
     const archivedRow = screen.getByText('Archived Old Manual').closest('tr');
 
     expect(within(draftRow).queryByText('Draft')).not.toBeInTheDocument();
-    expect(within(draftRow).getByText('Ready for AI Search')).toBeInTheDocument();
+    expect(within(draftRow).getByText('Ready')).toBeInTheDocument();
     expect(within(archivedRow).getByText('Archived')).toBeInTheDocument();
   });
 
@@ -149,11 +149,11 @@ describe('AIKnowledgeBase publish status and tab pills', () => {
     const newlyPublishedRow = (await screen.findByText('Draft Calibration Guide')).closest('tr');
     const existingPublishedRow = screen.getByText('Published Printer Manual').closest('tr');
 
-    // Neither Published nor Ready pills should be rendered inside the Published tab
+    // Published pill is hidden inside the Published tab, while the compact Ready indexing pill is shown
     expect(within(newlyPublishedRow).queryByText('Published')).not.toBeInTheDocument();
-    expect(within(newlyPublishedRow).queryByText('Ready')).not.toBeInTheDocument();
+    expect(within(newlyPublishedRow).getByText('Ready')).toBeInTheDocument();
     expect(within(existingPublishedRow).queryByText('Published')).not.toBeInTheDocument();
-    expect(within(existingPublishedRow).queryByText('Ready')).not.toBeInTheDocument();
+    expect(within(existingPublishedRow).getByText('Ready')).toBeInTheDocument();
 
     // Actions menu on Published rows should offer Unpublish, not Publish again
     fireEvent.pointerDown(within(newlyPublishedRow).getByRole('button', { name: 'Actions' }), {

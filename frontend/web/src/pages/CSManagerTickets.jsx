@@ -405,74 +405,72 @@ export default function CSManagerTickets() {
         </div>
       )}
 
-      <div className="bg-card rounded-xl border border-border p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-            <input
-              type="text"
-              placeholder="Search by ticket ID, subject, customer, assignee..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-border bg-page text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-            />
-          </div>
+      <div className="w-full space-y-3">
+        <div className="relative w-full">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+          <input
+            type="text"
+            aria-label="Search tickets"
+            placeholder="Search by ticket ID, subject, customer, assignee..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full rounded-lg border border-border bg-card pl-9 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+          />
+        </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Status:</span>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-            >
-              <option value="All">All Statuses</option>
-              <option value="Open">Open</option>
-              <option value="Pending Assignment">Pending Assignment</option>
-              <option value="In Progress">In Progress</option>
-              <option value="On Hold">On Hold</option>
-              <option value="Pending Evaluation">Pending Evaluation</option>
-              <option value="Escalated">Escalated</option>
-            </select>
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5 w-full">
+          <select
+            aria-label="Status"
+            title="Filter by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Open">Open</option>
+            <option value="Pending Assignment">Pending Assignment</option>
+            <option value="In Progress">In Progress</option>
+            <option value="On Hold">On Hold</option>
+            <option value="Pending Evaluation">Pending Evaluation</option>
+            <option value="Escalated">Escalated</option>
+          </select>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Priority:</span>
-            <select
-              value={priorityFilter}
-              onChange={(e) => setPriorityFilter(e.target.value)}
-              className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-            >
-              <option value="All">All Priorities</option>
-              <option value="Critical">Critical</option>
-              <option value="High">High</option>
-              <option value="Medium">Medium</option>
-              <option value="Low">Low</option>
-            </select>
-          </div>
+          <select
+            aria-label="Priority"
+            title="Filter by priority"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+          >
+            <option value="All">All Priorities</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+          </select>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground font-medium whitespace-nowrap">Assignee:</span>
-            <select
-              value={assigneeFilter}
-              onChange={(e) => setAssigneeFilter(e.target.value)}
-              className="h-9 rounded-lg border border-border bg-page px-3 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-            >
-              <option value="All">All Assignees</option>
-              <option value="Unassigned">Unassigned Only</option>
-              {assigneeOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="Assignee"
+            title="Filter by assignee"
+            value={assigneeFilter}
+            onChange={(e) => setAssigneeFilter(e.target.value)}
+            className="h-10 flex-1 min-w-[140px] rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer"
+          >
+            <option value="All">All Assignees</option>
+            <option value="Unassigned">Unassigned Only</option>
+            {assigneeOptions.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
 
           {hasActiveFilters && (
             <Button
               variant="outline"
               size="sm"
               onClick={handleResetFilters}
-              className="h-9 text-xs gap-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
+              className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset</span>

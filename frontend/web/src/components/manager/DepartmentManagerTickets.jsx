@@ -466,7 +466,7 @@ export default function DepartmentManagerTickets({
 
               {hasActiveFilters && (
                 <Button
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
                   onClick={handleResetFilters}
                   className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"

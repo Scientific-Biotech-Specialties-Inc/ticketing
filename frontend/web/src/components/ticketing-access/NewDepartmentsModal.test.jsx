@@ -216,6 +216,8 @@ describe('Ticketing Access: toggling a ticketing employee off keeps them visible
     expect(empSwitch).toBeChecked();
 
     fireEvent.click(empSwitch);
+    const confirmBtn = await screen.findByRole('button', { name: /remove status/i });
+    fireEvent.click(confirmBtn);
 
     await waitFor(() => expect(svc.setTicketingEmployee).toHaveBeenCalledWith(42, false));
 

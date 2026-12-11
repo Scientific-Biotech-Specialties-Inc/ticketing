@@ -4360,11 +4360,9 @@ function AIKnowledgeBase() {
                           className="rounded border-gray-300"
                         />
                       </th>
-                      <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider min-w-[160px]">Document Title</th>
+                      <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider">Document Title</th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Category</th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Machine Model</th>
-                      <th className="text-center px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Version</th>
-                      <th className="text-center px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">File Type</th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Upload Date</th>
                       <th className="text-left px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Status</th>
                       <th className="text-right px-3 py-2.5 text-[11px] font-bold text-muted-slate uppercase tracking-wider whitespace-nowrap">Actions</th>
@@ -4393,19 +4391,17 @@ function AIKnowledgeBase() {
                             />
                           </td>
                           <td className="px-3 py-2.5">
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex items-center gap-2">
                               <FileIcon size={15} className="text-muted-slate flex-shrink-0" />
-                              <span className="text-xs font-semibold text-dark-slate truncate max-w-[200px] xl:max-w-none" title={doc.title}>
+                              <span className="text-xs font-semibold text-dark-slate truncate max-w-[160px]" title={doc.title}>
                                 {doc.title}
                               </span>
                             </div>
                           </td>
                           <td className="px-3 py-2.5 text-xs text-muted-slate whitespace-nowrap">{doc.category}</td>
-                          <td className="px-3 py-2.5 text-xs text-muted-slate whitespace-nowrap">{doc.machine}</td>
-                          <td className="px-3 py-2.5 text-xs text-muted-slate whitespace-nowrap text-center">{doc.version || '—'}</td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-center">
-                            <span className="text-[10px] font-semibold text-muted-slate bg-gray-100 px-1.5 py-0.5 rounded">
-                              {doc.fileType}
+                          <td className="px-3 py-2.5 text-xs text-muted-slate whitespace-nowrap">
+                            <span className="block truncate max-w-[130px]" title={doc.machine}>
+                              {doc.machine}
                             </span>
                           </td>
                           <td className="px-3 py-2.5 text-xs text-muted-slate whitespace-nowrap font-medium">{formatUploadDate(doc.uploadDate)}</td>
@@ -4425,7 +4421,7 @@ function AIKnowledgeBase() {
                                       ? 'bg-red-50 text-red-700 border-red-200'
                                       : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                 }`}
-                                title={hasIndexFailed && doc.indexError ? doc.indexError : undefined}
+                                title={hasIndexFailed && doc.indexError ? doc.indexError : (doc.processingStatus || 'Ready for AI Search')}
                               >
                                 {isMidProcess ? (
                                   <Loader size={10} className="animate-spin" />
@@ -4434,7 +4430,13 @@ function AIKnowledgeBase() {
                                 ) : (
                                   <CheckCircle size={10} />
                                 )}
-                                {isMidProcess ? 'Indexing' : hasIndexFailed ? 'Indexing failed' : (doc.processingStatus || 'Ready for AI Search')}
+                                {isMidProcess
+                                  ? 'Indexing'
+                                  : hasIndexFailed
+                                    ? 'Indexing failed'
+                                    : (doc.processingStatus === 'Ready for AI Search' || !doc.processingStatus
+                                      ? 'Ready'
+                                      : doc.processingStatus)}
                               </span>
                               {showLowRetrievability && (
                                 <span
