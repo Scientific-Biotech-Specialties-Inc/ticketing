@@ -32,6 +32,8 @@ import {
 } from '@/services/ticketService';
 import {
   groupUnreadMessageNotifications,
+  computeCombinedUnreadCount,
+  setEchoUnreadFloor,
   dispatchUnreadMessageCount,
 } from '@/utils/unreadMessages';
 import { getMessagingConfiguration, getWindowConfiguration } from '@/services/configurationService';
@@ -156,18 +158,30 @@ export default function MessagingPage() {
   const [conversationTab, setConversationTab] = useState('active'); // 'active' | 'archived'
   const [reopening, setReopening] = useState(false);
   const [unreadByTicketId, setUnreadByTicketId] = useState(() => new Map());
+  const [unreadEchoByTicketId, setUnreadEchoByTicketId] = useState(() => new Map());
+  const unreadByTicketIdRef = useRef(unreadByTicketId);
+  const unreadEchoRef = useRef(unreadEchoByTicketId);
   const unmatchedUnreadRef = useRef(0);
   const markingTicketIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    unreadByTicketIdRef.current = unreadByTicketId;
+  }, [unreadByTicketId]);
+
+  useEffect(() => {
+    unreadEchoRef.current = unreadEchoByTicketId;
+  }, [unreadEchoByTicketId]);
 
   const loadUnreadMessageNotifications = useCallback(async () => {
     if (typeof getNotifications !== 'function') return;
     try {
       const data = await getNotifications();
       const list = data?.notifications || [];
-      const { totalUnread, byTicketId, unmatchedCount } = groupUnreadMessageNotifications(list);
+      const { byTicketId, unmatchedCount } = groupUnreadMessageNotifications(list);
       unmatchedUnreadRef.current = unmatchedCount;
       setUnreadByTicketId(byTicketId);
-      dispatchUnreadMessageCount(totalUnread);
+      const combined = computeCombinedUnreadCount(byTicketId, unreadEchoRef.current, unmatchedCount);
+      dispatchUnreadMessageCount(combined);
     } catch {
       // Non-critical: leave existing unread state intact on transient fetch errors.
     }
@@ -181,6 +195,7 @@ export default function MessagingPage() {
     window.addEventListener('notifications:updated', handleNotificationsUpdated);
     return () => {
       window.removeEventListener('notifications:updated', handleNotificationsUpdated);
+      setEchoUnreadFloor(0);
     };
   }, [loadUnreadMessageNotifications]);
 
@@ -541,7 +556,7 @@ export default function MessagingPage() {
     return contacts.find(c => c.id === selectedContactId || (numId && Number(c.ticket_ID) === numId));
   }, [contacts, selectedContactId]);
 
-  // Mark unread message notifications for the active conversation as read once its thread loads.
+  // Mark unread message notifications (and real-time Echo unread counts) for the active conversation as read once loaded.
   useEffect(() => {
     if (!selectedContact || messagesLoading) return;
     const numericTicketId = Number(
@@ -549,24 +564,29 @@ export default function MessagingPage() {
     );
     if (!numericTicketId) return;
 
-    const unreadIds = unreadByTicketId.get(numericTicketId);
-    if (!unreadIds || unreadIds.length === 0) return;
+    const unreadIds = unreadByTicketId.get(numericTicketId) || [];
+    const echoUnread = unreadEchoByTicketId.get(numericTicketId) || 0;
+    if (unreadIds.length === 0 && echoUnread === 0) return;
     if (markingTicketIdsRef.current.has(numericTicketId)) return;
 
     markingTicketIdsRef.current.add(numericTicketId);
 
-    setUnreadByTicketId((prev) => {
-      const next = new Map(prev);
-      next.delete(numericTicketId);
-      let remaining = unmatchedUnreadRef.current;
-      for (const ids of next.values()) {
-        remaining += ids.length;
-      }
-      dispatchUnreadMessageCount(remaining);
-      return next;
-    });
+    const nextNotifMap = new Map(unreadByTicketId);
+    nextNotifMap.delete(numericTicketId);
+    const nextEchoMap = new Map(unreadEchoByTicketId);
+    nextEchoMap.delete(numericTicketId);
 
-    if (typeof markNotificationRead === 'function') {
+    let nextEchoFloor = 0;
+    for (const c of nextEchoMap.values()) nextEchoFloor += c;
+    setEchoUnreadFloor(nextEchoFloor);
+
+    setUnreadByTicketId(nextNotifMap);
+    setUnreadEchoByTicketId(nextEchoMap);
+    dispatchUnreadMessageCount(
+      computeCombinedUnreadCount(nextNotifMap, nextEchoMap, unmatchedUnreadRef.current)
+    );
+
+    if (unreadIds.length > 0 && typeof markNotificationRead === 'function') {
       Promise.allSettled(unreadIds.map((id) => markNotificationRead(id)))
         .then(() => {
           window.dispatchEvent(new Event('notifications:updated'));
@@ -577,7 +597,7 @@ export default function MessagingPage() {
     } else {
       markingTicketIdsRef.current.delete(numericTicketId);
     }
-  }, [selectedContact, messagesLoading, unreadByTicketId]);
+  }, [selectedContact, messagesLoading, unreadByTicketId, unreadEchoByTicketId]);
 
   // An escalation manager reads the thread but joins before posting; the join leaves a system message.
   const hasJoinedConversation = useMemo(
@@ -747,6 +767,57 @@ export default function MessagingPage() {
       echo.leave(channelName);
     };
   }, [selectedContactId, currentUserKey]);
+
+  // Listen for new messages on non-selected conversations so unread highlights & the sidebar dot update in real time.
+  const backgroundContactIdsKey = useMemo(() => {
+    const selectedNum = selectedContactId ? Number(String(selectedContactId).replace(/\D/g, '')) : null;
+    return contacts
+      .map((c) => Number(c.ticket_ID || String(c.id || '').replace(/\D/g, '')))
+      .filter((id) => id > 0 && id !== selectedNum)
+      .join(',');
+  }, [contacts, selectedContactId]);
+
+  useEffect(() => {
+    if (!backgroundContactIdsKey) return undefined;
+    const echo = getMessagingEcho();
+    const ids = backgroundContactIdsKey.split(',').map(Number).filter(Boolean);
+    const subscriptions = [];
+
+    for (const ticketId of ids) {
+      const channelName = `ticket.${ticketId}`;
+      const channel = echo.private(channelName);
+      if (!channel?.listen) continue;
+      const handler = (e) => {
+        if (e?.ticket_id && Number(e.ticket_id) !== ticketId) return;
+        const isFromMe =
+          (e?.sender_type === userType && Number(e?.sender_id) === Number(userId)) ||
+          (e?.sender_type === 'cs' && userType === 'cs');
+        if (isFromMe) return;
+
+        setUnreadEchoByTicketId((prev) => {
+          const next = new Map(prev);
+          next.set(ticketId, (next.get(ticketId) || 0) + 1);
+          let echoFloor = 0;
+          for (const c of next.values()) echoFloor += c;
+          setEchoUnreadFloor(echoFloor);
+          dispatchUnreadMessageCount(
+            computeCombinedUnreadCount(unreadByTicketIdRef.current, next, unmatchedUnreadRef.current)
+          );
+          return next;
+        });
+      };
+      channel.listen('.App\\Events\\MessageSent', handler);
+      subscriptions.push({ channel, handler });
+    }
+
+    return () => {
+      for (const { channel, handler } of subscriptions) {
+        if (channel?.stopListening) {
+          channel.stopListening('.App\\Events\\MessageSent', handler);
+        }
+      }
+    };
+  }, [backgroundContactIdsKey, userId, userType]);
 
   // Load ticket history for details sidebar
   useEffect(() => {
@@ -1346,10 +1417,14 @@ export default function MessagingPage() {
                 const numericContactTicketId = Number(
                   contact.ticket_ID || String(contact.id || '').replace(/\D/g, '')
                 );
-                const unreadIds = numericContactTicketId
-                  ? unreadByTicketId.get(numericContactTicketId) || []
-                  : [];
-                const isUnread = unreadIds.length > 0;
+                const notifUnreadCount = numericContactTicketId
+                  ? (unreadByTicketId.get(numericContactTicketId)?.length || 0)
+                  : 0;
+                const echoUnreadCount = numericContactTicketId
+                  ? (unreadEchoByTicketId.get(numericContactTicketId) || 0)
+                  : 0;
+                const unreadCountForContact = Math.max(notifUnreadCount, echoUnreadCount);
+                const isUnread = unreadCountForContact > 0;
                 const isSelected = selectedContactId === contact.id;
 
                 return (
@@ -1388,9 +1463,9 @@ export default function MessagingPage() {
                         {isUnread && (
                           <span
                             className="shrink-0 inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#2E85D8] text-white text-[10px] font-bold"
-                            aria-label={`${unreadIds.length} unread`}
+                            aria-label={`${unreadCountForContact} unread`}
                           >
-                            {unreadIds.length}
+                            {unreadCountForContact}
                           </span>
                         )}
                       </div>
