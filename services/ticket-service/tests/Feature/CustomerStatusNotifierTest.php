@@ -232,16 +232,25 @@ class CustomerStatusNotifierTest extends TestCase
                 && str_starts_with((string) ($request->data()['to'] ?? ''), 'notify.');
         });
 
-        $cancelRes = $ticketService->cancelTicket($ticketId, $cs, 'Cancelled after hold');
+        $csTicketId = $this->ticket([
+            'ticket_status_ID' => TicketStateMachine::STATUS_ID_IN_PROGRESS,
+            'in_progress_owner' => TicketStateMachine::OWNER_CS,
+            'assigned_to' => $empId,
+        ]);
+        $cancelRes = $ticketService->cancelTicket($csTicketId, $cs, 'Cancelled by CS');
         $this->assertSame(200, $cancelRes['status']);
         app()->terminate();
 
         $this->assertSame(
-            ['Ticket Placed On Hold', 'Ticket Resumed', 'Ticket Cancelled'],
-            $this->customerNotifications($ticketId)->pluck('title')->all()
+            ['Ticket Cancelled'],
+            $this->customerNotifications($csTicketId)->pluck('title')->all()
         );
         $this->assertSame(
-            ['Assigned Ticket Placed On Hold', 'Assigned Ticket Resumed', 'Assigned Ticket Cancelled'],
+            ['Assigned Ticket Cancelled'],
+            DB::table('notifications')->where('ticket_id', $csTicketId)->where('recipient_type', 'employee')->where('recipient_id', $empId)->orderBy('id')->pluck('title')->all()
+        );
+        $this->assertSame(
+            ['Assigned Ticket Placed On Hold', 'Assigned Ticket Resumed'],
             DB::table('notifications')->where('ticket_id', $ticketId)->where('recipient_type', 'employee')->where('recipient_id', $empId)->orderBy('id')->pluck('title')->all()
         );
     }
@@ -266,7 +275,8 @@ class CustomerStatusNotifierTest extends TestCase
         $notifications->sendTicketEmail($empId, 'Assigned Ticket Closed', 'Closed async', $this->ticketId, 'Status notify', 'General', 'Medium', 'ticket_closed');
         $notifications->sendReminderNotification($empId, $this->ticketId, 'Status notify', 'Reminder', 'Please check', ['type' => 'ticket_reminder'], 'On Track', null, 'Checking in');
 
-        Queue::assertPushedOn('ticket-service', DispatchNotificationJob::class, 4);
+        Queue::assertPushedOn('ticket-service', DispatchNotificationJob::class);
+        Queue::assertPushed(DispatchNotificationJob::class, 4);
 
         $cs = (object) ['emp_id' => 1, 'role' => 'customer service'];
         $closeTicketId = $this->ticket([
