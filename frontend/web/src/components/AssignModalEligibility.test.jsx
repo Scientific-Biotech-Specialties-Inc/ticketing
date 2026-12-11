@@ -537,4 +537,146 @@ describe('AssignModal Eligibility & Reassignment Escalation Tests', () => {
     });
     expect(screen.getByText('Hiloo', { selector: 'strong' })).toBeInTheDocument();
   });
+
+  it('allows CS to clear Department Scoping after first pick and add an employee from another department', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue({
+      ...mockEligibleData,
+      eligible_count: 2,
+      eligible_employees: [
+        ...mockEligibleData.eligible_employees,
+        {
+          id: 22,
+          name: 'Maria Santos',
+          department: 'IT',
+          branch: 'Main Branch',
+          position_level: 'Senior',
+          technical_role: 'Network Engineer',
+          availability: 'Available',
+          status: 'active',
+        },
+      ],
+    });
+    const onSave = vi.fn().mockResolvedValue(true);
+
+    render(
+      <AssignModal
+        ticket={mockTicket}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />
+    );
+
+    await screen.findByText('Juan Dela Cruz');
+    expect(screen.getByText('Maria Santos')).toBeInTheDocument();
+
+    // Selecting first employee (Service) auto-scopes and informs CS how to include other departments.
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    expect(screen.getByText(/Change Department Scoping above to include other departments/i)).toBeInTheDocument();
+    expect(screen.queryByText('Maria Santos')).not.toBeInTheDocument();
+
+    // Clearing Department Scoping reveals IT staff and keeps the filter open when picking Maria Santos.
+    fireEvent.change(screen.getByDisplayValue('Service'), { target: { value: '' } });
+    expect(screen.getByText('Maria Santos')).toBeInTheDocument();
+
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[1]);
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    expect(screen.getAllByText('Juan Dela Cruz').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Maria Santos').length).toBeGreaterThan(0);
+  });
+
+  it('opens AssignModal on All eligible departments when ticket already spans multiple departments', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue({
+      ...mockEligibleData,
+      eligible_count: 2,
+      eligible_employees: [
+        ...mockEligibleData.eligible_employees,
+        {
+          id: 22,
+          name: 'Maria Santos',
+          department: 'IT',
+          branch: 'Main Branch',
+          position_level: 'Senior',
+          technical_role: 'Network Engineer',
+          availability: 'Available',
+          status: 'active',
+        },
+      ],
+    });
+
+    render(
+      <AssignModal
+        ticket={{
+          ...mockTicket,
+          status: 'Pending Assignment',
+          department: 'Service',
+          departments: ['Service', 'IT'],
+          assigned: [10, 22],
+        }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await screen.findAllByText('Juan Dela Cruz');
+    expect(screen.getAllByText('Maria Santos').length).toBeGreaterThan(0);
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+  });
+
+  it('warns in Department mode when the ticket already has assigned staff', async () => {
+    vi.spyOn(ticketService, 'getEligibleEmployees').mockResolvedValue(mockEligibleData);
+    vi.spyOn(ticketService, 'getAssignableDepartments').mockResolvedValue([
+      { id: 1, name: 'IT', code: 'IT', manager_count: 1, routable: true },
+      { id: 2, name: 'Service', code: 'SVC', manager_count: 1, routable: true },
+    ]);
+
+    render(
+      <AssignModal
+        ticket={{ ...mockTicket, status: 'Pending Assignment', assigned: [10], department: 'Service' }}
+        employees={[]}
+        departments={mockDepartments}
+        priorityOptions={mockPriorityOptions}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+
+    await screen.findByTestId('assign-mode-toggle');
+    fireEvent.click(screen.getByRole('radio', { name: 'Department' }));
+
+    expect(await screen.findByTestId('department-route-unassign-notice')).toHaveTextContent(
+      /Routing to a department will unassign currently assigned staff/i
+    );
+  });
+
+  it('renders all assigned department badges in TicketSummary when assignees span multiple departments', async () => {
+    vi.spyOn(ticketService, 'getInternalNotes').mockResolvedValue([]);
+
+    render(
+      <TicketSummary
+        ticket={{
+          ...mockTicket,
+          status: 'Pending Assignment',
+          department: 'Service',
+          departments: ['Service', 'IT'],
+          assigned_employees: [
+            { id: 10, name: 'Juan Dela Cruz', department: 'Service', assignment_status: 'assigned' },
+            { id: 22, name: 'Maria Santos', department: 'IT', assignment_status: 'assigned' },
+          ],
+        }}
+        employees={[]}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Service Dept')).toBeInTheDocument();
+    expect(screen.getByText('IT Dept')).toBeInTheDocument();
+    expect(screen.getByText('Service, IT')).toBeInTheDocument();
+  });
 });

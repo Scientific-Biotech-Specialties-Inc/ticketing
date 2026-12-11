@@ -1239,6 +1239,25 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
 
   const isTicketAssigned = assignee.isAssigned || allAssignees.length > 0;
 
+  const ticketDepartments = useMemo(() => {
+    const raw = [
+      ...(Array.isArray(ticket?.departments) ? ticket.departments : []),
+      ...(allAssignees || []).map((a) => (a.department && a.department !== 'Support Department' ? a.department : '')),
+      ...(ticket?.department ? [ticket.department] : []),
+    ];
+    const seen = new Set();
+    const result = [];
+    for (const item of raw) {
+      const trimmed = String(item || '').trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(trimmed);
+    }
+    return result;
+  }, [ticket?.departments, ticket?.department, allAssignees]);
+
   // Requesting employee for reassignment
   const requestingEmployee = useMemo(() => {
     let name = '';
@@ -2221,6 +2240,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           priority={currentPriority}
           priorityColor={currentPriority === ticket.priority ? ticket.priority_color : null}
           department={ticket.department}
+          departments={ticketDepartments}
           category={currentCategory}
           dateFiled={ticket.date || ticket.date_created || ticket.created_at}
           description={ticket.description}
@@ -2432,7 +2452,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
             {/* FieldGrid: 2-column layout */}
             <FieldGrid
               requestor={ticket.customer || ticket.requestor || ticket.created_by_name || 'Customer One (St. Jude Medical Center)'}
-              department={ticket.department || 'Service'}
+              department={ticketDepartments.length > 0 ? ticketDepartments.join(', ') : (ticket.department || 'Service')}
               priority={currentPriority}
               onEditPriority={(!readOnly && currentStatus !== 'Closed' && currentStatus !== 'Resolved') ? () => setShowReclassifyEdit(true) : null}
               category={currentCategory || 'Machine Failure'}
@@ -3012,11 +3032,29 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   }, [ticketKey]);
   const [category, setCategory] = useState(ticket?.category || 'Biomedical Equipment');
   const [priority, setPriority] = useState(ticket?.priority || 'Low');
-  // Only IT and Service are assignable; any other stored department starts as "all eligible".
-  const [department, setDepartment] = useState(
-    lockedDept || (['it', 'service'].includes(String(ticket?.department || '').trim().toLowerCase()) ? ticket.department : '')
-  );
+  // Only IT and Service are assignable; tickets already spanning multiple departments or any
+  // non-IT/Service stored department start on "all eligible" so every assignee stays visible.
+  const [department, setDepartment] = useState(() => {
+    if (lockedDept) return lockedDept;
+    const rawDepts = [
+      ...(Array.isArray(ticket?.departments) ? ticket.departments : []),
+      ...(Array.isArray(ticket?.assigned_employees) ? ticket.assigned_employees.map((e) => e?.department) : []),
+      ticket?.department,
+    ]
+      .map((d) => String(d || '').trim())
+      .filter(Boolean);
+    const uniqueAssignable = [];
+    const seen = new Set();
+    for (const d of rawDepts) {
+      const key = d.toLowerCase();
+      if (!['it', 'service'].includes(key) || seen.has(key)) continue;
+      seen.add(key);
+      uniqueAssignable.push(d);
+    }
+    return uniqueAssignable.length === 1 ? uniqueAssignable[0] : '';
+  });
   const [deptAutoNotice, setDeptAutoNotice] = useState('');
+  const [deptManuallyCleared, setDeptManuallyCleared] = useState(false);
   // Employees hidden from the list (the manager themself) are never pre-selected either: they could
   // not be removed from the selection, and the eligibility check would reject them on save.
   const [selectedEmployees, setSelectedEmployees] = useState(() =>
@@ -3203,9 +3241,11 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
         return;
       }
       const emp = eligibleEmployeesList.find((e) => Number(e.id) === numericId) || employees.find((e) => Number(e.id) === numericId);
-      if (emp && emp.department && !department) {
+      if (emp && emp.department && !department && !deptManuallyCleared && selectedEmployees.length === 0) {
         setDepartment(emp.department);
-        setDeptAutoNotice(`Department set to ${emp.department} based on selected employee.`);
+        setDeptAutoNotice(
+          `Filtered to ${emp.department} based on selected employee. Change Department Scoping above to include other departments.`
+        );
       }
     }
 
@@ -3214,6 +3254,9 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
       const next = exists ? prev.filter((x) => Number(x) !== numericId) : [...prev, numericId];
       if (next.length > 0) {
         setValidationError('');
+      } else if (exists && deptAutoNotice) {
+        setDepartment('');
+        setDeptAutoNotice('');
       }
       return next;
     });
@@ -3222,6 +3265,8 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
   const handleCategoryChange = (newCat) => {
     setCategory(newCat);
     setSelectedEmployees([]);
+    setDeptManuallyCleared(false);
+    setDeptAutoNotice('');
     setEmployeeSearchQuery('');
     setValidationError('');
   };
@@ -3557,6 +3602,10 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                 onNoteChange={setRouteNote}
                 onRetry={loadRouteDepartments}
                 disabled={isSaving}
+                hasExistingAssignees={Boolean(
+                  (Array.isArray(ticket?.assigned) && ticket.assigned.length > 0)
+                  || (Array.isArray(ticket?.assigned_employees) && ticket.assigned_employees.length > 0)
+                )}
               />
             )}
 
@@ -3604,8 +3653,10 @@ export function AssignModal({ ticket, employees, departments, priorityOptions, o
                 value={department}
                 disabled={Boolean(lockedDept)}
                 onChange={(e) => {
-                  setDepartment(e.target.value);
+                  const val = e.target.value;
+                  setDepartment(val);
                   setDeptAutoNotice('');
+                  setDeptManuallyCleared(val === '');
                 }}
                 className="w-full px-3 py-2 text-sm bg-card border border-border rounded-xl text-slate-dark focus:ring-2 focus:ring-accent outline-none transition-all shadow-xs disabled:opacity-70 disabled:cursor-not-allowed"
               >

@@ -860,6 +860,17 @@ class TicketDashboardService
                     ];
                 })->values()->all();
 
+                $assignedDepartments = $assignedList
+                    ->pluck('employee_department')
+                    ->map(fn ($d) => trim((string) $d))
+                    ->filter(fn ($d) => $d !== '')
+                    ->unique(fn ($d) => strtolower($d))
+                    ->values()
+                    ->all();
+                if (empty($assignedDepartments) && trim((string) ($row->department ?? '')) !== '') {
+                    $assignedDepartments = [trim((string) $row->department)];
+                }
+
                 $pendingReassign = $pendingReassigns->get($row->ticket_ID);
 
                 $createdAt = $row->created_at ?? null;
@@ -898,7 +909,8 @@ class TicketDashboardService
                     'in_progress_owner' => $row->in_progress_owner ?? null,
                     'priority' => $row->priority_name,
                     'priority_color' => $row->priority_color ?? null,
-                    'department' => $row->department,
+                    'department' => $row->department ?: ($assignedDepartments[0] ?? null),
+                    'departments' => $assignedDepartments,
                     'equipment' => $equipment,
                     'equipment_type' => $row->equipment_type ?: 'Medical Equipment',
                     'equipmentType' => $row->equipment_type ?: 'Medical Equipment',

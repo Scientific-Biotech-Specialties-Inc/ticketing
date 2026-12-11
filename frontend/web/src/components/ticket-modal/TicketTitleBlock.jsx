@@ -13,6 +13,7 @@ export default function TicketTitleBlock({
   priorityColor = null,
   status,
   department,
+  departments = null,
   category,
   dateFiled,
   description,
@@ -24,6 +25,23 @@ export default function TicketTitleBlock({
   hideDateBadge = false,
 }) {
   const [descExpanded, setDescExpanded] = useState(false);
+
+  const deptList = (() => {
+    const raw = Array.isArray(departments) && departments.length > 0
+      ? departments
+      : (department ? [department] : []);
+    const seen = new Set();
+    const result = [];
+    for (const item of raw) {
+      const trimmed = String(item || '').trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(trimmed);
+    }
+    return result;
+  })();
 
   return (
     <div className="space-y-2">
@@ -59,15 +77,18 @@ export default function TicketTitleBlock({
           </span>
         )}
 
-        {department && (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
-            {department.toLowerCase().includes('dept') || department.toLowerCase().includes('department')
-              ? department
-              : `${department} Dept`}
+        {deptList.map((deptName) => (
+          <span
+            key={deptName}
+            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200"
+          >
+            {deptName.toLowerCase().includes('dept') || deptName.toLowerCase().includes('department')
+              ? deptName
+              : `${deptName} Dept`}
           </span>
-        )}
+        ))}
 
-        {!department && category && (
+        {deptList.length === 0 && category && (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
             {category}
           </span>
