@@ -92,11 +92,16 @@ export const checkIsItManager = (user) => {
   if (!user) return false;
   const role = resolveUserRole(user).toLowerCase();
   const dept = resolveUserDepartment(user).toLowerCase();
+  const posLevel = (user.position_level || user.profile?.position_level || '').toLowerCase();
+  // "IT" as a whole word ("IT", "IT Support"), so departments such as "Facilities" never match.
+  const isItDept = /\bit\b/.test(dept) || dept.includes('information technology');
   return (
     role === 'it_manager' ||
     role === 'it manager' ||
     role === 'it department manager' ||
-    (dept.includes('it') && role.includes('manager'))
+    // Like the Service and CS leads, position level Manager makes an IT team lead even when the
+    // role name does not say manager. Admins are never department leads.
+    (isItDept && !role.includes('admin') && (role.includes('manager') || posLevel === 'manager'))
   );
 };
 
