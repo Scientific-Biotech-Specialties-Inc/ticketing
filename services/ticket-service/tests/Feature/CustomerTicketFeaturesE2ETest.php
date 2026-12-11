@@ -292,13 +292,20 @@ class CustomerTicketFeaturesE2ETest extends TestCase
             });
         }
         DB::table('clients')->where('id', $recipientId)->delete();
-        DB::table('clients')->insert([
+        // The real clients schema requires address and contact_number; the fallback table above has neither.
+        $clientRow = [
             'id' => $recipientId,
             'client_name' => 'Pref Client',
             'email' => 'pref_client_' . uniqid() . '@example.com',
             'notify_email' => true,
             'notify_in_app' => false,
-        ]);
+        ];
+        foreach (['address' => '1 Pref Street', 'contact_number' => '1234567890'] as $column => $value) {
+            if (Schema::hasColumn('clients', $column)) {
+                $clientRow[$column] = $value;
+            }
+        }
+        DB::table('clients')->insert($clientRow);
 
         // 1. When in_app is disabled on the clients row, notifyRecipient skips inserting
 
