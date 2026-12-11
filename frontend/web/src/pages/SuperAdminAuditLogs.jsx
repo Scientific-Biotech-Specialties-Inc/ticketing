@@ -111,6 +111,10 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
 
   const handleOpenIncident = useCallback((log) => {
     const incId = log.incident_id || log.target || log.id;
+    // Only antivirus rows name a threat in their details. Attaching file metadata to any
+    // other incident would make the modal render it as a malware quarantine.
+    const threatName = log.details?.match(/threat\s+'([^']+)'/i)?.[1];
+    const fileName = log.details?.match(/file\s+'([^']+)'/i)?.[1];
     setSelectedIncident({
       id: incId,
       incident_id: incId,
@@ -123,10 +127,9 @@ export default function SuperAdminAuditLogs({ defaultTab = 'logs' }) {
         title: log.action,
         message: log.details,
         uploader: { email: log.user, role: log.role },
-        file: {
-          original_name: log.details?.match(/file\s+'([^']+)'/i)?.[1] || log.target || 'attachment',
-          threat_name: log.details?.match(/threat\s+'([^']+)'/i)?.[1] || 'Malware.Detected',
-        },
+        ...(threatName
+          ? { file: { original_name: fileName, threat_name: threatName } }
+          : {}),
       },
     });
   }, []);

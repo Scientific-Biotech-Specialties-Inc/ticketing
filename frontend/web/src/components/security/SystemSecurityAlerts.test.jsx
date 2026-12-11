@@ -189,6 +189,78 @@ describe('System & Security Alert Unit and Integration Tests', () => {
     });
   });
 
+  it('does not render a non-malware incident from the audit log as a ClamAV quarantine', async () => {
+    ticketService.getSuperAdminAuditLogs.mockResolvedValue([
+      {
+        id: 3,
+        timestamp: '2026-12-11 09:00:00',
+        user: 'System',
+        role: 'System',
+        action: 'System Alert',
+        module: 'Security & System',
+        target: 'INC-SYS-20261211-D3ACNW',
+        details: 'A revoked refresh token was replayed. All active sessions have been revoked for containment.',
+        incident_id: 'INC-SYS-20261211-D3ACNW',
+        severity: 'critical',
+        burst_count: 4,
+      },
+    ]);
+    ticketService.getSecurityIncidentDetail.mockResolvedValue({
+      incident: {
+        incident_id: 'INC-SYS-20261211-D3ACNW',
+        category: 'token_reuse',
+        severity: 'critical',
+        title: 'Refresh Token Reuse Detected',
+        message: 'A revoked refresh token was replayed. All active sessions have been revoked for containment.',
+        service: 'customer-service',
+        client_ip: '203.0.113.7',
+        burst_count: 4,
+      },
+      context: {},
+    });
+
+    render(<SuperAdminAuditLogs />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/\+4 bursts/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText(/\+4 bursts/i).closest('tr'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Refresh Token Reuse Detected')).toBeInTheDocument();
+      expect(screen.getByText('203.0.113.7')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Incident Origin & Scope/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Infected File Metadata/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Malware\.Detected/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Security Containment: Neutralized/i)).not.toBeInTheDocument();
+  });
+
+  it('still renders a real antivirus incident with its threat and no placeholder evidence', () => {
+    render(
+      <SecurityIncidentModal
+        incident={{
+          data: {
+            incident_id: 'INC-AV-1',
+            severity: 'critical',
+            title: 'Malware Detected',
+            message: "ClamAV blocked file 'invoice.pdf.exe' with threat 'Win.Trojan.Agent'",
+            context: {},
+            file: { original_name: 'invoice.pdf.exe', threat_name: 'Win.Trojan.Agent' },
+          },
+        }}
+        onClose={() => {}}
+      />
+    );
+
+    expect(screen.getByText(/Infected File Metadata/i)).toBeInTheDocument();
+    expect(screen.getByText('Win.Trojan.Agent')).toBeInTheDocument();
+    expect(screen.getByText('invoice.pdf.exe')).toBeInTheDocument();
+    expect(screen.queryByText('SHA-256 Calculated')).not.toBeInTheDocument();
+    expect(screen.queryByText('quarantine/isolated')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Not recorded').length).toBeGreaterThan(0);
+  });
+
   it('deep links directly into incident modal when incidentId query parameter is provided in SuperAdminAuditLogs', async () => {
     mockLocationSearch = '?incidentId=INC-AUTH-777';
     ticketService.getSuperAdminAuditLogs.mockResolvedValue([]);
