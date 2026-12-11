@@ -22,6 +22,10 @@ class TicketCacheService
 
             $patterns = [
                 '*cs_incoming_tickets_*',
+                // ticket-service caches the CS queue tab counts and SLA summary for 30 seconds
+                // apart from the queue pages. Assigning or routing a ticket here moves it between
+                // tabs, so the counts must go too or the tab badges lag behind the list.
+                '*cs_incoming_scope_summary_*',
                 '*cs_dashboard_recent_*',
                 '*customer_dashboard_recent_*',
                 '*customer_dashboard_counts_*',

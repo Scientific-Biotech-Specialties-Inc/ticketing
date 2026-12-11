@@ -188,40 +188,10 @@ describe('CSIncoming server driven queue (spec 0037)', () => {
     expect(screen.getByTestId('reopened-badge')).toHaveTextContent('Reopened');
   });
 
-  it('expands the full activity timeline and reopen reason from the row chevron without opening the ticket', async () => {
-    ticketService.getCSQueuePage.mockResolvedValueOnce({
-      tickets: [
-        {
-          ...row(303, 'Pump alarm reopened', 'On Track'),
-          status: 'In Progress',
-          in_progress_owner: 'cs',
-          is_reopened: true,
-          reopen_count: 2,
-          reopen_reason: 'Alarm still sounds at night.',
-          reopened_awaiting_cs: true,
-        },
-      ],
-      total: 1,
-      page: 1,
-      perPage: 10,
-      lastPage: 1,
-      slaSummary: { breached: 0, at_risk: 0, on_track: 1, paused: 0, compliant: 0, no_sla: 0 },
-      tabCounts: { open: 1, pending: 0, all: 1 },
-    });
-
+  it('has no timeline chevron on queue rows', async () => {
     render(<CSIncoming />);
-
-    const toggle = await screen.findByRole('button', { name: /Show timeline for TCK-303/i });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(toggle);
-
-    expect(screen.getByRole('button', { name: /Hide timeline for TCK-303/i })).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('Reason: Alarm still sounds at night.')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(ticketService.getTicketTimeline).toHaveBeenCalledWith(303, expect.any(Object));
-    });
-    // The chevron must not open the triage modal (which loads full ticket details).
-    expect(ticketService.getTicketDetails).not.toHaveBeenCalled();
+    await screen.findAllByRole('row');
+    expect(screen.queryByRole('button', { name: /Show timeline for/i })).not.toBeInTheDocument();
   });
 
   it('allows escalating a Pending Assignment ticket directly from the incoming queue', async () => {

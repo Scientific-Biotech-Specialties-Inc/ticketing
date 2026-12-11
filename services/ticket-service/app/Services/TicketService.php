@@ -1558,7 +1558,18 @@ class TicketService
             'is_internal' => (bool)$ticket->is_internal,
             'requested_by' => $ticket->requested_by !== null ? (int) $ticket->requested_by : null,
             'last_reminder_sent_at' => $ticket->last_reminder_sent_at ? Carbon::parse($ticket->last_reminder_sent_at)->toIso8601String() : null,
-            'worklogs' => DB::table('work_logs')->where('ticket_id', $ticketId)->orderBy('log_date', 'desc')->orderBy('created_at', 'desc')->get(),
+            // Work logs are internal effort records, so customers never receive them. Staff
+            // get the author's name with each entry, since a reassigned ticket mixes logs
+            // from several technicians.
+            'worklogs' => $isCustomer ? [] : DB::table('work_logs as wl')
+                ->leftJoin('employees as we', 'we.emp_id', '=', 'wl.employee_id')
+                ->where('wl.ticket_id', $ticketId)
+                ->orderBy('wl.log_date', 'desc')
+                ->orderBy('wl.created_at', 'desc')
+                ->get([
+                    'wl.*',
+                    DB::raw("TRIM(CONCAT(COALESCE(we.first_name, ''), ' ', COALESCE(we.last_name, ''))) as employee_name"),
+                ]),
             // Spec 0043 (AC-20): the reclassify modal lists only this customer's registered machines.
             'customer_machines' => (!$isCustomer && !$ticket->is_internal)
                 ? DB::table('machines')

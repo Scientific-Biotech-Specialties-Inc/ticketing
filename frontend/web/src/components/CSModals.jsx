@@ -86,6 +86,7 @@ import {
   RejectReasonModal,
   StaffTimelineView,
   StaffNotesTab,
+  StaffWorkLogTab,
   formatPHT,
   formatRelativePHT,
   getAssigneeInfo,
@@ -2024,6 +2025,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
     { id: 'assignees', label: 'Assignees', count: allAssignees.length },
     { id: 'timeline', label: 'Timeline', count: timelineTotalCount },
     { id: 'notes', label: 'Notes · Staff only', count: internalNotesList.length },
+    { id: 'worklog', label: 'Work Log', count: Array.isArray(ticket?.worklogs) ? ticket.worklogs.length : 0 },
     { id: 'files', label: 'Files', count: allFiles.length },
   ];
 
@@ -2773,6 +2775,15 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
               onAddNote={handleAddInternalNote}
               isAdding={isAddingNote}
               readOnly={readOnly}
+            />
+          </div>
+        )}
+
+        {activeTab === 'worklog' && (
+          <div id="panel-worklog" role="tabpanel" aria-labelledby="tab-worklog" className="pt-1 animate-in fade-in duration-150">
+            <StaffWorkLogTab
+              worklogs={Array.isArray(ticket?.worklogs) ? ticket.worklogs : []}
+              isLoading={isLoadingDetails && !Array.isArray(ticket?.worklogs)}
             />
           </div>
         )}
