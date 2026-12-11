@@ -116,18 +116,22 @@ class GeminiService
                 ]);
 
                 $replyText = "I searched our approved Knowledge Base and official documentation, but could not find any published articles or procedures matching your specific issue.\n\nTo ensure you receive accurate, manufacturer-approved technical assistance, I have prepared a support ticket request so our certified technical engineering team can inspect and resolve this for you directly.";
+                $description = $this->customerProblemText($messages)
+                    ?: 'Customer inquiry required technical assistance beyond published documentation.';
                 return [
                     'content' => $replyText,
                     'reply' => $replyText,
                     'escalate' => true,
                     'is_fallback' => true,
                     'fallback' => true,
+                    // Built from the customer's raw words, not written by Gemini; see draftTicketText().
+                    'ticket_text_source' => 'rules',
                     'ticket_data' => [
                         'title' => $title,
-                        'description' => !empty($lastUserQuery) ? $lastUserQuery : 'Customer inquiry required technical assistance beyond published documentation.',
+                        'description' => $description,
                     ],
                     'ticket_title' => $title,
-                    'ticket_description' => !empty($lastUserQuery) ? $lastUserQuery : 'Customer inquiry required technical assistance beyond published documentation.',
+                    'ticket_description' => $description,
                     'rag_matched' => false,
                     'rag_sources' => [],
                     'rag_duration_ms' => $ragResult['duration_ms'],
@@ -151,6 +155,9 @@ class GeminiService
                 "Key Guidelines:\n" .
                 "1. Format all troubleshooting steps clearly using numbered step headers: `Step 1: **[Short Action Title]** — [Clear, actionable instruction]`, `Step 2: **[Short Action Title]** — [Instruction]`, etc. (3 to 5 concise steps, under 180 words total). Always include expected outcome or verification at the final step.\n" .
                 "2. Base your guidance strictly on the approved published documentation provided below. If multiple articles or procedures are provided, prioritize the most recently updated procedure and provide the numbered troubleshooting steps in chronological order. Never invent, hallucinate, or reference draft or archived procedures.\n" .
+                "   Every step you give MUST come from those sources. Do NOT use general knowledge, typical manufacturer advice, or guesses to fill gaps. " .
+                "If the sources are about a different device, model or symptom than the one the customer describes, or do not contain steps for it, do NOT write troubleshooting steps: " .
+                "say plainly that our Knowledge Base has no published procedure for that issue and recommend a support ticket, appending the JSON block from rule 4 with \"escalate\": true.\n" .
                 "3. If the user indicates that basic troubleshooting failed, or if the issue involves dangerous high-voltage electrical, jammed heavy machinery, broken hardware, or requires an on-site technician dispatch, you MUST recommend escalating to a support ticket.\n" .
                 "4. When escalating, append a structured JSON block at the very end of your response exactly like this:\n" .
                 "```json\n" .
@@ -174,7 +181,14 @@ class GeminiService
                         $chunk['content'] . "\n\n";
                 }
                 $systemInstruction .= "=== END APPROVED SOURCES ===\n";
-                $systemInstruction .= "INSTRUCTION: Directly cite or summarize the approved steps from the sources above to resolve the user's issue.";
+                $systemInstruction .= "INSTRUCTION: Directly cite or summarize the approved steps from the sources above to resolve the user's issue. " .
+                    "These sources were matched by similarity search and may not cover the customer's exact device or symptom. " .
+                    "Check that a source really addresses it before using it; if none does, follow rule 2 and escalate instead of answering.";
+            } else {
+                // No sources reach the model only on greeting turns (a real question with no match
+                // escalates before this point), so it must not offer troubleshooting from memory.
+                $systemInstruction .= "\n\nNo Knowledge Base sources were provided for this message. Do NOT give troubleshooting steps or technical advice. " .
+                    "Greet the customer briefly and ask them to describe the problem and the equipment or software involved.";
             }
 
             // The customer's own items, so the reply names which one the problem is about. Gemini only
@@ -195,6 +209,7 @@ class GeminiService
                     '  "asset_id": <the ref from this list, or null if you cannot tell>,' . "\n" .
                     '  "asset_candidates": [<refs from this list that could match, when more than one fits>],' . "\n" .
                     '  "asset_mentioned": "<the equipment or software name the customer typed, or null>"' . "\n" .
+                    "This list only identifies what the customer owns. An item appearing here does NOT mean the Knowledge Base has a procedure for it; troubleshooting steps still come only from the approved sources.\n" .
                     "Never invent a ref. If the customer names equipment or software that is NOT in this list, tell them it is not registered to their account, " .
                     "and append the JSON block with \"escalate\": false and asset_mentioned set to what they named.";
 
@@ -759,6 +774,103 @@ class GeminiService
         }
 
         return $none;
+    }
+
+    /**
+     * Rewrite a ticket's title and description when they were copied from the customer's raw
+     * messages (the "no Knowledge Base match" escalation, which never calls Gemini for a reply).
+     *
+     * Raw copies make poor tickets: the title is whatever the customer typed first and the
+     * description only their latest message, which is often just "yes" or the item they picked.
+     * Gemini is asked to summarize only what the customer said, plus the item they identified,
+     * and never to add troubleshooting or facts. Any failure keeps the result unchanged.
+     *
+     * @param  array       $result    the chat result after the item intake gate has run
+     * @param  array       $messages  the conversation so far ({role, content})
+     * @return array the result, with ticket_data title and description replaced when Gemini answered
+     */
+    public function draftTicketText(array $result, array $messages): array
+    {
+        if (empty($result['escalate']) || ($result['ticket_text_source'] ?? null) !== 'rules' || empty($this->apiKey)) {
+            return $result;
+        }
+
+        $problem = $this->customerProblemText($messages);
+        if ($problem === '') {
+            return $result;
+        }
+
+        $asset = is_array($result['asset'] ?? null) ? $result['asset'] : null;
+        $itemLine = $asset !== null
+            ? "Customer's item: " . ($asset['label'] ?? $asset['name'] ?? '') . " (" . ($asset['asset_type'] ?? 'equipment') . ")\n"
+            : '';
+
+        $systemInstruction = "You write support ticket fields for a hospital equipment and IT service desk.\n"
+            . "From the customer's messages below, write:\n"
+            . "- title: a short Title Case summary of the problem, at most 80 characters, ending with the item's name in parentheses when an item is given. No numbering, no quotes, no greeting words.\n"
+            . "- description: 2 to 4 plain sentences for the technician: the symptoms, the item, and anything the customer says they already tried.\n"
+            . "Use ONLY what the customer wrote. Do not add causes, fixes, troubleshooting steps or details they did not give.\n"
+            . "Output strictly a raw JSON object with no markdown: {\"title\": \"...\", \"description\": \"...\"}";
+
+        try {
+            $response = Http::withHeaders($this->requestHeaders())
+                ->connectTimeout(2)
+                ->timeout(3)
+                ->retry(2, 0, fn ($e) => $e instanceof ConnectionException, false)
+                ->post("{$this->baseUrl}/{$this->model}:generateContent", [
+                    'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
+                    'contents' => [[
+                        'role' => 'user',
+                        'parts' => [['text' => $itemLine . "Customer's messages:\n" . $problem]],
+                    ]],
+                    'generationConfig' => $this->withThinkingOff(['temperature' => 0.1, 'maxOutputTokens' => 300]),
+                ]);
+
+            if (!$response->successful()) {
+                Log::warning('Gemini ticket text draft returned HTTP ' . $response->status() . '; keeping the customer\'s own wording.');
+                return $result;
+            }
+
+            $raw = $this->replyText($response->json(), 'ticket text draft');
+            $data = preg_match('/\{[\s\S]*\}/', $raw, $m) ? json_decode($m[0], true) : null;
+            $title = is_array($data) ? trim((string) ($data['title'] ?? '')) : '';
+            $description = is_array($data) ? trim((string) ($data['description'] ?? '')) : '';
+
+            if ($title === '' || $description === '') {
+                Log::warning('Gemini ticket text draft was not usable JSON; keeping the customer\'s own wording.');
+                return $result;
+            }
+
+            $title = mb_substr(trim($title, " \"'"), 0, 100);
+            $result['ticket_data'] = array_merge((array) ($result['ticket_data'] ?? []), [
+                'title' => $title,
+                'description' => $description,
+            ]);
+            $result['ticket_title'] = $title;
+            $result['ticket_description'] = $description;
+            $result['ticket_text_source'] = 'gemini';
+        } catch (\Throwable $e) {
+            Log::warning('Gemini ticket text draft failed; keeping the customer\'s own wording: ' . $e->getMessage());
+        }
+
+        return $result;
+    }
+
+    /**
+     * The customer's own problem statements, one per line, oldest first: greetings and empty
+     * messages are dropped, and at most the last 6 are kept so a long chat stays a short prompt.
+     */
+    protected function customerProblemText(array $messages): string
+    {
+        $lines = [];
+        foreach ($messages as $m) {
+            $content = trim((string) ($m['content'] ?? ''));
+            if (($m['role'] ?? '') === 'user' && $content !== '' && !$this->isGreetingOnly($content)) {
+                $lines[] = $content;
+            }
+        }
+
+        return implode("\n", array_slice($lines, -6));
     }
 
     /**

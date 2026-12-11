@@ -35,6 +35,12 @@
         <server name="DB_DATABASE" value=":memory:" force="true"/>
         <server name="APP_CONFIG_CACHE" value="bootstrap/cache/config.testing.php" force="true"/>
         <server name="APP_ROUTES_CACHE" value="bootstrap/cache/routes.testing.php" force="true"/>
+        <!-- Tests embed with a word based fake (tests/TestCase.php), whose cosine scores run lower than
+             the real model's. The suite is calibrated to 0.55 for those fake vectors; the production
+             default in config/services.php is set for real Gemini embeddings. The container sets
+             KB_MIN_SCORE as a real environment variable, so it is forced in $_SERVER too. -->
+        <env name="KB_MIN_SCORE" value="0.55" force="true"/>
+        <server name="KB_MIN_SCORE" value="0.55" force="true"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="CACHE_DRIVER" value="array"/>
         <env name="MAIL_MAILER" value="array"/>
