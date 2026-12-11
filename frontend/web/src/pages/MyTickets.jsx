@@ -420,11 +420,22 @@ export default function MyTickets({ mode = 'all' }) {
     return ACTIVE_STATUSES;
   }, [filterOptions.statuses, isHistory]);
 
+  const hasActiveFilters = Boolean(
+    filters.keywords ||
+    filters.machine ||
+    filters.status ||
+    filters.category ||
+    filters.priority ||
+    filters.date
+  );
+
   const activeFilterList = useMemo(() => {
     const list = [];
     if (filters.keywords) list.push({ key: 'keywords', label: `Search: "${filters.keywords}"` });
     if (filters.machine) list.push({ key: 'machine', label: `Machine: ${filters.machine}` });
     if (filters.status) list.push({ key: 'status', label: `Status: ${filters.status}` });
+    if (filters.category) list.push({ key: 'category', label: `Category: ${filters.category}` });
+    if (filters.priority) list.push({ key: 'priority', label: `Priority: ${filters.priority}` });
     if (filters.date) list.push({ key: 'date', label: `Date: ${filters.date}` });
     return list;
   }, [filters]);
@@ -1325,6 +1336,17 @@ export default function MyTickets({ mode = 'all' }) {
                   </button>
                 )}
               </div>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={resetFilters}
+                  className="h-10 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset
+                </Button>
+              )}
             </div>
           </div>
 
