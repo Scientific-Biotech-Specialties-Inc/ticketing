@@ -139,13 +139,34 @@ export const STEPPER_STEPS = [
   { id: 'resolved', label: 'Resolved' },
 ];
 
+// Status ids an On Hold ticket can be held from (tickets.held_from_status_ID).
+const HELD_FROM_OPEN = 1;
+const HELD_FROM_PENDING_ASSIGNMENT = 10;
+
+/** Status id to record as held_from_status_ID when a ticket in `status` is put On Hold. */
+export const heldFromStatusIdFor = (status) => {
+  const norm = String(status || '').trim().toLowerCase();
+  if (norm === 'open') return HELD_FROM_OPEN;
+  if (norm === 'pending assignment') return HELD_FROM_PENDING_ASSIGNMENT;
+  if (norm === 'pending evaluation') return 6;
+  return 2;
+};
+
 /**
- * Calculate active stepper step index (0 to 3) based on status
+ * Calculate active stepper step index (0 to 3) based on status.
+ * An On Hold ticket stays on the step it was held from, because resume returns it there:
+ * held from Open shows Submitted, from Pending Assignment shows Assigned, otherwise In Progress.
  */
-export const getStepIndex = (status, isAssigned) => {
+export const getStepIndex = (status, isAssigned, heldFromStatusId = null) => {
   const norm = String(status || '').trim().toLowerCase();
   if (norm === 'resolved' || norm === 'closed') return 3;
-  if (norm === 'in progress' || norm === 'on hold' || norm === 'reopened' || norm === 'pending evaluation' || norm === 'escalated') return 2;
+  if (norm === 'on hold') {
+    const heldFrom = Number(heldFromStatusId);
+    if (heldFrom === HELD_FROM_OPEN) return isAssigned ? 1 : 0;
+    if (heldFrom === HELD_FROM_PENDING_ASSIGNMENT) return 1;
+    return 2;
+  }
+  if (norm === 'in progress' || norm === 'reopened' || norm === 'pending evaluation' || norm === 'escalated') return 2;
   if (norm === 'assigned' || isAssigned) return 1;
   return 0; // Submitted
 };

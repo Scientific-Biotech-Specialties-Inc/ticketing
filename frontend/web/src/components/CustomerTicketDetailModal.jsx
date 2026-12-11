@@ -847,6 +847,7 @@ export default function CustomerTicketDetailModal({
           <StatusStepper
             status={effectiveTicket.status}
             isAssigned={hasAssignment}
+            heldFromStatusId={effectiveTicket.held_from_status_ID}
             activeStepIndex={awaitingReassignment ? 0 : null}
           />
 
