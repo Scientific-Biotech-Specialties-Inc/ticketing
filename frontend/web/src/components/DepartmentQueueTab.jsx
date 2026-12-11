@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, RefreshCw, Undo2, UserCheck, Users } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ArrowUpCircle, CheckCircle2, ChevronDown, RefreshCw, Undo2, UserCheck, Users } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { PriorityBadge } from '@/components/ui/priority-badge';
@@ -84,6 +91,8 @@ export function belongsInTeamLeadQueue(ticket) {
   // Already accepted by this team lead (taken over, or worked and then escalated on): it is
   // theirs to work and lives in My Tickets, so it must not show in the queue as well.
   if (ticket.assigned_to_me && !ticket.can_accept) return false;
+  // Passed up to the branch admin: it no longer waits on the team lead.
+  if (ticket.escalated_to_branch_admin) return false;
   const escalatedToMe = Boolean(ticket.is_escalated) && Boolean(ticket.escalated_to_me);
   return escalatedToMe || Boolean(ticket.can_accept);
 }
@@ -225,15 +234,10 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
     }
   };
 
-  const departmentName = queue.department?.name || 'your department';
-
   return (
     <div className="space-y-3" data-testid="department-queue">
-      {/* The tab already names the view, so only the helper line and Refresh sit above the table. */}
-      <div className="flex items-center justify-between gap-4">
-        <p className="text-sm text-muted-foreground">
-          Tickets CS routed to {departmentName}, and tickets escalated or assigned to you. Accept one, assign it to your team, or return it to CS.
-        </p>
+      {/* The tab already names the view, so only Refresh sits above the table. */}
+      <div className="flex items-center justify-end gap-4">
         <Button variant="outline" size="sm" onClick={() => queue.reload()} disabled={queue.loading} className="h-10 text-xs gap-2 shrink-0 cursor-pointer">
           <RefreshCw className={`w-4 h-4 ${queue.loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
@@ -312,15 +316,15 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
                     <p className="text-xs text-muted-foreground">{t.routed_at ? formatDisplayDate(t.routed_at) : ''}</p>
                   </TableCell>
                   <TableCell className="text-right">
-                    {/* One button keeps the row short; the ticket modal it opens offers Accept,
-                        Assign Members and Return (Return only when the ticket is not On Hold). */}
+                    {/* One button keeps the row short; the ticket modal it opens offers Assign Members,
+                        and Accept, Escalate and Return under More actions. */}
                     <Button
                       size="sm"
                       onClick={(e) => { e.stopPropagation(); setNotice(null); setDetailTicket(t); }}
                       className="text-xs h-8 px-3 cursor-pointer"
-                      data-testid={`department-queue-reassign-${t.ticket_id}`}
+                      data-testid={`department-queue-assign-${t.ticket_id}`}
                     >
-                      <Users className="w-4 h-4 mr-1" /> Reassign
+                      <Users className="w-4 h-4 mr-1" /> Assign
                     </Button>
                   </TableCell>
                 </TableRow>
@@ -417,40 +421,65 @@ export function DepartmentQueuePanel({ queue, onClaimed, extraTickets = [], rend
             setNotice(null);
             setDelegateTicket(t);
           }}
+          // Less frequent actions share one menu, as in the CS Incoming modal. A routed ticket that
+          // nobody has accepted cannot go to the branch admin yet (the server allows it only on a
+          // ticket escalated to the team lead or In Progress with them), so Escalate shows why.
           extraActions={
-            <>
-              {!detailTicket.on_hold && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => {
+                  className="h-9 px-3.5 text-xs font-semibold gap-1.5 cursor-pointer"
+                  data-testid="department-queue-more-actions"
+                >
+                  <span>More actions</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" side="top" className="min-w-[220px]">
+                <DropdownMenuItem
+                  onSelect={() => {
                     const t = detailTicket;
                     setDetailTicket(null);
                     setNotice(null);
-                    setReturnTicket(t);
+                    setClaimTicket(t);
                   }}
-                  className="h-9 px-3.5 text-xs font-semibold gap-1.5 cursor-pointer"
+                  data-testid="department-queue-action-accept"
                 >
-                  <Undo2 className="w-3.5 h-3.5" />
-                  <span>Return</span>
-                </Button>
-              )}
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  const t = detailTicket;
-                  setDetailTicket(null);
-                  setNotice(null);
-                  setClaimTicket(t);
-                }}
-                className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold gap-1.5 cursor-pointer"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Accept</span>
-              </Button>
-            </>
+                  <UserCheck className="w-4 h-4 mr-2" />
+                  Accept
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled
+                  title="Accept the ticket first. Only a ticket In Progress with you can be escalated to the branch admin."
+                  data-testid="department-queue-action-escalate"
+                >
+                  <ArrowUpCircle className="w-4 h-4 mr-2" />
+                  Escalate to Branch Admin
+                </DropdownMenuItem>
+                {/* An On Hold ticket cannot go back to CS: its SLA is paused. */}
+                {!detailTicket.on_hold && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => {
+                        const t = detailTicket;
+                        setDetailTicket(null);
+                        setNotice(null);
+                        setReturnTicket(t);
+                      }}
+                      data-testid="department-queue-action-return"
+                    >
+                      <Undo2 className="w-4 h-4 mr-2" />
+                      Return to CS
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           }
         />
       )}

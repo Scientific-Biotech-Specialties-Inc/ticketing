@@ -344,6 +344,10 @@ class EscalationChain
         if ($empId <= 0 || (int) ($ticket->ticket_status_ID ?? 0) !== TicketStateMachine::STATUS_ID_ON_HOLD) {
             return false;
         }
+        // While the branch admin holds the ticket, the team lead only watches it.
+        if (in_array((int) $ticket->ticket_ID, $this->participants->ticketIdsWithBranchAdmin([(int) $ticket->ticket_ID]), true)) {
+            return false;
+        }
 
         $lastHoldBy = DB::table('ticket_audit_logs')
             ->where('ticket_ID', (int) $ticket->ticket_ID)

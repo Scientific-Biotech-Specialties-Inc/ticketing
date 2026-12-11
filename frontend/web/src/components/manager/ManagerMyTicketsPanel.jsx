@@ -37,10 +37,6 @@ export default function ManagerMyTicketsPanel({
 
   return (
     <div className="space-y-3" data-testid="manager-my-tickets">
-      {/* The tab already names the view, so only the helper line sits above the table (as on CS Incoming). */}
-      <p className="text-sm text-muted-foreground">
-        Tickets you accepted. Open a ticket to request On Hold or submit proof to resolve. Customer Service evaluates the proof before the ticket closes.
-      </p>
       <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
       <div className="overflow-x-auto">
         <Table className="min-w-[960px] w-full">

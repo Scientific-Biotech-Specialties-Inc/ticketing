@@ -73,8 +73,20 @@ export default function ManagerTicketActions({ ticket, onDone, onError, onResolv
   const canRequestHold = isWorking && !pendingHold;
   const showResume = flags.canResume || (isOwnWork && isOnHold);
 
+  // Escalate stays visible on the team lead's own ticket and whenever the server says why it is
+  // blocked, greyed out with the reason, so the option never silently disappears.
+  const { escalatedToBranchAdmin, noBranchAdmin } = escalationRowFlags(ticket);
+  const showEscalate = flags.canEscalate || escalatedToBranchAdmin || noBranchAdmin || isOwnWork;
+  const escalateBlockedReason = flags.canEscalate
+    ? ''
+    : escalatedToBranchAdmin
+      ? 'The branch admin already has this ticket'
+      : noBranchAdmin
+        ? 'This branch has no branch admin to escalate to'
+        : 'Only a ticket In Progress with you can be escalated to the branch admin';
+
   const workItems = showResolve || showRequestHold;
-  const menuHasItems = workItems || flags.canEscalate || flags.canAcknowledge || flags.canHold || showResume || flags.canClose;
+  const menuHasItems = workItems || showEscalate || flags.canAcknowledge || flags.canHold || showResume || flags.canClose;
   if (!menuHasItems && !flags.canTakeOver && !dialog) return null;
 
   const open = (name) => {
@@ -104,9 +116,23 @@ export default function ManagerTicketActions({ ticket, onDone, onError, onResolv
     }
   };
 
+  // The branch admin holds the ticket: the modal is read only for the team lead until it is sent back.
+  if (escalatedToBranchAdmin && !dialog) {
+    return (
+      <span
+        className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#252578]/30 bg-[#252578]/5 text-xs font-semibold text-[#252578]"
+        title="You can act on this ticket again after the branch admin sends it back."
+        data-testid="manager-with-branch-admin"
+      >
+        <ShieldCheck className="w-3.5 h-3.5" />
+        With Branch Admin
+      </span>
+    );
+  }
+
   const ticketId = Number(ticket?.ticket_ID);
   const endsTicket = flags.canClose;
-  const hasSupervisorItems = flags.canEscalate || flags.canAcknowledge || flags.canHold || showResume;
+  const hasSupervisorItems = showEscalate || flags.canAcknowledge || flags.canHold || showResume;
 
   return (
     <>
@@ -157,8 +183,13 @@ export default function ManagerTicketActions({ ticket, onDone, onError, onResolv
               </DropdownMenuItem>
             )}
             {workItems && hasSupervisorItems && <DropdownMenuSeparator />}
-            {flags.canEscalate && (
-              <DropdownMenuItem onSelect={() => open('escalate')} data-testid="manager-action-escalate">
+            {showEscalate && (
+              <DropdownMenuItem
+                disabled={!flags.canEscalate}
+                title={escalateBlockedReason || undefined}
+                onSelect={() => open('escalate')}
+                data-testid="manager-action-escalate"
+              >
                 <ArrowUpCircle className="w-4 h-4 mr-2" />
                 Escalate to Branch Admin
               </DropdownMenuItem>

@@ -32,6 +32,7 @@ vi.mock('@/services/configurationService', () => ({
   getWindowConfiguration: vi.fn(() => Promise.resolve({ reopenEnabled: true, reopenWindowDays: 2 })),
   getCachedWindowConfiguration: vi.fn(() => ({ reopenEnabled: true, reopenWindowDays: 2 })),
   getMessagingConfiguration: vi.fn(() => Promise.resolve({})),
+  getFileLimitsConfig: vi.fn(() => Promise.resolve({})),
 }));
 
 vi.mock('@/services/ticketService', () => ({

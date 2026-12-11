@@ -10,11 +10,12 @@ vi.mock('@/context/AuthContext', () => ({
 }));
 
 vi.mock('@/components/CustomerTicketDetailModal', () => ({
-  default: ({ ticket, onClose, onAssign, assignLabel }) => (
+  default: ({ ticket, onClose, onAssign, assignLabel, extraActions }) => (
     <div data-testid="dept-queue-detail-modal">
       <span>Detail: {ticket.id}</span>
       <button type="button" onClick={onClose}>Close Detail</button>
       {onAssign && <button type="button" onClick={onAssign}>{assignLabel}</button>}
+      {extraActions}
     </div>
   ),
 }));
@@ -75,9 +76,26 @@ describe('DepartmentQueuePanel', () => {
     expect(screen.queryByRole('button', { name: /Return/i })).toBeNull();
     expect(screen.queryByText('Biomedical Equipment')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('department-queue-reassign-42'));
+    fireEvent.click(screen.getByTestId('department-queue-assign-42'));
     expect(screen.getByTestId('dept-queue-detail-modal')).toHaveTextContent('Detail: TKT-0042');
     expect(screen.getByRole('button', { name: /Assign Members/i })).toBeInTheDocument();
+  });
+
+  it('puts Accept, Escalate (blocked until accepted) and Return under More actions in the modal', async () => {
+    render(
+      <MemoryRouter>
+        <DepartmentQueuePanel queue={sampleQueue} />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByTestId('department-queue-assign-42'));
+    fireEvent.pointerDown(screen.getByTestId('department-queue-more-actions'), { button: 0, ctrlKey: false, pointerType: 'mouse' });
+
+    expect(await screen.findByTestId('department-queue-action-accept')).toBeInTheDocument();
+    expect(screen.getByTestId('department-queue-action-escalate')).toHaveAttribute('data-disabled');
+    expect(screen.getByTestId('department-queue-action-return')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('department-queue-action-accept'));
+    expect(screen.getByText('Accept this ticket?')).toBeInTheDocument();
   });
 
   it('never lets the team lead pick someone on leave in Assign Members', async () => {
@@ -91,7 +109,7 @@ describe('DepartmentQueuePanel', () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByTestId('department-queue-reassign-42'));
+    fireEvent.click(screen.getByTestId('department-queue-assign-42'));
     fireEvent.click(screen.getByRole('button', { name: /Assign Members/i }));
     const away = await screen.findByTestId('delegate-person-32');
     expect(away).toHaveTextContent('On Leave');
@@ -175,6 +193,10 @@ describe('belongsInTeamLeadQueue', () => {
     expect(belongsInTeamLeadQueue(null)).toBe(false);
   });
 
+  it('leaves out a ticket already passed up to the branch admin', () => {
+    expect(belongsInTeamLeadQueue({ ...escalatedTicket, escalated_to_branch_admin: true })).toBe(false);
+  });
+
   it('leaves out an escalated ticket the team lead already accepted, since My Tickets lists it', () => {
     expect(belongsInTeamLeadQueue({ ...escalatedTicket, assigned_to_me: true, can_accept: false })).toBe(false);
   });
@@ -198,9 +220,9 @@ describe('Department Queue with escalated and assigned tickets', () => {
       </MemoryRouter>
     );
 
-    // The routed ticket shows one Reassign button; its modal holds Accept / Assign Members / Return.
+    // The routed ticket shows one Assign button; its modal holds Assign Members and More actions.
     expect(screen.getByTestId('department-queue-row-42')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /^Reassign$/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Assign$/i })).toHaveLength(1);
 
     expect(screen.getByTestId('department-queue-row-77')).toHaveTextContent('Analyzer keeps failing QC');
     expect(screen.getByTestId('department-queue-kind-77')).toHaveTextContent('Escalated');
