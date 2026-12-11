@@ -44,7 +44,7 @@ import { useAuth, checkIsTeamLead } from '@/context/AuthContext';
 import FilePreviewModal from '@/components/FilePreviewModal';
 import InternalNotesSection from '@/components/InternalNotesSection';
 import TicketFeedbackSection from '@/components/feedback/TicketFeedbackSection';
-import { hasFeedbackBeenSubmitted } from '@/data/mockFeedbackData';
+import { hasFeedbackBeenSubmitted, feedbackTicketId } from '@/data/mockFeedbackData';
 import { PageHeader } from '@/components/ui/page-header';
 import { Badge, getStatusBadgeVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1543,7 +1543,7 @@ export default function EmployeeTicketUpdate() {
             </div>
 
             {/* Customer Satisfaction Feedback */}
-            {(ticket.status === 'Resolved' || ticket.status === 'Closed' || hasFeedbackBeenSubmitted(ticket.id || ticket.ticket_ID)) && (
+            {(ticket.status === 'Resolved' || ticket.status === 'Closed' || hasFeedbackBeenSubmitted(feedbackTicketId(ticket))) && (
               <div className="rounded-xl border border-border bg-card p-6 shadow-xs">
                 <TicketFeedbackSection ticket={ticket} readOnly={true} />
               </div>

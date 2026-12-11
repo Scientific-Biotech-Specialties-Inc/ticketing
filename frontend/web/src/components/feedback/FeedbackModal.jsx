@@ -267,9 +267,64 @@ export default function FeedbackModal({ ticket, onClose, existingFeedback = null
                         </div>
                       )}
 
+                      {q.responseType === 'Yes / No' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          {['Yes', 'No'].map((opt) => {
+                            const isSelected = val === opt;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                aria-pressed={isSelected}
+                                onClick={() => handleQuestionAnswerChange(q.id, opt)}
+                                className={`px-6 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
+                                  isSelected
+                                    ? 'bg-[#252578] text-white border-[#252578] shadow-xs'
+                                    : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100 hover:border-gray-300'
+                                }`}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {q.responseType === 'Checkbox' && (
+                        <div className="flex flex-col gap-2 pt-1">
+                          {(q.options && q.options.length > 0 ? q.options : ['Option 1', 'Option 2']).map((opt) => {
+                            const currentSelected = Array.isArray(val) ? val : [];
+                            const isChecked = currentSelected.includes(opt);
+                            return (
+                              <label
+                                key={opt}
+                                className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-all ${
+                                  isChecked
+                                    ? 'bg-blue-50/60 border-[#252578] text-[#252578]'
+                                    : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => {
+                                    const next = isChecked
+                                      ? currentSelected.filter((x) => x !== opt)
+                                      : [...currentSelected, opt];
+                                    handleQuestionAnswerChange(q.id, next);
+                                  }}
+                                  className="rounded border-gray-300 text-[#252578] focus:ring-[#252578] h-4 w-4"
+                                />
+                                <span>{opt}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+
                       {q.responseType === 'Multiple Choice' && (
                         <div className="flex items-center gap-2 flex-wrap pt-1">
-                          {(q.options || ['Yes', 'No']).map((opt) => {
+                          {(q.options && q.options.length > 0 ? q.options : ['Option 1', 'Option 2']).map((opt) => {
                             const isSelected = val === opt;
                             return (
                               <button

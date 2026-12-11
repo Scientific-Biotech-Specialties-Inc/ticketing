@@ -25,6 +25,7 @@ vi.mock('@/context/AuthContext', () => ({
 }));
 vi.mock('@/hooks/useRealtimeRefresh', () => ({ default: () => {} }));
 vi.mock('@/data/mockFeedbackData', () => ({
+  feedbackTicketId: (t) => t?.ticket_ID ?? t?.ticket_id ?? t?.id,
   hasFeedbackBeenSubmitted: () => false,
   fetchFeedbackForTicket: vi.fn(async () => null),
 }));

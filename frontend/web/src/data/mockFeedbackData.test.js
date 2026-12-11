@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import tokenStore from '@/auth/tokenStore';
-import { saveFeedback, updateFeedback, deleteFeedback, fetchFeedbackForTicket, fetchFeedbackForTickets, feedbackTicketId } from './mockFeedbackData';
+import { saveFeedback, updateFeedback, deleteFeedback, fetchFeedbackForTicket, fetchFeedbackForTickets, feedbackTicketId, hasFeedbackBeenSubmitted, getTicketFeedback } from './mockFeedbackData';
 
 /**
  * Spec 0034 (AC-4, AC-11): the analytics service identifies the caller from the verified token only.
@@ -109,6 +109,15 @@ describe('feedback requests to the analytics service (spec 0034)', () => {
   it('uses the numeric ticket_ID, not the display number, for backend calls', () => {
     expect(feedbackTicketId({ id: 'TKT-0012', ticket_ID: 12 })).toBe(12);
     expect(feedbackTicketId({ id: 'TKT-0012' })).toBe('TKT-0012');
+  });
+
+  it('does not show a rating on a ticket whose number shares digits with a rated ticket_ID', async () => {
+    // Ticket 50 was rated; an unrelated open ticket carries the number TKT-0050 (own sequence).
+    await saveFeedback(50, { 501: 5 }, {}, 'Rated ticket 50');
+
+    expect(hasFeedbackBeenSubmitted(50)).toBe(true);
+    expect(hasFeedbackBeenSubmitted('TKT-0050')).toBe(false);
+    expect(getTicketFeedback('TKT-0050')).toBeNull();
   });
 
   it('fetches feedback for multiple tickets in one batch request and syncs local state', async () => {
