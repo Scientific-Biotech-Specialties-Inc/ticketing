@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { chatSenderLabel } from '@/utils/chatSender';
 import { useNavigate } from 'react-router-dom';
-import { MessageSquare, Loader2, Bell, ChevronUp, ChevronDown, Pencil, Mail } from 'lucide-react';
+import { MessageSquare, Loader2, Bell, ChevronUp, ChevronDown, Pencil, Users, Mail } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { formatDisplayDate } from '@/utils/dateUtils';
@@ -361,10 +361,6 @@ export default function TicketDetailModal({
     }
   }, [numericId, currentTicket, onRequestReassign, onStatusChange, onClose, navigate, toast]);
 
-  const handleOpenMessages = useCallback(() => {
-    setShowMessageDialog(true);
-  }, []);
-
   // "Open message": open the Messages page on this ticket's conversation.
   const handleGoToTicketMessages = useCallback(() => {
     const tId = currentTicket?.ticket_ID || numericId || currentTicket?.id;
@@ -559,6 +555,18 @@ export default function TicketDetailModal({
           {/* TAB: ASSIGNEES (Co-workers / Team assigned to this ticket) */}
           {activeTab === 'assignees' && (
             <div id="panel-assignees" role="tabpanel" aria-labelledby="tab-assignees" className="space-y-3 pt-1 animate-in fade-in duration-150">
+              <div className="p-3.5 rounded-xl bg-[#F8F9FA] border border-[#D5D9E4]">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#1E2A78]" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#1B2033]">
+                    Assigned Team ({allAssignees.length})
+                  </h4>
+                </div>
+                <p className="text-xs text-[#5A6178] mt-0.5">
+                  Technicians currently assigned to collaborate on this ticket.
+                </p>
+              </div>
+
               <div className="space-y-2.5">
                 {allAssignees.map((emp, index) => {
                   const isAccepted = emp.assignmentStatus === 'accepted';
@@ -607,21 +615,6 @@ export default function TicketDetailModal({
                           </div>
                         </div>
                       </div>
-
-                      {/* Individual Message button per assignee */}
-                      {(
-                        <div className="shrink-0 self-end sm:self-center">
-                          <button
-                            type="button"
-                            onClick={handleOpenMessages}
-                            className="h-8 px-3 bg-[#1E2A78] hover:bg-[#252578] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                            title={`Message ${emp.firstName}`}
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" />
-                            <span>Message</span>
-                          </button>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
