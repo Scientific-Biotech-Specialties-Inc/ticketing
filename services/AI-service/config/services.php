@@ -34,6 +34,9 @@ return [
     'gemini' => [
         'api_key' => env('GEMINI_API_KEY'),
         'model' => env('GEMINI_MODEL', 'gemini-3.5-flash'),
+        // Second chat attempt when the main model is overloaded (HTTP 503) or stalls. Overload is
+        // per model, so a different model usually answers. Empty = retry the main model instead.
+        'backup_model' => (string) env('GEMINI_BACKUP_MODEL', 'gemini-3.5-flash'),
         // Chat request timeout in seconds. Capped at 15.
         'timeout' => min((int) env('GEMINI_TIMEOUT_SECONDS', 15), 15),
         // Seconds to wait for the TCP/TLS connection to Google. Slow networks can take 7 to 10s

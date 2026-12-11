@@ -251,8 +251,10 @@ class KbPublishReadinessTest extends TestCase
         $this->publishedArticle('Sharp MX jam code J-12', 'Sharp MX jam code J-12: open the right side door and remove paper.');
 
         $request = null;
+        // Keep the first call: a stalled call is retried (on the backup model), and the first
+        // attempt is the one that must use the configured model.
         Http::fake(['*:generateContent' => function (HttpRequest $r) use (&$request) {
-            $request = $r;
+            $request ??= $r;
             throw new ConnectionException('cURL error 28: Operation timed out');
         }]);
 

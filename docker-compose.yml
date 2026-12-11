@@ -712,6 +712,7 @@ services:
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash}
+      GEMINI_BACKUP_MODEL: ${GEMINI_BACKUP_MODEL:-gemini-3.5-flash}
       # Spec 0036: chat timeout (max 15s) and Knowledge Base embedding settings.
       GEMINI_TIMEOUT_SECONDS: ${GEMINI_TIMEOUT_SECONDS:-15}
       KB_EMBEDDING_MODEL: ${KB_EMBEDDING_MODEL:-gemini-embedding-001}

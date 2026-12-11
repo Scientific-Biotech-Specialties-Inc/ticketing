@@ -686,14 +686,19 @@ class RagService
         $matchedArticles = array_filter($articleGroups, fn ($a) => $a['max_score'] >= $minScore);
 
         // Select chunks from the top ranked articles in chronological order (chunk_index ASC)
-        // so Gemini receives numbered troubleshooting steps in sequence. Only chunks that clear
-        // the threshold themselves are kept: one relevant passage must not pull the rest of a
-        // long article into the prompt, where unrelated text invites the model to improvise.
-        // An article only reaches this loop when its best chunk clears the threshold, so every
-        // matched article still contributes at least one chunk.
+        // so Gemini receives numbered troubleshooting steps in sequence. The best article is
+        // always sent whole, even past $topK: articles are split into ~600 character chunks, and
+        // the later steps of a procedure ("Step 5: restart the analyzer") rarely mention the
+        // symptom, so they score low on their own. Dropping them made the chat skip steps.
+        // Other matching articles only fill whatever room is left under $topK.
         $selectedChunks = [];
+        $isBestArticle = true;
         foreach ($matchedArticles as $art) {
-            $chunks = array_values(array_filter($art['chunks'], fn ($c) => $c['score'] >= $minScore));
+            if (!$isBestArticle && count($selectedChunks) >= $topK) {
+                break;
+            }
+
+            $chunks = $art['chunks'];
             usort($chunks, fn ($c1, $c2) => $c1['chunk_index'] <=> $c2['chunk_index']);
 
             foreach ($chunks as $c) {
@@ -710,10 +715,11 @@ class RagService
                     'article_updated_at' => $art['article_updated_at'],
                     'content' => $c['content'],
                 ];
-                if (count($selectedChunks) >= $topK) {
+                if (!$isBestArticle && count($selectedChunks) >= $topK) {
                     break 2;
                 }
             }
+            $isBestArticle = false;
         }
 
         // Cybersec defense-in-depth safety check & monitoring
