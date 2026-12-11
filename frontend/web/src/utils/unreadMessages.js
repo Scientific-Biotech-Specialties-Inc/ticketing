@@ -97,3 +97,49 @@ export function dispatchUnreadMessageCount(count) {
     window.dispatchEvent(new CustomEvent('messages:unread', { detail: { count: safeCount } }));
   }
 }
+
+let sharedAudioCtx = null;
+let lastDingTimestamp = 0;
+
+/**
+ * Plays a gentle Messenger-style "ting" chime using the Web Audio API.
+ * Safe in headless/test environments and silently no-ops if autoplay is blocked.
+ */
+export function playMessageDing() {
+  if (typeof window === 'undefined') return;
+  const nowMs = Date.now();
+  if (nowMs - lastDingTimestamp < 1200) return;
+
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+
+  try {
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended' && typeof sharedAudioCtx.resume === 'function') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+
+    const now = sharedAudioCtx.currentTime;
+    const osc = sharedAudioCtx.createOscillator();
+    const gain = sharedAudioCtx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, now); // C6
+    osc.frequency.setValueAtTime(1318.5, now + 0.06); // E6
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.09, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+    osc.connect(gain);
+    gain.connect(sharedAudioCtx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.3);
+    lastDingTimestamp = nowMs;
+  } catch {
+    // Ignore audio context errors (e.g., browser autoplay policy before user gesture).
+  }
+}

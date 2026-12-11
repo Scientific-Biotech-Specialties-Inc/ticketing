@@ -34,6 +34,7 @@ import {
   computeCombinedUnreadCount,
   setEchoUnreadFloor,
   dispatchUnreadMessageCount,
+  playMessageDing,
 } from '@/utils/unreadMessages';
 import { getMessagingConfiguration, getWindowConfiguration } from '@/services/configurationService';
 import axiosInstance from '@/api/axiosInstance';
@@ -663,7 +664,7 @@ export default function MessagingPage() {
 
     const numericTargetId = Number(String(selectedContactId).replace(/\D/g, ''));
 
-    const mergeServerMessages = (msgs) => {
+    const mergeServerMessages = (msgs, { notifyOnNew = false } = {}) => {
       const filtered = (msgs || []).filter((m) => !m.ticket_id || Number(m.ticket_id) === numericTargetId);
       setThreadAccess({
         canReply: msgs?.canReply !== false,
@@ -682,6 +683,20 @@ export default function MessagingPage() {
           )
         ) {
           return prev;
+        }
+        if (notifyOnNew) {
+          const prevIds = new Set(prev.map((m) => m.id || m._id).filter(Boolean));
+          const hasNewFromOther = filtered.some((m) => {
+            const id = m.id || m._id;
+            if (!id || prevIds.has(id)) return false;
+            const isFromMe =
+              (m.sender_type === userType && Number(m.sender_id) === Number(userId)) ||
+              (m.sender_type === 'cs' && userType === 'cs');
+            return !isFromMe;
+          });
+          if (hasNewFromOther) {
+            playMessageDing();
+          }
         }
         if (pending.length === 0) return filtered;
         const unmatchedPending = pending.filter(
@@ -724,7 +739,7 @@ export default function MessagingPage() {
       getTicketMessages(selectedContactId)
         .then((msgs) => {
           if (active) {
-            mergeServerMessages(msgs);
+            mergeServerMessages(msgs, { notifyOnNew: true });
           }
         })
         .catch(() => {});
@@ -772,6 +787,12 @@ export default function MessagingPage() {
             const next = [...prev];
             next[pendingIdx] = { ...incoming, clientKey: prev[pendingIdx].clientKey };
             return next;
+          }
+          const isFromMe =
+            (e.sender_type === userType && Number(e.sender_id) === Number(userId)) ||
+            (e.sender_type === 'cs' && userType === 'cs');
+          if (!isFromMe) {
+            playMessageDing();
           }
           return [...prev, incoming];
         });
@@ -840,6 +861,7 @@ export default function MessagingPage() {
           (e?.sender_type === userType && Number(e?.sender_id) === Number(userId)) ||
           (e?.sender_type === 'cs' && userType === 'cs');
         if (isFromMe) return;
+        playMessageDing();
 
         setUnreadEchoByTicketId((prev) => {
           const next = new Map(prev);
