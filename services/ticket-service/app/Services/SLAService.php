@@ -112,7 +112,8 @@ class SLAService
      * 1. Branch Category SLA Policy (highest precedence for branch when category is matched)
      * 2. Branch Priority Override
      * 3. SLARule (department + category + priority)
-     * 4. Default SLA Policy fallback
+     * 4. Priority SLA limits (ticket_priorities), then the Default SLA Policy for a
+     *    priority with no limits of its own
      */
     public function resolveSlaPolicy(
         int $departmentId,
@@ -217,12 +218,13 @@ class SLAService
         $responseTimeLimit = $slaRecord ? ($slaRecord->response_time_minutes ?? 1440) : 1440;
         $resolutionTimeLimit = $slaRecord ? ($slaRecord->resolution_time_minutes ?? 2880) : 2880;
 
-        if ($slaRecord && ($policy === 'dynamic' || empty($policy))) {
-            $priorityDefaults = $this->resolvePriorityDefaultSla($priority);
-            if ($priorityDefaults !== null) {
-                $responseTimeLimit = $priorityDefaults['response_time_limit'];
-                $resolutionTimeLimit = $priorityDefaults['resolution_time_limit'];
-            }
+        // The per-priority limits set on the Priority SLA screen are the system-wide
+        // defaults, so they win over the single flat Default SLA Policy. The policy only
+        // applies to a priority that has no limits of its own.
+        $priorityDefaults = $this->resolvePriorityDefaultSla($priority);
+        if ($priorityDefaults !== null) {
+            $responseTimeLimit = $priorityDefaults['response_time_limit'];
+            $resolutionTimeLimit = $priorityDefaults['resolution_time_limit'];
         }
 
         return [

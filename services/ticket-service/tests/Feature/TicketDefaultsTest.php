@@ -455,6 +455,36 @@ class TicketDefaultsTest extends TestCase
     }
 
     /**
+     * With no branch or department rule, a priority's own limits apply ahead of the
+     * flat Default SLA Policy; the policy covers only priorities without limits.
+     */
+    public function test_priority_limits_take_precedence_over_default_sla_policy()
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('ticket_priorities', 'response_time_limit')) {
+            $this->markTestSkipped('ticket_priorities has no SLA limit columns.');
+        }
+
+        /** @var SLAService $slaService */
+        $slaService = app(SLAService::class);
+
+        DB::table('ticket_priorities')->where('priority_ID', 3)
+            ->update(['response_time_limit' => 45, 'resolution_time_limit' => 300]);
+        DB::table('ticket_priorities')->where('priority_ID', 1)
+            ->update(['response_time_limit' => null, 'resolution_time_limit' => null]);
+
+        $withLimits = $slaService->resolveSlaPolicy(99, 99, 'High', null, 'Standard SLA');
+        $this->assertTrue($withLimits['is_fallback']);
+        $this->assertNull($withLimits['sla_rule_id']);
+        $this->assertSame(45, $withLimits['response_time_limit']);
+        $this->assertSame(300, $withLimits['resolution_time_limit']);
+
+        $withoutLimits = $slaService->resolveSlaPolicy(99, 99, 'Low', null, 'Standard SLA');
+        $this->assertTrue($withoutLimits['is_fallback']);
+        $this->assertSame(240, $withoutLimits['response_time_limit']);
+        $this->assertSame(1440, $withoutLimits['resolution_time_limit']);
+    }
+
+    /**
      * Test 12: Changing defaults does NOT alter already-created tickets.
      */
     public function test_changing_defaults_does_not_alter_existing_tickets()
