@@ -309,6 +309,9 @@ class CustomerAuthSecurityHardeningTest extends TestCase
             'is_revoked' => true,
             'expires_at' => Carbon::now()->addDays(14),
         ]);
+        // Rotated well before the multi-tab grace window, so the replay is treated as theft.
+        DB::table('refresh_tokens')->where('token_hash', $stolenHash)
+            ->update(['updated_at' => Carbon::now()->subMinutes(5)]);
 
         // Legitimate active token currently in use
         $rawActiveToken = Str::random(80);
@@ -337,6 +340,45 @@ class CustomerAuthSecurityHardeningTest extends TestCase
         // All Passport access tokens for this client must be purged
         $remainingAccessTokens = DB::table('oauth_access_tokens')->where('user_id', $client->id)->count();
         $this->assertEquals(0, $remainingAccessTokens, 'All access tokens must be purged upon reuse detection');
+    }
+
+    /**
+     * A second tab replaying the token another tab rotated seconds ago is a refresh race,
+     * not theft: it gets an access token, sessions survive, and no alert is raised.
+     */
+    public function test_replaying_just_rotated_token_within_grace_window_is_not_treated_as_reuse(): void
+    {
+        $client = Client::create([
+            'client_name' => 'Multi Tab Customer',
+            'email' => 'multitab_' . uniqid() . '@example.com',
+            'contact_number' => '1234567890',
+            'address' => '12 Two Tabs St',
+        ]);
+
+        $rawToken = Str::random(80);
+        $oldRecord = RefreshToken::create([
+            'client_id' => $client->id,
+            'token_hash' => hash('sha256', $rawToken),
+            'is_revoked' => false,
+            'expires_at' => Carbon::now()->addDays(14),
+        ]);
+
+        // First tab wins the race and rotates the token.
+        $this->call('POST', '/api/auth/refresh', [], ['refresh_token' => $rawToken], [], ['HTTP_ACCEPT' => 'application/json'])
+            ->assertStatus(200);
+        $this->assertTrue($oldRecord->fresh()->is_revoked);
+
+        // Second tab arrives with the same, now revoked, token.
+        $response = $this->call('POST', '/api/auth/refresh', [], ['refresh_token' => $rawToken], [], ['HTTP_ACCEPT' => 'application/json']);
+
+        $response->assertStatus(200);
+        $response->assertJsonStructure(['token', 'user']);
+        $this->assertSame(1, RefreshToken::where('client_id', $client->id)->where('is_revoked', false)->count(),
+            'The rotated child token must survive and no extra rotation may happen');
+        foreach ($response->headers->getCookies() as $cookie) {
+            $this->assertNotSame('refresh_token', $cookie->getName(), 'The grace response must not overwrite the new cookie');
+        }
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/api/internal/system-alerts'));
     }
 
     /**

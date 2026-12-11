@@ -178,11 +178,11 @@ describe('System & Security Alert Unit and Integration Tests', () => {
       expect(screen.getByText(/Updated ticket category name/i)).toBeInTheDocument();
       expect(screen.getByText(/SQL query syntax error detected/i)).toBeInTheDocument();
     });
-    expect(screen.getByText(/\+3 bursts/i)).toBeInTheDocument();
+    expect(screen.getByText(/Occurrence 3/i)).toBeInTheDocument();
     expect(screen.getByText(/critical/i)).toBeInTheDocument();
 
     // Clicking the incident row opens the incident inspection modal.
-    fireEvent.click(screen.getByText(/\+3 bursts/i).closest('tr'));
+    fireEvent.click(screen.getByText(/Occurrence 3/i).closest('tr'));
 
     await waitFor(() => {
       expect(ticketService.getSecurityIncidentDetail).toHaveBeenCalled();
@@ -222,9 +222,9 @@ describe('System & Security Alert Unit and Integration Tests', () => {
     render(<SuperAdminAuditLogs />);
 
     await waitFor(() => {
-      expect(screen.getByText(/\+4 bursts/i)).toBeInTheDocument();
+      expect(screen.getByText(/Occurrence 4/i)).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText(/\+4 bursts/i).closest('tr'));
+    fireEvent.click(screen.getByText(/Occurrence 4/i).closest('tr'));
 
     await waitFor(() => {
       expect(screen.getByText('Refresh Token Reuse Detected')).toBeInTheDocument();
