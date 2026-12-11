@@ -814,6 +814,7 @@ class TicketService
                 't.resolution_sla_status',
                 't.last_reminder_sent_at',
                 't.hold_reason',
+                't.held_from_status_ID',
                 't.escalation_reason',
                 't.contract_status_at_open'
             )
@@ -1058,6 +1059,10 @@ class TicketService
                 $recipient = $details['recipient_name'] ?? ($details['recipient_id'] ? "Employee #{$details['recipient_id']}" : 'assigned technician');
                 $msg = trim($details['message'] ?? '');
                 $timelineText = "Reminder sent to {$recipient} by {$actorName}." . ($msg !== '' ? " Message: \"{$msg}\"" : '');
+            } elseif (str_starts_with((string) $log->action_type, 'department_')) {
+                // Department routing rows are written by employee-service; without a sentence here
+                // they were silently dropped from the ticket detail timeline.
+                $timelineText = $this->describeDepartmentRoutingEvent((string) $log->action_type, $details, $actorName);
             }
 
             if ($timelineText) {
@@ -1490,6 +1495,8 @@ class TicketService
             'custom_status' => CustomStatusLabel::fromJoinedRow($ticket),
             'ticket_status_ID' => (int) $ticket->ticket_status_ID,
             'in_progress_owner' => $ticket->in_progress_owner,
+            // Status the ticket was in before going On Hold; it resumes there, so the stepper shows that step.
+            'held_from_status_ID' => $ticket->held_from_status_ID !== null ? (int) $ticket->held_from_status_ID : null,
             'state' => $this->stateMachine->resolveState($ticket),
             'allowed_transitions' => $this->stateMachine->getAllowedTransitions($this->stateMachine->resolveState($ticket)),
             // Whether the customer may cancel now: also true for a reopened ticket nobody has been
@@ -2573,6 +2580,43 @@ class TicketService
 
         $context = $reason !== '' ? ['reason' => $reason] : [];
         return $this->stateMachine->applyTransition($ticket, TicketStateMachine::STATE_CANCELLED, $context, $user);
+    }
+
+    /**
+     * One timeline sentence for a department routing audit row (routed, claimed, delegated,
+     * returned to CS, rerouted). Returns '' for an unknown department_* action so it is skipped.
+     */
+    private function describeDepartmentRoutingEvent(string $action, array $details, string $actorName): string
+    {
+        $department = $details['department'] ?? null;
+        $manager = $details['manager_name'] ?? $details['actor_name'] ?? $actorName;
+        $managerLabel = trim(($department ? "{$department} " : '') . "Manager {$manager}");
+
+        switch ($action) {
+            case 'department_assigned':
+                $note = trim((string) ($details['note'] ?? ''));
+                return 'Ticket routed to ' . ($department ?: 'a department') . " by {$actorName}."
+                    . ($note !== '' ? " Note: \"{$note}\"." : '');
+            case 'department_claimed':
+                return "Ticket accepted by {$managerLabel}.";
+            case 'department_delegated':
+                $members = implode(', ', array_filter(array_map(
+                    fn ($p) => is_array($p) ? ($p['name'] ?? null) : null,
+                    (array) ($details['members'] ?? [])
+                )));
+                $override = trim((string) ($details['override_reason'] ?? ''));
+                return 'Ticket assigned to ' . ($members !== '' ? $members : 'department members') . " by {$managerLabel}."
+                    . ($override !== '' ? " Override reason: \"{$override}\"." : '');
+            case 'department_returned':
+                $reason = trim((string) ($details['reason'] ?? ''));
+                return "Ticket returned to CS by {$managerLabel}." . ($reason !== '' ? " Reason: \"{$reason}\"." : '');
+            case 'department_rerouted':
+                $from = $details['from_department'] ?? 'the department';
+                $to = ($details['to'] ?? '') === 'members' ? 'members' : ($details['to_department'] ?? 'another department');
+                return "Ticket rerouted from {$from} to {$to} by {$actorName}.";
+            default:
+                return '';
+        }
     }
 
     /**

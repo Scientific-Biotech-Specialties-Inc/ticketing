@@ -96,6 +96,7 @@ import {
   resolveTicketSlaDueDate,
   formatTicketResponseSla,
   withoutMessageDuplicates,
+  heldFromStatusIdFor,
 } from './ticket-modal';
 import EscalationTimerPanel from '@/components/escalation/EscalationCountdown';
 import CustomerTicketDetailModal from './CustomerTicketDetailModal';
@@ -1627,6 +1628,8 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
         timestamp,
       };
 
+      // Record where the hold started (as the server does) so the stepper keeps that step.
+      ticket.held_from_status_ID = heldFromStatusIdFor(currentStatus);
       setCurrentStatus('On Hold');
       setCurrentHoldReason(reason);
       setCurrentSlaStatus('Paused');
@@ -2276,6 +2279,7 @@ export function TicketSummary({ ticket: ticketProp, employees = [], onClose, onE
           <StatusStepper
             status={currentStatus}
             isAssigned={isTicketAssigned}
+            heldFromStatusId={ticket?.held_from_status_ID}
           />
         </div>
 

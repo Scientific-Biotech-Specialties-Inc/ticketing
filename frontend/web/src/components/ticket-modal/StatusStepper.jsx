@@ -13,13 +13,14 @@ import { STEPPER_STEPS, getStepIndex } from './ticketModalUtils';
 export default function StatusStepper({
   status,
   isAssigned = false,
+  heldFromStatusId = null,
   steps = null,
   activeStepIndex = null,
   ringCurrentStep = true,
   className = '',
 }) {
   const stepperSteps = steps || STEPPER_STEPS;
-  const currentStepIndex = activeStepIndex !== null ? activeStepIndex : getStepIndex(status, isAssigned);
+  const currentStepIndex = activeStepIndex !== null ? activeStepIndex : getStepIndex(status, isAssigned, heldFromStatusId);
 
   return (
     <div className={`w-full py-1 ${className}`}>
