@@ -675,13 +675,13 @@ export default function InternalTicketMessageThread({
                 <label
                   htmlFor={`internal-thread-file-input-${numericTicketId}`}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-muted rounded-xl border border-border cursor-pointer transition-colors"
-                  title="Attach files (inspected for security threats)"
+                  title={fileLimits.malwareScanningEnabled ? 'Attach files (inspected for security threats)' : 'Attach files'}
                 >
                   <Paperclip className="w-4 h-4 text-primary" />
                   <span>Attach Files</span>
                 </label>
                 <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                  Security scanned · Press Enter to send, Shift+Enter for newline
+                  {fileLimits.malwareScanningEnabled ? 'Security scanned · ' : ''}Press Enter to send, Shift+Enter for newline
                 </span>
               </div>
 

@@ -152,7 +152,9 @@ export default function TicketCreation() {
     maxFileSizeMB: 15,
     maxFileCount: 5,
     allowedFileTypes: ['PDF', 'PNG', 'DOCX', 'DOC', 'JPG', 'JPEG'],
+    malwareScanningEnabled: true,
   });
+  const scanningOn = fileLimits.malwareScanningEnabled !== false;
 
   useEffect(() => {
     let active = true;
@@ -165,6 +167,8 @@ export default function TicketCreation() {
           allowedFileTypes: Array.isArray(cfg.allowedFileTypes) && cfg.allowedFileTypes.length > 0
             ? cfg.allowedFileTypes.map((t) => String(t).toUpperCase())
             : prev.allowedFileTypes,
+          // When the superadmin turns ClamAV off, uploads are not scanned, so the UI must not say they are.
+          malwareScanningEnabled: cfg.malwareScanningEnabled === false ? false : true,
         }));
       })
       .catch(() => {});
@@ -363,7 +367,9 @@ export default function TicketCreation() {
 
     const hasScanning = files.some((f) => f.status === 'scanning');
     if (hasScanning) {
-      setError('Please wait for file scanning to complete before saving draft.');
+      setError(scanningOn
+        ? 'Please wait for file scanning to complete before saving draft.'
+        : 'Please wait for file uploads to complete before saving draft.');
       setSavingDraft(false);
       return;
     }
@@ -600,7 +606,9 @@ export default function TicketCreation() {
 
     const hasScanning = files.some((f) => f.status === 'scanning');
     if (hasScanning) {
-      setError('Security scan in progress. Please wait for attachment verification to complete before submitting.');
+      setError(scanningOn
+        ? 'Security scan in progress. Please wait for attachment verification to complete before submitting.'
+        : 'Upload in progress. Please wait for attachments to finish uploading before submitting.');
       return;
     }
     const hasQuarantined = files.some((f) => f.status === 'quarantined');
@@ -633,7 +641,9 @@ export default function TicketCreation() {
 
     const hasScanning = files.some((f) => f.status === 'scanning');
     if (hasScanning) {
-      setError('Security scan in progress. Please wait for attachment verification to complete before submitting.');
+      setError(scanningOn
+        ? 'Security scan in progress. Please wait for attachment verification to complete before submitting.'
+        : 'Upload in progress. Please wait for attachments to finish uploading before submitting.');
       return;
     }
 
@@ -1038,12 +1048,12 @@ export default function TicketCreation() {
 
                                 {isScanning && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                                    Scanning…
+                                    {scanningOn ? 'Scanning…' : 'Uploading…'}
                                   </span>
                                 )}
                                 {isClean && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                    Clean &amp; Verified
+                                    {scanningOn ? 'Clean & Verified' : 'Uploaded'}
                                   </span>
                                 )}
                                 {isQuarantined && (
