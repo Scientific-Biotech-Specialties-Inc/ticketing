@@ -9,7 +9,8 @@ use Illuminate\Support\Facades\DB;
 class AutoCloseInternalTickets extends Command
 {
     protected $signature = 'tickets:auto-close-internal';
-    protected $description = 'Auto-close internal tickets that have been resolved beyond the configured auto-close window';
+    // The command name predates customer tickets being included; it is kept so schedules keep working.
+    protected $description = 'Auto-close internal and customer tickets that have stayed Resolved beyond the configured auto-close window';
 
     public function handle()
     {
@@ -25,7 +26,6 @@ class AutoCloseInternalTickets extends Command
         $cutoff = now()->subHours($autoCloseHours);
 
         $tickets = DB::table('tickets')
-            ->whereNotNull('requested_by')
             ->where('ticket_status_ID', 3)
             ->where('resolved_at', '<=', $cutoff)
             ->get();
@@ -34,11 +34,19 @@ class AutoCloseInternalTickets extends Command
         foreach ($tickets as $ticket) {
             DB::transaction(function () use ($ticket, &$count, $autoCloseDays, $autoCloseHours) {
                 $now = now();
-                DB::table('tickets')->where('ticket_ID', $ticket->ticket_ID)->update([
-                    'ticket_status_ID' => 4,
-                    'closed_at' => $now,
-                    'updated_at' => $now,
-                ]);
+                // Only close it if it is still Resolved: it may have been reopened since the read above.
+                $affected = DB::table('tickets')
+                    ->where('ticket_ID', $ticket->ticket_ID)
+                    ->where('ticket_status_ID', 3)
+                    ->update([
+                        'ticket_status_ID' => 4,
+                        'closed_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+
+                if ($affected === 0) {
+                    return;
+                }
 
                 // Spec 0039 (AC-3): Closed ends any holding period still open.
                 app(\App\Services\AssignmentPeriodRecorder::class)->releaseForStatus((int) $ticket->ticket_ID, 4, $now);
@@ -58,6 +66,18 @@ class AutoCloseInternalTickets extends Command
             });
         }
 
-        $this->info("Auto-closed {$count} internal ticket(s) resolved more than {$autoCloseDays} day(s) ago.");
+        if ($count > 0) {
+            // Dashboards and lists cache ticket counts, so a closed ticket would keep showing as Resolved.
+            try {
+                $cache = app(\App\Services\TicketCacheService::class);
+                foreach ($tickets as $ticket) {
+                    $cache->clearTicketCaches((int) $ticket->ticket_ID);
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Auto-close cache invalidation failed: ' . $e->getMessage());
+            }
+        }
+
+        $this->info("Auto-closed {$count} ticket(s) resolved more than {$autoCloseDays} day(s) ago.");
     }
 }

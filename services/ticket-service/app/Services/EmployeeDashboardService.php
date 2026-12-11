@@ -191,7 +191,10 @@ class EmployeeDashboardService
         $reopenedCount = 0;
         $recentList = [];
 
-        $autoCloseWindowDays = 2; // standard policy default
+        // Same window the auto-close job uses, so the countdown matches when the ticket really closes.
+        $windowConfig = TicketConfigurationService::getWindowConfig();
+        $autoCloseEnabled = (bool) ($windowConfig['autoCloseEnabled'] ?? true);
+        $autoCloseWindowDays = max(1, (int) ($windowConfig['autoCloseWindowDays'] ?? 2));
 
         foreach ($tickets as $t) {
             $statusName = strtolower(trim((string) ($t->status_name ?? '')));
@@ -211,7 +214,7 @@ class EmployeeDashboardService
             $autoCloseCountdownSeconds = null;
             $isAutoClosePending = false;
 
-            if ($statusName === 'resolved' && empty($t->closed_at)) {
+            if ($autoCloseEnabled && $statusName === 'resolved' && empty($t->closed_at)) {
                 $resolvedAt = !empty($t->resolved_at) ? Carbon::parse($t->resolved_at) : null;
                 $autoCloseAt = null;
 

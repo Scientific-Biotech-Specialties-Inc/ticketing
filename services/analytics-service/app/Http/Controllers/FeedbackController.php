@@ -90,6 +90,45 @@ class FeedbackController extends Controller
     /**
      * Store new customer satisfaction feedback.
      */
+    /**
+     * Check the admin's master feedback toggle in configuration-service.
+     *
+     * Returns null when collection is on, otherwise the response to send. The host comes from
+     * CONFIGURATION_SERVICE_URL because a hardcoded port only resolves under Docker Compose, not
+     * in Azure Container Apps. When the status cannot be read, feedback is refused: accepting it
+     * would let customers submit while an admin has collection turned off.
+     */
+    private function feedbackCollectionClosedResponse(): ?\Illuminate\Http\JsonResponse
+    {
+        $configUrl = rtrim((string) env('CONFIGURATION_SERVICE_URL', 'http://configuration-service:8000'), '/');
+
+        try {
+            $configRes = Http::timeout(3)->acceptJson()->get("{$configUrl}/api/feedback-form/status");
+            if ($configRes->successful()) {
+                $statusData = (array) $configRes->json();
+                $isEnabled = $statusData['is_enabled'] ?? $statusData['isEnabled'] ?? null;
+                if ($isEnabled !== null) {
+                    if ((bool) $isEnabled) {
+                        return null;
+                    }
+
+                    return response()->json([
+                        'status'  => 'error',
+                        'message' => 'Customer feedback submissions and analytics collection are currently disabled by the system administrator.',
+                    ], 403);
+                }
+            }
+            Log::warning('Feedback status check got an unusable response from configuration-service', ['status' => $configRes->status()]);
+        } catch (\Throwable $e) {
+            Log::warning('Feedback status check could not reach configuration-service: ' . $e->getMessage());
+        }
+
+        return response()->json([
+            'status'  => 'error',
+            'message' => 'Feedback cannot be accepted right now. Please try again in a few minutes.',
+        ], 503);
+    }
+
     public function store(Request $request)
     {
         $principal = $this->requirePrincipal($request);
@@ -100,23 +139,9 @@ class FeedbackController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Only customers can submit feedback.'], 403);
         }
 
-        // Enforce the master feedback collection toggle via configuration-service API
-        $isFeedbackEnabled = true;
-        try {
-            $configRes = Http::timeout(3)->get('http://configuration-service:8000/api/feedback-form/status');
-            if ($configRes->successful()) {
-                $statusData = $configRes->json();
-                $isFeedbackEnabled = (bool) ($statusData['is_enabled'] ?? $statusData['isEnabled'] ?? true);
-            }
-        } catch (\Throwable $e) {
-            Log::info('Configuration service status check bypassed in FeedbackController: ' . $e->getMessage());
-        }
-
-        if (!$isFeedbackEnabled) {
-            return response()->json([
-                'status'  => 'error',
-                'message' => 'Customer feedback submissions and analytics collection are currently disabled by the system administrator.',
-            ], 403);
+        $closed = $this->feedbackCollectionClosedResponse();
+        if ($closed !== null) {
+            return $closed;
         }
 
         $validated = $request->validate([
@@ -233,6 +258,11 @@ class FeedbackController extends Controller
                 'status'  => 'not_found',
                 'message' => 'No feedback found for this ticket to update.',
             ], 404);
+        }
+
+        $closed = $this->feedbackCollectionClosedResponse();
+        if ($closed !== null) {
+            return $closed;
         }
 
         // Enforce 48-hour edit window
