@@ -48,7 +48,8 @@ import { hasFeedbackBeenSubmitted, feedbackTicketId, fetchFeedbackForTicket, fet
 import tokenStore from '@/auth/tokenStore';
 
 const ACTIVE_STATUSES = ['Open', 'Pending Assignment', 'In Progress', 'Pending', 'On Hold', 'Closed'];
-const HISTORY_STATUSES = ['Resolved', 'Closed'];
+const HISTORY_STATUSES = ['Closed', 'Discarded', 'Discarded by Customer'];
+const HISTORY_DROPDOWN_STATUSES = ['Closed', 'Discarded'];
 
 const getStoredUser = () => {
   try {
@@ -406,18 +407,17 @@ export default function MyTickets({ mode = 'all' }) {
   }, [filterOptions.categories, tickets]);
 
   const availableStatuses = useMemo(() => {
+    if (isHistory) {
+      return HISTORY_DROPDOWN_STATUSES;
+    }
     if (filterOptions.statuses && filterOptions.statuses.length > 0) {
       const mapped = filterOptions.statuses.map((s) =>
         typeof s === 'string' ? s : (s.status_name || s.name || s.label || String(s.ticket_status_ID))
       );
-      if (isHistory) {
-        const historyOnly = mapped.filter((s) => HISTORY_STATUSES.includes(s));
-        return historyOnly.length > 0 ? historyOnly : HISTORY_STATUSES;
-      }
       const activeOnly = mapped.filter((s) => !['Resolved', 'Discarded', 'Discarded by Customer'].includes(s));
       return activeOnly.length > 0 ? activeOnly : ACTIVE_STATUSES;
     }
-    return isHistory ? HISTORY_STATUSES : ACTIVE_STATUSES;
+    return ACTIVE_STATUSES;
   }, [filterOptions.statuses, isHistory]);
 
   const activeFilterList = useMemo(() => {
@@ -1144,7 +1144,7 @@ export default function MyTickets({ mode = 'all' }) {
     <div className="flex flex-col gap-6 font-sans text-dark-slate w-full min-w-0 max-w-full">
       <PageHeader
         title={isHistory ? 'Ticket History' : 'My Tickets'}
-        subtitle={isHistory ? 'Review your resolved and closed tickets.' : 'Track and manage your submitted support tickets.'}
+        subtitle={isHistory ? 'Review your closed and discarded tickets.' : 'Track and manage your submitted support tickets.'}
         actions={
           !isHistory && (
             <Button

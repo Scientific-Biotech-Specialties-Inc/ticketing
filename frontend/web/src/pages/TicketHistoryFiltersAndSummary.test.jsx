@@ -724,7 +724,7 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
     expect(rows[2]).toHaveTextContent('Oldest Assigned Ticket');
   });
 
-  it('only displays Resolved and Closed tickets and status options in customer Ticket History', async () => {
+  it('only displays Closed and Discarded tickets and status options (no Resolved) in customer Ticket History', async () => {
     authContextModule.useAuth.mockReturnValue({
       user: { id: 1, name: 'Hospital User', email: 'user@hospital.org', role: 'customer' },
       isAuthenticated: true,
@@ -760,15 +760,15 @@ describe('Ticket History Filters & Internal Summary Modal', () => {
     render(<MyTickets mode="history" />);
 
     await waitFor(() => {
-      expect(screen.getByText('Resolved X-Ray Calibration')).toBeInTheDocument();
+      expect(screen.getByText('Closed Ultrasound Service')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Closed Ultrasound Service')).toBeInTheDocument();
+    expect(screen.getByText('Discarded CT Request')).toBeInTheDocument();
     expect(screen.queryByText('Open MRI Issue')).toBeNull();
-    expect(screen.queryByText('Discarded CT Request')).toBeNull();
+    expect(screen.queryByText('Resolved X-Ray Calibration')).toBeNull();
 
     const statusSelect = screen.getByRole('combobox', { name: /Filter by status/i });
     const optionValues = Array.from(statusSelect.querySelectorAll('option')).map((o) => o.value);
-    expect(optionValues).toEqual(['', 'Resolved', 'Closed']);
+    expect(optionValues).toEqual(['', 'Closed', 'Discarded']);
   });
 });
