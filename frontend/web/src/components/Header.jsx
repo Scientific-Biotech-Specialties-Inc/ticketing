@@ -186,7 +186,7 @@ export default function Header({ sidebarHovered }) {
   useRealtimeRefresh({
     refresh: fetchNotifications,
     channels: [{ name: 'ticket-updates', event: 'ticket.changed' }],
-    intervalMs: 30000,
+    intervalMs: 10000,
     deferRefresh: false,
   });
 

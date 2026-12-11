@@ -828,4 +828,88 @@ describe('MessagingPage Component Tests (Acceptance Criteria)', () => {
       window.removeEventListener('messages:unread', onUnread);
     }
   });
+
+  it('re-highlights a conversation and restores the sidebar dot when a new real-time message arrives after reading all old ones', async () => {
+    const ticketService = await import('@/services/ticketService');
+    const messagingService = await import('@/services/messagingService');
+    const echoModule = await import('@/services/messagingEcho');
+
+    const channelListeners = new Map();
+    echoModule.getMessagingEcho.mockReturnValue({
+      channel: vi.fn(() => ({
+        listen: vi.fn().mockReturnThis(),
+        stopListening: vi.fn().mockReturnThis(),
+      })),
+      private: vi.fn((name) => ({
+        listen: vi.fn((eventName, cb) => {
+          channelListeners.set(`${name}:${eventName}`, cb);
+          return this;
+        }),
+        stopListening: vi.fn(),
+      })),
+      leave: vi.fn(),
+    });
+
+    ticketService.getCSIncomingTickets.mockResolvedValueOnce([
+      {
+        ticket_ID: 101,
+        id: 101,
+        subject: 'Network printer offline',
+        status: 'In Progress',
+        status_name: 'In Progress',
+        priority: 'High',
+        created_at: '2026-10-22T08:00:00Z',
+        is_internal: false,
+        customer: { name: 'Acme Corp' },
+      },
+      {
+        ticket_ID: 102,
+        id: 102,
+        subject: 'Scanner driver issue',
+        status: 'Open',
+        status_name: 'Open',
+        priority: 'Medium',
+        created_at: '2026-10-22T09:00:00Z',
+        is_internal: false,
+        customer: { name: 'Beta Labs' },
+      },
+    ]);
+    ticketService.getNotifications.mockResolvedValueOnce({ notifications: [] });
+    messagingService.getTicketMessages.mockResolvedValue(initialMessages);
+
+    const unreadEvents = [];
+    const onUnread = (e) => unreadEvents.push(e.detail?.count);
+    window.addEventListener('messages:unread', onUnread);
+
+    try {
+      render(<MessagingPage />);
+      await screen.findByText('Scanner driver issue');
+
+      await waitFor(() => {
+        expect(channelListeners.has('ticket.102:.App\\Events\\MessageSent')).toBe(true);
+      });
+
+      const handler = channelListeners.get('ticket.102:.App\\Events\\MessageSent');
+      handler({
+        id: 999,
+        ticket_id: 102,
+        sender_id: 77,
+        sender_type: 'customer',
+        message: 'Any update on our scanner?',
+      });
+
+      const unreadBadge = await screen.findByLabelText('1 unread');
+      expect(unreadBadge).toBeInTheDocument();
+      expect(unreadBadge.closest('button').className).toContain('border-l-[#2E85D8]');
+      expect(unreadEvents).toContain(1);
+
+      fireEvent.click(unreadBadge.closest('button'));
+      await waitFor(() => {
+        expect(screen.queryByLabelText('1 unread')).not.toBeInTheDocument();
+      });
+      expect(unreadEvents[unreadEvents.length - 1]).toBe(0);
+    } finally {
+      window.removeEventListener('messages:unread', onUnread);
+    }
+  });
 });
