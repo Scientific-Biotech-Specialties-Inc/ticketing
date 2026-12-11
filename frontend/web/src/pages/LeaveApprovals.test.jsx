@@ -65,6 +65,7 @@ describe('LeaveApprovals', () => {
       target: { value: 'Rest well, reassigned queue' },
     });
     fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Approve/i }));
 
     await waitFor(() => expect(ticketService.respondToLeaveRequest).toHaveBeenCalledWith(
       5,

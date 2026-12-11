@@ -117,11 +117,11 @@ describe('SuperAdminAuditLogs Component Tests', () => {
 
     // Clear search and use the action dropdown, which is populated from the server
     fireEvent.change(searchInput, { target: { value: '' } });
-    await screen.findByRole('option', { name: 'Update Priority' });
     const selects = screen.getAllByRole('combobox');
     const actionSelect = selects[1]; // Action filter
     ticketService.getSuperAdminAuditLogs.mockResolvedValue([sampleLogs[0]]);
-    fireEvent.change(actionSelect, { target: { value: 'update_priority' } });
+    fireEvent.click(actionSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'Update Priority' }));
 
     await waitFor(() => {
       expect(ticketService.getSuperAdminAuditLogs).toHaveBeenLastCalledWith({ event_type: 'update_priority' });

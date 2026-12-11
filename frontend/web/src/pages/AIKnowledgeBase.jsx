@@ -1,7 +1,7 @@
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import {
   Book, Search, Filter, ChevronDown, X, Upload, FileText, Download,
-  Trash2, Edit3, Eye, RefreshCw, Plus, FolderOpen, CheckCircle,
+  Trash2, Edit3, Eye, RefreshCw, RotateCcw, Plus, FolderOpen, CheckCircle,
   AlertTriangle, Loader, File, FileSpreadsheet, Archive, ArrowUpDown,
   Info, History, Globe, MoreVertical, Copy, Check, AlertCircle, Wrench,
 } from 'lucide-react';
@@ -3501,6 +3501,22 @@ function AIKnowledgeBase() {
   const [filterMachine, setFilterMachine] = useState('');
   const [filterFileType, setFilterFileType] = useState('');
   const [sortOrder, setSortOrder] = useState('newest');
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    filterCategory ||
+    filterStatus ||
+    filterMachine ||
+    filterFileType ||
+    sortOrder !== 'newest'
+  );
+  const handleResetFilters = () => {
+    setSearch('');
+    setFilterCategory('');
+    setFilterStatus('');
+    setFilterMachine('');
+    setFilterFileType('');
+    setSortOrder('newest');
+  };
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadModalMode, setUploadModalMode] = useState('manual');
   const [showDetailModal, setShowDetailModal] = useState(false);
@@ -4321,6 +4337,18 @@ function AIKnowledgeBase() {
                   <ArrowUpDown size={13} />
                   {sortOrder === 'newest' ? 'Newest' : 'Oldest'}
                 </button>
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleResetFilters}
+                    className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </Button>
+                )}
               </div>
             </div>
 
