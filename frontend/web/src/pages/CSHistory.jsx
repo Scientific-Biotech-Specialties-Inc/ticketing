@@ -319,13 +319,13 @@ export default function CSHistory({ roleContext = 'cs' }) {
               aria-label="Filter by date"
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
-              className="h-10 w-full sm:w-auto min-w-[130px] rounded-xl border border-gray-200 bg-card px-3 text-sm text-foreground outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer"
+              className={`h-10 w-full sm:w-auto min-w-[130px] rounded-xl border border-gray-200 bg-card px-3 ${dateFilter ? 'pr-9' : ''} text-sm text-foreground outline-none focus:border-transparent focus:ring-2 focus:ring-brand-accent cursor-pointer`}
             />
             {dateFilter && (
               <button
                 type="button"
                 onClick={() => setDateFilter('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1 font-bold cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1 font-bold cursor-pointer"
                 title="Clear date"
               >
                 ✕
