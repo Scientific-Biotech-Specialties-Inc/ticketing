@@ -400,7 +400,7 @@ const normalizeCustomerTicket = (ticket = {}) => {
     description: ticket.description || details.description || '',
     date_created: ticket.date_created || details.date_created || now,
     last_updated: overrides.last_updated || ticket.last_updated || details.last_updated || ticket.date_created || now,
-    can_discard: status === 'Open' && !assigned_to,
+    can_discard: typeof ticket.can_cancel === 'boolean' ? ticket.can_cancel : status === 'Open' && !assigned_to,
     assigned_to,
     assigned_employee,
     assigned_employee_name: assigned_employee,

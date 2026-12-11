@@ -13,6 +13,7 @@ import {
   Clock,
   Mail,
   UserPlus,
+  XCircle,
 } from 'lucide-react';
 import FilePreviewModal from './FilePreviewModal';
 import FeedbackModal from './feedback/FeedbackModal';
@@ -597,6 +598,23 @@ export default function CustomerTicketDetailModal({
     (stepperStatus === 'reopened' ||
       (stepperStatus === 'in progress' && String(effectiveTicket?.in_progress_owner || '').toLowerCase() === 'cs'));
 
+  // The requester may cancel while nobody is assigned: a new ticket, or a reopened one that is
+  // back with Customer Service. The server's can_cancel decides; the Open and unassigned rule is
+  // only a fallback for rows that do not carry it.
+  const canCustomerCancel =
+    typeof onDiscard === 'function' &&
+    !isStaffView &&
+    !readOnly &&
+    !isHistoryView &&
+    !hasAssignment &&
+    (typeof effectiveTicket?.can_cancel === 'boolean'
+      ? effectiveTicket.can_cancel
+      : Boolean(effectiveTicket?.can_discard));
+
+  // Reopened and back with Customer Service, nobody assigned since. The status stays In Progress;
+  // this only drives the requester's Reopened badge and banner (staff views are unchanged).
+  const isReopenedAwaitingCs = !isStaffView && !hasAssignment && effectiveTicket?.reopened_awaiting_cs === true;
+
   if (!effectiveTicket) return null;
 
   const ticketFormattedId = effectiveTicket.id || `TKT-${String(ticketNumericId).padStart(4, '0')}`;
@@ -731,6 +749,17 @@ export default function CustomerTicketDetailModal({
             primaryAction={
               <>
               {extraActions}
+              {canCustomerCancel && (
+                <button
+                  type="button"
+                  onClick={() => onDiscard(effectiveTicket)}
+                  className="h-9 px-4 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  data-testid="ticket-modal-cancel"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>Cancel ticket</span>
+                </button>
+              )}
               {typeof onDone === 'function' ? (
                 <button
                   type="button"
@@ -794,11 +823,21 @@ export default function CustomerTicketDetailModal({
           dateFiled={effectiveTicket.date_created || effectiveTicket.created_at || effectiveTicket.date}
           hideDateBadge={true}
           customBadges={
+            <>
+            {isReopenedAwaitingCs && (
+              <span
+                className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200"
+                data-testid="ticket-modal-reopened-badge"
+              >
+                Reopened
+              </span>
+            )}
             <span className="sr-only">
               {isStaffView && isSlaBreached && <span>SLA Breached</span>}
               {isStaffView && <span>SLA Target Resolution</span>}
               {effectiveTicket.last_reminder_sent_at && <span>Last Reminder Sent</span>}
             </span>
+            </>
           }
         />
 
@@ -812,7 +851,13 @@ export default function CustomerTicketDetailModal({
           />
 
           {/* Plain-Language Status Alert Banner */}
-          {effectiveTicket.status === 'On Hold' ? (
+          {isReopenedAwaitingCs ? (
+            <AlertBanner
+              variant="info"
+              title="Reopened"
+              message="Your ticket was reopened and is waiting for Customer Service to assign it."
+            />
+          ) : effectiveTicket.status === 'On Hold' ? (
             <AlertBanner
               variant={isStaffView ? 'warning' : 'info'}
               title={isStaffView ? 'On Hold' : 'On hold'}

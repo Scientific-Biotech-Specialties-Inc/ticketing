@@ -235,7 +235,9 @@ export default function CustomerDashboard() {
         proofAttachments: fullTicket.proofAttachments || [],
         proofFiles: fullTicket.proofFiles || [],
         attachments: fullTicket.attachments || fullTicket.ticket_attachments || t.attachments || [],
-        can_discard: (fullTicket.status || t.status) === 'Open' && !fullTicket.assigned_to,
+        can_discard: typeof fullTicket.can_cancel === 'boolean'
+          ? fullTicket.can_cancel
+          : (fullTicket.status || t.status) === 'Open' && !fullTicket.assigned_to,
       });
     } catch (err) {
       console.error('Failed to load ticket details:', err);
@@ -510,7 +512,7 @@ export default function CustomerDashboard() {
                       )}
                     </TableCell>
                     <TableCell>
-                      <TicketStatusBadge ticket={t} />
+                      <TicketStatusBadge ticket={t} showReopened />
                     </TableCell>
                   </TableRow>
                 ))}
