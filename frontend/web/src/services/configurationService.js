@@ -549,7 +549,7 @@ export async function resetWindowConfiguration() {
 }
 
 // ---------------------------------------------------------------------------
-// SuperAdmin Settings: Company Info, System Status, Log Level
+// SuperAdmin Settings: Company Info, System Status
 // ---------------------------------------------------------------------------
 
 /**
@@ -598,30 +598,6 @@ export async function updateSystemStatus(status) {
 export async function resetSystemStatus() {
   const response = await configClient.post('/ticket-configurations/system-status/reset');
   return response.data?.status || response.data?.value?.status || 'Operational';
-}
-
-/**
- * Fetch current logging verbosity level.
- */
-export async function getLogLevel() {
-  const response = await configClient.get('/ticket-configurations/log-level');
-  return response.data?.level || response.data?.value?.level || 'Info';
-}
-
-/**
- * Update logging verbosity (Error, Warning, Info, Debug).
- */
-export async function updateLogLevel(level) {
-  const response = await configClient.put('/ticket-configurations/log-level', { level });
-  return response.data?.level || response.data?.value?.level || level;
-}
-
-/**
- * Reset logging verbosity to Info.
- */
-export async function resetLogLevel() {
-  const response = await configClient.post('/ticket-configurations/log-level/reset');
-  return response.data?.level || response.data?.value?.level || 'Info';
 }
 
 // ---------------------------------------------------------------------------

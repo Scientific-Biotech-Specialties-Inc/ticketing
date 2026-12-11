@@ -111,12 +111,6 @@ $registerRoutes = function () {
     Route::put('/ticket-configurations/system_status', [\App\Http\Controllers\TicketConfigurationController::class, 'updateSystemStatus']);
     Route::patch('/ticket-configurations/system_status', [\App\Http\Controllers\TicketConfigurationController::class, 'updateSystemStatus']);
 
-    Route::get('/ticket-configurations/log-level', [\App\Http\Controllers\TicketConfigurationController::class, 'showLogLevel']);
-    Route::put('/ticket-configurations/log-level', [\App\Http\Controllers\TicketConfigurationController::class, 'updateLogLevel']);
-    Route::patch('/ticket-configurations/log-level', [\App\Http\Controllers\TicketConfigurationController::class, 'updateLogLevel']);
-    Route::get('/ticket-configurations/log_level', [\App\Http\Controllers\TicketConfigurationController::class, 'showLogLevel']);
-    Route::put('/ticket-configurations/log_level', [\App\Http\Controllers\TicketConfigurationController::class, 'updateLogLevel']);
-    Route::patch('/ticket-configurations/log_level', [\App\Http\Controllers\TicketConfigurationController::class, 'updateLogLevel']);
 
     Route::get('/ticket-configurations/predictive-analytics', [\App\Http\Controllers\TicketConfigurationController::class, 'showPredictiveAnalytics']);
     Route::put('/ticket-configurations/predictive-analytics', [\App\Http\Controllers\TicketConfigurationController::class, 'updatePredictiveAnalytics']);

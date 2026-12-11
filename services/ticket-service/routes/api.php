@@ -314,10 +314,6 @@ Route::middleware('auth.subsystem')->group(function () {
     Route::put('/superadmin/system-status', [SuperAdminConfigController::class, 'updateSystemStatus']);
     Route::patch('/superadmin/system-status', [SuperAdminConfigController::class, 'updateSystemStatus']);
 
-    Route::get('/superadmin/log-level', [SuperAdminConfigController::class, 'getLogLevel']);
-    Route::put('/superadmin/log-level', [SuperAdminConfigController::class, 'updateLogLevel']);
-    Route::patch('/superadmin/log-level', [SuperAdminConfigController::class, 'updateLogLevel']);
-
     Route::get('/superadmin/ticket-defaults', [SuperAdminConfigController::class, 'getTicketDefaultsConfig']);
     Route::put('/superadmin/ticket-defaults', [SuperAdminConfigController::class, 'updateTicketDefaultsConfig']);
     Route::patch('/superadmin/ticket-defaults', [SuperAdminConfigController::class, 'updateTicketDefaultsConfig']);
